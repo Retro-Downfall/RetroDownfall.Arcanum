@@ -33,6 +33,8 @@ internal static class IntelligenceEndpoints
     {
         MemoryDelegation.MemoryDelegationEndpoints.MapMemoryDelegationEndpoints(apiGroup);
 
+        apiGroup.MapInferenceWorkEndpoints();
+
         apiGroup.MapPost("/intelligence/ping", async (PingRequest? body, IArcanumIntelligenceProvider intelligence, ICampaignRepository campaignRepository, IOptionsSnapshot<ArcanumSettings> settings, HttpContext httpContext, CancellationToken cancellationToken) =>
         {
             if (body is null
@@ -188,7 +190,7 @@ internal static class IntelligenceEndpoints
         .WithName("PostIntelligenceHumanResponse")
         .WithLargeRequestBody();
 
-        apiGroup.MapPost("/intelligence/ping-stream", async (HttpContext httpContext, CancellationToken cancellationToken) =>
+        apiGroup.MapPost("/intelligence/ping-stream", async (HttpContext httpContext, InferenceWorkRegistry workRegistry, CancellationToken cancellationToken) =>
         {
             using CancellationTokenSource streamCts = CancellationTokenSource.CreateLinkedTokenSource(
                 httpContext.RequestAborted,
@@ -262,6 +264,8 @@ internal static class IntelligenceEndpoints
                 return;
             }
 
+            InferenceWorkRegistry.Work work = InferenceWorkEndpoints.Begin(httpContext, workRegistry);
+
             Result<CanonicalPingTurn> resolvedRequest;
 
             CampaignRootIdentityReadProgress? progress = httpContext.RequestServices
@@ -269,6 +273,7 @@ internal static class IntelligenceEndpoints
 
             using (CancellationTokenSource preparation = CancellationTokenSource.CreateLinkedTokenSource(
                 ct,
+                work.StopToken,
                 TurnIdempotencyAmbient.OwnershipLostToken,
                 httpContext.RequestServices.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None))
             {
@@ -287,7 +292,14 @@ internal static class IntelligenceEndpoints
                 }
                 catch (OperationCanceledException) when (preparation.IsCancellationRequested)
                 {
-                    TurnContextGuards.MarkIdempotencyNeverCache(httpContext);
+                    if (work.StopToken.IsCancellationRequested)
+                    {
+                        await InferenceWorkEndpoints.WriteStoppedAsync(httpContext).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        TurnContextGuards.MarkIdempotencyNeverCache(httpContext);
+                    }
 
                     return;
                 }
@@ -302,6 +314,15 @@ internal static class IntelligenceEndpoints
 
             if (resolvedRequest.IsFailure)
             {
+                work.SealOutcome("failed");
+
+                if (work.StopToken.IsCancellationRequested)
+                {
+                    await InferenceWorkEndpoints.WriteStoppedAsync(httpContext).ConfigureAwait(false);
+
+                    return;
+                }
+
                 if (httpContext.Response.HasStarted)
                 {
                     TurnContextGuards.MarkIdempotencyNeverCache(httpContext);
@@ -329,6 +350,8 @@ internal static class IntelligenceEndpoints
 
                 return;
             }
+
+            work.MarkRunning(resolvedRequest.Value.Request.SessionId);
 
             IArcanumIntelligenceProvider intelligence = httpContext.RequestServices.GetRequiredService<IArcanumIntelligenceProvider>();
 

@@ -633,6 +633,8 @@ public static class ApiBootstrapper
 
         services.AddSingleton<SessionTurnConcurrencyGate>();
 
+        services.AddSingleton<InferenceWorkRegistry>();
+
         services.AddScoped<GrimoireTurnWriter>();
 
         services.AddScoped<IContextCompressionService, ContextCompressionService>();

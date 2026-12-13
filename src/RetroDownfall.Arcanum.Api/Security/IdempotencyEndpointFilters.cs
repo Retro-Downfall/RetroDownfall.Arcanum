@@ -563,6 +563,21 @@ public static class IdempotencyEndpointFilters
     {
         try
         {
+            if (httpContext.Features.Get<InferenceWorkRegistry.Work>()?.StopToken.IsCancellationRequested == true)
+            {
+                // Preserve the operator's explicit decision across a transport retry. Replay only
+                // the fixed refusal, even when the original stream contained protected content.
+                string stopped = JsonSerializer.Serialize(
+                    InferenceWorkEndpoints.StoppedResponse(httpContext), ArcanumJsonContext.Default.ApiResponseString);
+
+                await claimStore.CompleteAsync(
+                        claimId, ownerId, StatusCodes.Status409Conflict, "application/json; charset=utf-8",
+                        stopped, terminalStreamValid: true, runId: null, CancellationToken.None)
+                    .ConfigureAwait(false);
+
+                return;
+            }
+
             bool withinCap = teeStream.WithinCap;
             byte[] buffered = withinCap ? teeStream.GetBufferedBytes() : [];
             bool aborted = httpContext.RequestAborted.IsCancellationRequested;
@@ -979,7 +994,8 @@ public static class IdempotencyEndpointFilters
                         ex.GetType().Name);
                 }
 
-                if (responseCompleted)
+                if (responseCompleted
+                    || httpContext.Features.Get<InferenceWorkRegistry.Work>()?.StopToken.IsCancellationRequested == true)
                 {
                     await PersistClaimAsync(httpContext, claimStore, claimId, ownerId, teeStream, logger)
                         .ConfigureAwait(false);
@@ -1007,7 +1023,17 @@ public static class IdempotencyEndpointFilters
                 _ownershipLost.Dispose();
                 _executionLifetime.Dispose();
 
-                release();
+                try
+                {
+                    if (httpContext.Features.Get<InferenceWorkRegistry.Work>() is { } work)
+                    {
+                        await work.SettleAsync().ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    release();
+                }
             }
         }
 

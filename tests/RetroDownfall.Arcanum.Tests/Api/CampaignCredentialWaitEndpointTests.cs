@@ -167,6 +167,102 @@ public sealed class CampaignCredentialWaitEndpointTests
         }
     }
 
+    [SkippableFact]
+    public async Task Exact_stop_settles_the_request_during_a_credential_wait_and_replays_only_the_stop()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        BlockingCampaignCredentialStore credentials = new(
+            OsCredentialStoreResult.Ok(Convert.ToBase64String(new byte[32])));
+
+        await using ArcanumWebApplicationFactory factory = new()
+        {
+            ServiceOverrides = services => services.Replace(ServiceDescriptor.Singleton<IOsCredentialStore>(credentials)),
+        };
+
+        using HttpClient sender = factory.CreateAuthenticatedClient();
+
+        using HttpClient operatorClient = factory.CreateAuthenticatedClient();
+
+        await SeedRegisteredCampaignAsync(factory);
+
+        using CancellationTokenSource testDeadline = new(TimeSpan.FromSeconds(20));
+
+        CancellationToken ct = testDeadline.Token;
+
+        using HttpRequestMessage start = NewRequest();
+
+        Task<HttpResponseMessage> pending = sender.SendAsync(start, HttpCompletionOption.ResponseHeadersRead, ct);
+
+        try
+        {
+            await credentials.Entered.WaitAsync(ct);
+
+            using HttpResponseMessage response = await pending;
+
+            Guid workId = Guid.Parse(Assert.Single(response.Headers.GetValues(ArcanumApiHeaders.InferenceWorkId)));
+
+            using HttpResponseMessage listed = await operatorClient.GetAsync("/api/intelligence/work", ct);
+
+            Assert.Equal(HttpStatusCode.OK, listed.StatusCode);
+
+            using JsonDocument live = JsonDocument.Parse(await listed.Content.ReadAsStringAsync(ct));
+
+            JsonElement work = Assert.Single(live.RootElement.GetProperty("data").EnumerateArray());
+
+            Assert.Equal(workId, work.GetProperty("workId").GetGuid());
+
+            Assert.Equal("preparing", work.GetProperty("state").GetString());
+
+            using HttpResponseMessage stop = await operatorClient.PostAsync(
+                $"/api/intelligence/work/{workId:D}/stop", null, ct);
+
+            Assert.Equal(HttpStatusCode.OK, stop.StatusCode);
+
+            string original = await response.Content.ReadAsStringAsync(ct);
+
+            Assert.Contains("credential", original, StringComparison.OrdinalIgnoreCase);
+
+            Assert.Contains(ErrorCodes.Hub.InferenceStopped, original, StringComparison.Ordinal);
+
+            Assert.False(credentials.Released);
+
+            using HttpRequestMessage retry = NewRequest();
+
+            using HttpResponseMessage replay = await sender.SendAsync(retry, ct);
+
+            Assert.Equal(HttpStatusCode.Conflict, replay.StatusCode);
+
+            string receipt = await replay.Content.ReadAsStringAsync(ct);
+
+            Assert.Contains(ErrorCodes.Hub.InferenceStopped, receipt, StringComparison.Ordinal);
+
+            Assert.DoesNotContain("credential", receipt, StringComparison.OrdinalIgnoreCase);
+
+            Assert.Equal(0, factory.FakeIntelligence.StreamPromptCallCount);
+        }
+        finally
+        {
+            credentials.Release();
+
+            using HttpResponseMessage completed = await pending;
+        }
+
+        HttpRequestMessage NewRequest()
+        {
+            HttpRequestMessage request = new(HttpMethod.Post, "/api/intelligence/ping-stream")
+            {
+                Content = JsonContent.Create(
+                    new PingRequest("stop during credential preparation", WorkingDirectory: factory.TempHome, DisableAllTools: true),
+                    ArcanumJsonContext.Default.PingRequest),
+            };
+
+            request.Headers.Add(ArcanumApiHeaders.IdempotencyKey, "stop-preparation");
+
+            return request;
+        }
+    }
+
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]

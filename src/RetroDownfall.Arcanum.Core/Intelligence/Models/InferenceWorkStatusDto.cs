@@ -1,0 +1,7 @@
+namespace RetroDownfall.Arcanum.Core.Intelligence.Models;
+
+public sealed record InferenceWorkStatusDto(
+    Guid WorkId,
+    Guid? SessionId,
+    DateTimeOffset StartedAt,
+    string State);

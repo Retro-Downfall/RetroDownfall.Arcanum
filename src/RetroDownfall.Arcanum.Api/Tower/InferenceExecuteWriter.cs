@@ -199,17 +199,22 @@ internal static class InferenceExecuteWriter
             ?? DisconnectPolicy.Auto;
 
         bool continueThenReplay = TurnContextGuards.ResolveContinueThenReplay(httpContext, disconnectPolicy);
+        InferenceWorkRegistry.Work? work = httpContext.Features.Get<InferenceWorkRegistry.Work>();
+
+        CancellationToken operatorStop = work?.StopToken ?? CancellationToken.None;
+
         CancellationToken ownershipLost = TurnIdempotencyAmbient.OwnershipLostToken;
         CancellationToken applicationStopping = services?.GetService<IHostApplicationLifetime>()?.ApplicationStopping
             ?? CancellationToken.None;
 
         using CancellationTokenSource streamCts = continueThenReplay
-            ? CancellationTokenSource.CreateLinkedTokenSource(applicationStopping, ownershipLost)
+            ? CancellationTokenSource.CreateLinkedTokenSource(applicationStopping, ownershipLost, operatorStop)
             : CancellationTokenSource.CreateLinkedTokenSource(
                 httpContext.RequestAborted,
                 cancellationToken,
                 applicationStopping,
-                ownershipLost);
+                ownershipLost,
+                operatorStop);
 
         CancellationToken ct = streamCts.Token;
 
@@ -232,6 +237,8 @@ internal static class InferenceExecuteWriter
 
         try
         {
+            ct.ThrowIfCancellationRequested();
+
             TimeSpan interval = heartbeatInterval ?? ResolveHeartbeatInterval(services);
 
             await foreach (IntelligenceEvent? tick in WithHeartbeats(
@@ -246,6 +253,21 @@ internal static class InferenceExecuteWriter
                 // Claim before the source can resume. A failed flush or replay-only drain must
                 // not let the public iterator's ordinary-consumer continuation acknowledge it.
                 Action? acknowledgeDelivery = tick?.DeliveryAcknowledgement?.Claim();
+
+                if (tick is { } frame && work is not null)
+                {
+                    if (frame.Type is IntelligenceEventType.Result or IntelligenceEventType.Error)
+                    {
+                        work.SealOutcome(frame.Type == IntelligenceEventType.Result ? "completed" : "failed");
+                    }
+
+                    if (frame.Type == IntelligenceEventType.SessionBound && Guid.TryParse(frame.Data, out Guid sessionId))
+                    {
+                        work.BindSession(sessionId);
+                    }
+
+                    operatorStop.ThrowIfCancellationRequested();
+                }
 
                 if (clientGone)
                 {
@@ -326,6 +348,10 @@ internal static class InferenceExecuteWriter
                 }
             }
 
+            work?.SealOutcome("interrupted");
+
+            operatorStop.ThrowIfCancellationRequested();
+
             applicationStopping.ThrowIfCancellationRequested();
 
             if (!clientGone || continueThenReplay)
@@ -335,6 +361,13 @@ internal static class InferenceExecuteWriter
         }
         catch (OperationCanceledException failure)
         {
+            if (operatorStop.IsCancellationRequested)
+            {
+                await InferenceWorkEndpoints.WriteStoppedAsync(httpContext).ConfigureAwait(false);
+
+                return;
+            }
+
             if (applicationStopping.IsCancellationRequested)
             {
                 // A partial body is not a replayable response merely because the client is still connected.

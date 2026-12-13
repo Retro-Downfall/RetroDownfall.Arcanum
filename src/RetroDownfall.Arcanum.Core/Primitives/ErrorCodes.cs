@@ -381,6 +381,10 @@ public static class ErrorCodes
         /// </remarks>
         public const string SessionTurnBusy = "Hub.SessionTurnBusy";
 
+        public const string InferenceWorkNotFound = "Hub.InferenceWorkNotFound";
+
+        public const string InferenceStopped = "Hub.InferenceStopped";
+
         /// <summary>
         /// A claim was presented whose history watermark no longer matches the Session.
         /// </summary>

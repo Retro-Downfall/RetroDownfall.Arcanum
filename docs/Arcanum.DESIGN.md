@@ -1901,6 +1901,8 @@ The logical-run invariants are:
 
 The OpenAI mapper sets `SessionId=null`, `UnattendedMode=true`, and populates `StatelessMessages`. `InferenceExecuteWriter` writes each native event as one `application/x-ndjson` line.
 
+Native ping-stream work receives its own host identity before Campaign preparation. Its stop token independently reaches preparation and the inference producer, including continue-then-replay requests. The host serializes explicit Stop and terminal-result admission for each work identity. The work registry keeps live entries and a bounded set of recent terminal metadata in memory. A host restart invalidates old work IDs. The keyed replay layer writes a fixed Stop receipt after the execution unwinds, preventing a repeated request from launching the work again and keeping partial stream bytes out of the receipt.
+
 All provider chat I/O in this pipeline goes through Core `IModelCallExecutor` (`ExecuteBufferedAsync` / `ExecuteStreamingAsync`): initial inference, tool continuation, structured-output correction, Spell routing, and Lexicon extraction. Tool invocation failures use the same code-owned tolerant policy in buffered and streaming modes.
 
 #### 10.7.2 Shared preflight, provider attempts, and context seed
