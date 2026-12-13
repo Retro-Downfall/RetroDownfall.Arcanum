@@ -3629,6 +3629,7 @@ R	tests/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks/Program.cs
 R	tests/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks.csproj
 R	tests/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks/grimoire-admission-input-catalog-v1.txt
 R	tests/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks/grimoire-admission-workload-v1.json
+R	tests/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks/packages.11.0.1.lock.json
 R	tests/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks/packages.lock.json
 R	vendor/Microsoft.Data.Sqlite.Core/LICENSE.txt
 R	vendor/Microsoft.Data.Sqlite.Core/Microsoft.Data.Sqlite.Core.csproj

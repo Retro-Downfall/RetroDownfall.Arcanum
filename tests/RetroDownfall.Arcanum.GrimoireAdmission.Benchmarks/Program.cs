@@ -43,6 +43,7 @@ internal static class Program
         CatalogPath,
         BenchmarkPrefix + "grimoire-admission-workload-v1.json",
         BenchmarkPrefix + "packages.lock.json",
+        BenchmarkPrefix + "packages.11.0.1.lock.json",
         BenchmarkPrefix + "RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks.csproj",
         "src/RetroDownfall.Arcanum.Core/RetroDownfall.Arcanum.Core.csproj",
         "src/RetroDownfall.Arcanum.Infrastructure/RetroDownfall.Arcanum.Infrastructure.csproj",
@@ -743,6 +744,17 @@ internal static class Program
             throw new InvalidDataException("The toolchain digest must be nonempty lowercase 64-hex.");
         }
 
+        using Stream lockFile = typeof(Program).Assembly.GetManifestResourceStream("BenchmarkDependencyLock")
+            ?? throw new InvalidDataException("The published benchmark has no dependency lock.");
+
+        string lockfileDigest = Convert.ToHexStringLower(SHA256.HashData(lockFile));
+
+        if (!inputs.Any(entry => (entry.Path == BenchmarkPrefix + "packages.lock.json"
+                || entry.Path == BenchmarkPrefix + "packages.11.0.1.lock.json") && entry.Digest == lockfileDigest))
+        {
+            throw new InvalidDataException("The published benchmark dependency lock does not match this source tree.");
+        }
+
         return new(
             shapeDigest,
             DigestContents(
@@ -751,7 +763,7 @@ internal static class Program
             manifestDigest,
             DigestContents(root, inputs.Where(static entry => entry.Path.StartsWith(BenchmarkPrefix, StringComparison.Ordinal))),
             DigestContents(root, inputs.Where(static entry => entry.Path.EndsWith(".props", StringComparison.Ordinal) || entry.Path.EndsWith(".csproj", StringComparison.Ordinal) || entry.Path.EndsWith(".targets", StringComparison.Ordinal))),
-            inputs.Single(static entry => entry.Path.EndsWith("/packages.lock.json", StringComparison.Ordinal)).Digest,
+            lockfileDigest,
             toolchainDigest,
             inputs.Single(static entry => entry.Path.EndsWith("/native-source-manifest.json", StringComparison.Ordinal)).Digest,
             nativeBinary.Digest,

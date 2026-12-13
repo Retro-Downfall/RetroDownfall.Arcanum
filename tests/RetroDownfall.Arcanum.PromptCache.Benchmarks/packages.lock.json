@@ -536,8 +536,8 @@
           "Microsoft.ML.Tokenizers": "[2.0.0, )",
           "Microsoft.ML.Tokenizers.Data.O200kBase": "[2.0.0, )",
           "Microsoft.OpenApi": "[3.11.0, )",
-          "RetroDownfall.Arcanum.Core": "[0.1.0-beta, )",
-          "RetroDownfall.Arcanum.Infrastructure": "[0.1.0-beta, )",
+          "RetroDownfall.Arcanum.Core": "[0.1.0, )",
+          "RetroDownfall.Arcanum.Infrastructure": "[0.1.0, )",
           "Scalar.AspNetCore": "[2.16.16, )"
         }
       },
@@ -564,8 +564,8 @@
           "Microsoft.Extensions.Hosting.WindowsServices": "[11.0.0, )",
           "ModelContextProtocol.Core": "[1.4.1, )",
           "PdfPig": "[0.1.17-alpha-202610200037-ad829, )",
-          "RetroDownfall.Arcanum.Core": "[0.1.0-beta, )",
-          "RetroDownfall.Arcanum.Secrets": "[0.1.0-beta, )",
+          "RetroDownfall.Arcanum.Core": "[0.1.0, )",
+          "RetroDownfall.Arcanum.Secrets": "[0.1.0, )",
           "SQLitePCLRaw.provider.sqlcipher": "[3.0.5, )",
           "Serilog.AspNetCore": "[10.0.0, )",
           "Serilog.Formatting.Compact": "[3.0.0, )",

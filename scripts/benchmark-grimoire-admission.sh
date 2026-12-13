@@ -203,6 +203,7 @@ derive_revision_catalog()
         tests/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks/grimoire-admission-input-catalog-v1.txt \
         tests/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks/grimoire-admission-workload-v1.json \
         tests/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks/packages.lock.json \
+        tests/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks/packages.11.0.1.lock.json \
         tests/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks/RetroDownfall.Arcanum.GrimoireAdmission.Benchmarks.csproj \
         src/RetroDownfall.Arcanum.Core/RetroDownfall.Arcanum.Core.csproj \
         src/RetroDownfall.Arcanum.Infrastructure/RetroDownfall.Arcanum.Infrastructure.csproj \

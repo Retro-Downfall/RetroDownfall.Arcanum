@@ -111,7 +111,10 @@ static async Task<PromptCacheBenchmarkIdentity> IdentityAsync(string root, Cance
 
     string sdk = (await CommandAsync("dotnet", root, ["--version"], ct)).Trim();
 
-    using JsonDocument lockFile = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(root, "tests/RetroDownfall.Arcanum.PromptCache.Benchmarks/packages.lock.json"), ct));
+    using Stream dependencyLock = typeof(Program).Assembly.GetManifestResourceStream("BenchmarkDependencyLock")
+        ?? throw new InvalidDataException("The published benchmark has no dependency lock.");
+
+    using JsonDocument lockFile = await JsonDocument.ParseAsync(dependencyLock, cancellationToken: ct);
 
     var packages = lockFile.RootElement.GetProperty("dependencies").GetProperty("net11.0");
 

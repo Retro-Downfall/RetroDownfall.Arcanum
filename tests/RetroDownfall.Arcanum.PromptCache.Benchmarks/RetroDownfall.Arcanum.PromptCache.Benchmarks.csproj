@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="DisableImplicitLibraryPacksFolder">
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="DisableImplicitLibraryPacksFolder;NuGetLockFilePath">
 
   <!-- Deliberately outside the solution; the operator script and explicit CI lane own compilation. -->
   <PropertyGroup>
@@ -23,15 +23,28 @@
 
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
 
+    <NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.$(BundledNETCoreAppPackageVersion).lock.json</NuGetLockFilePath>
+
+    <NuGetLockFilePath Condition="'$(BundledNETCoreAppPackageVersion)' == '11.0.0'">$(MSBuildProjectDirectory)/packages.lock.json</NuGetLockFilePath>
+
     <DisableImplicitLibraryPacksFolder>true</DisableImplicitLibraryPacksFolder>
 
     <RestorePackagesPath>$(MSBuildProjectDirectory)/obj/nuget-packages</RestorePackagesPath>
 
   </PropertyGroup>
 
+  <Target Name="RequireAuditedBenchmarkDependencyLock" BeforeTargets="CollectPackageReferences"
+      Condition="'$(RestoreLockedMode)' == 'true' and !Exists('$(NuGetLockFilePath)')">
+
+    <Error Text="The benchmark has no audited dependency lock for .NET runtime package version $(BundledNETCoreAppPackageVersion). Use a supported SDK or add and verify its lock before publishing." />
+
+  </Target>
+
   <ItemGroup>
 
     <ProjectReference Include="..\..\src\RetroDownfall.Arcanum.Api\RetroDownfall.Arcanum.Api.csproj" />
+
+    <EmbeddedResource Include="$(NuGetLockFilePath)" LogicalName="BenchmarkDependencyLock" />
 
     <EmbeddedResource Include="prompt-cache-workload-v1.json" />
 

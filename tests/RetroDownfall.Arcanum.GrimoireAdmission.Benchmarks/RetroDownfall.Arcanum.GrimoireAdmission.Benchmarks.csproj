@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="DisableImplicitLibraryPacksFolder">
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="DisableImplicitLibraryPacksFolder;NuGetLockFilePath">
 
   <!-- Deliberately outside RetroDownfall.Arcanum.slnx. The operator script publishes and runs it. -->
   <PropertyGroup>
@@ -25,6 +25,10 @@
 
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
 
+    <NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.$(BundledNETCoreAppPackageVersion).lock.json</NuGetLockFilePath>
+
+    <NuGetLockFilePath Condition="'$(BundledNETCoreAppPackageVersion)' == '11.0.0'">$(MSBuildProjectDirectory)/packages.lock.json</NuGetLockFilePath>
+
     <!-- SDK library packs can reuse an official version with repackaged bytes. This benchmark's
          cross-machine lock file must resolve only the repository-declared NuGet sources. -->
     <DisableImplicitLibraryPacksFolder>true</DisableImplicitLibraryPacksFolder>
@@ -33,6 +37,13 @@
 
   </PropertyGroup>
 
+  <Target Name="RequireAuditedBenchmarkDependencyLock" BeforeTargets="CollectPackageReferences"
+      Condition="'$(RestoreLockedMode)' == 'true' and !Exists('$(NuGetLockFilePath)')">
+
+    <Error Text="The benchmark has no audited dependency lock for .NET runtime package version $(BundledNETCoreAppPackageVersion). Use a supported SDK or add and verify its lock before publishing." />
+
+  </Target>
+
   <ItemGroup>
 
     <ProjectReference Include="..\..\src\RetroDownfall.Arcanum.Infrastructure\RetroDownfall.Arcanum.Infrastructure.csproj" />
@@ -40,6 +51,8 @@
   </ItemGroup>
 
   <ItemGroup>
+
+    <EmbeddedResource Include="$(NuGetLockFilePath)" LogicalName="BenchmarkDependencyLock" />
 
     <EmbeddedResource Include="grimoire-admission-workload-v1.json" />
 

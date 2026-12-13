@@ -29,71 +29,83 @@ public sealed partial class GrimoireAdmissionBenchmarkPackagingTests
     ];
 
     [Theory]
-    [InlineData("GrimoireAdmission")]
-    [InlineData("PromptCache")]
-    public void Locked_toolchain_matches_the_serviced_macos_native_aot_sdk(string benchmark)
+    [InlineData("GrimoireAdmission", "11.0.0")]
+    [InlineData("GrimoireAdmission", "11.0.1")]
+    [InlineData("PromptCache", "11.0.0")]
+    [InlineData("PromptCache", "11.0.1")]
+    public async Task Locked_toolchain_matches_the_serviced_macos_native_aot_sdk(string benchmark, string version)
     {
-        string lockPath = Path.Combine(
-            FindRepositoryRoot(),
-            "tests",
-            $"RetroDownfall.Arcanum.{benchmark}.Benchmarks",
-            "packages.lock.json");
+        bool serviced = version == "11.0.1";
+
+        string root = FindRepositoryRoot();
+
+        string projectName = $"RetroDownfall.Arcanum.{benchmark}.Benchmarks";
+
+        string projectDirectory = Path.Combine(root, "tests", projectName);
+
+        string lockPath = Path.Combine(projectDirectory, serviced ? "packages.11.0.1.lock.json" : "packages.lock.json");
+
+        ProcessResult lockSelection = await RunProcessAsync(
+            "dotnet",
+            [
+                "msbuild",
+                Path.Combine(projectDirectory, projectName + ".csproj"),
+                "-nologo",
+                "-p:BundledNETCoreAppPackageVersion=" + version,
+                "-p:NuGetLockFilePath=unexpected.lock.json",
+                "-getProperty:NuGetLockFilePath",
+            ],
+            root);
+
+        Assert.Equal(0, lockSelection.ExitCode);
+
+        Assert.Equal(lockPath, lockSelection.StandardOutput.Trim());
 
         using JsonDocument document = JsonDocument.Parse(File.ReadAllText(lockPath));
 
-        JsonElement dependencies = document.RootElement
-            .GetProperty("dependencies")
-            .GetProperty("net11.0");
-        (string Name, string Hash)[] expected =
-        [
-            (
-                "Microsoft.DotNet.ILCompiler",
-                "lw6gUL92db6XPwYsQwaGwrJxgRM0X0qQKl0QkwuZIACMtgH0eFu6jmq6W+/L8qTxQZwggfV/dGjICyMqVHdehg=="),
-            (
-                "Microsoft.NET.ILLink.Tasks",
-                "gK2aq4XvChj5kvozpPHrkfKkr7zc5Z4xoTrJb4GPZzDEPMlCk0TX632bwY3LsWcX2UVcVRQBBGzsBGC2lq6YhA=="),
-        ];
+        JsonElement dependencies = document.RootElement.GetProperty("dependencies");
 
-        foreach ((string name, string hash) in expected)
+        string compilerHash = serviced
+            ? "rIyzZA4XJPjKHNyqiSlPKlXWwPPqIpM0qOON5XhclXLeLZgqGU526xpc+ec3SqaREO/iarU1nig7hO21YdTteA=="
+            : "lw6gUL92db6XPwYsQwaGwrJxgRM0X0qQKl0QkwuZIACMtgH0eFu6jmq6W+/L8qTxQZwggfV/dGjICyMqVHdehg==";
+
+        string linkerHash = serviced
+            ? "ip8/LkbVXCEuHXMQnySmDfEk0ggxwmpE91sv5gyiDr0V9YHocO2Sy0GqrT6RYunyuIMpIjse5To5t3mom8NtSg=="
+            : "gK2aq4XvChj5kvozpPHrkfKkr7zc5Z4xoTrJb4GPZzDEPMlCk0TX632bwY3LsWcX2UVcVRQBBGzsBGC2lq6YhA==";
+
+        string runtimeCompilerHash = serviced
+            ? "WfhxQAaHDtdt+L4mp8eBl/4kiRfa8a2j+gzFr3s5kpBKOtgdfABho7Bf78PBVPZgdDMZrHWejYMCI/AUvahOCQ=="
+            : "QWuxf01ws1E+3w6fzpbOQ3lhiRKIqUqi1Pf/ZIBlSvpAybsYMPoCYOssuBC/JrzJ8BcCObGHEYmEs7x1O3KVjg==";
+
+        AssertDirectPackage(dependencies.GetProperty("net11.0"), "Microsoft.DotNet.ILCompiler", compilerHash);
+        AssertDirectPackage(dependencies.GetProperty("net11.0"), "Microsoft.NET.ILLink.Tasks", linkerHash);
+
+        JsonElement runtimeDependencies = dependencies.GetProperty("net11.0/osx-arm64");
+
+        JsonElement compiler = AssertDirectPackage(runtimeDependencies, "Microsoft.DotNet.ILCompiler", compilerHash);
+
+        const string RuntimeCompilerPackage = "runtime.osx-arm64.Microsoft.DotNet.ILCompiler";
+
+        Assert.Equal(version, compiler.GetProperty("dependencies").GetProperty(RuntimeCompilerPackage).GetString());
+
+        JsonElement runtimeCompiler = runtimeDependencies.GetProperty(RuntimeCompilerPackage);
+
+        Assert.Equal(version, runtimeCompiler.GetProperty("resolved").GetString());
+
+        Assert.Equal(runtimeCompilerHash, runtimeCompiler.GetProperty("contentHash").GetString());
+
+        JsonElement AssertDirectPackage(JsonElement parent, string name, string hash)
         {
-            JsonElement package = dependencies.GetProperty(name);
+            JsonElement package = parent.GetProperty(name);
 
-            Assert.Equal("[11.0.0, )", package.GetProperty("requested").GetString());
+            Assert.Equal($"[{version}, )", package.GetProperty("requested").GetString());
 
-            Assert.Equal("11.0.0", package.GetProperty("resolved").GetString());
+            Assert.Equal(version, package.GetProperty("resolved").GetString());
 
             Assert.Equal(hash, package.GetProperty("contentHash").GetString());
+
+            return package;
         }
-
-        JsonElement runtimeDependencies = document.RootElement
-            .GetProperty("dependencies")
-            .GetProperty("net11.0/osx-arm64");
-
-        JsonElement compiler = runtimeDependencies.GetProperty("Microsoft.DotNet.ILCompiler");
-
-        Assert.Equal("[11.0.0, )", compiler.GetProperty("requested").GetString());
-
-        Assert.Equal("11.0.0", compiler.GetProperty("resolved").GetString());
-
-        Assert.Equal(
-            "lw6gUL92db6XPwYsQwaGwrJxgRM0X0qQKl0QkwuZIACMtgH0eFu6jmq6W+/L8qTxQZwggfV/dGjICyMqVHdehg==",
-            compiler.GetProperty("contentHash").GetString());
-
-        Assert.Equal(
-            "11.0.0",
-            compiler
-                .GetProperty("dependencies")
-                .GetProperty("runtime.osx-arm64.Microsoft.DotNet.ILCompiler")
-                .GetString());
-
-        JsonElement runtimeCompiler = runtimeDependencies
-            .GetProperty("runtime.osx-arm64.Microsoft.DotNet.ILCompiler");
-
-        Assert.Equal("11.0.0", runtimeCompiler.GetProperty("resolved").GetString());
-
-        Assert.Equal(
-            "QWuxf01ws1E+3w6fzpbOQ3lhiRKIqUqi1Pf/ZIBlSvpAybsYMPoCYOssuBC/JrzJ8BcCObGHEYmEs7x1O3KVjg==",
-            runtimeCompiler.GetProperty("contentHash").GetString());
     }
 
     [Fact]
