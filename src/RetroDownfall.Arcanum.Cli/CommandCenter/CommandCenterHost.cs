@@ -885,6 +885,49 @@ internal sealed class CommandCenterHost(
         }
     }
 
+    private async Task StopTurnAsync(
+        CancellationTokenSource owner,
+        Guid? workId,
+        CancellationToken shutdown)
+    {
+        if (workId is { } exactId)
+        {
+            try
+            {
+                var stopped = await apiClient.StopInferenceWorkAsync(exactId, shutdown)
+                    .ConfigureAwait(false);
+
+                if (stopped.IsSuccess)
+                {
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning("Could not send the inference Stop request ({ExceptionType}).",
+                    exception.GetType().Name);
+            }
+        }
+
+        try
+        {
+            await owner.CancelAsync().ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The submit path already settled and disposed this exact turn.
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning("A local turn cancellation callback failed ({ExceptionType}).",
+                exception.GetType().Name);
+        }
+    }
+
     private async Task DispatchActionAsync(
         CommandCenterAction action,
         CommandCenterState state,
@@ -922,9 +965,13 @@ internal sealed class CommandCenterHost(
                 break;
 
             case CommandCenterAction.CancelTurn:
-                // Cancel only — Host owns TurnCts disposal. Cancelling TurnCts aborts in-flight submit.
-                _ = state.TryCancelTurn();
                 _ = humanPromptCoordinator.TryCloseActive(HumanPromptCloseReason.Cancelled);
+
+                if (state.CaptureTurnStop() is { } stop)
+                {
+                    await StopTurnAsync(stop.Owner, stop.WorkId, linked.Token).ConfigureAwait(false);
+                }
+
                 break;
 
             case CommandCenterAction.ClearComposer:

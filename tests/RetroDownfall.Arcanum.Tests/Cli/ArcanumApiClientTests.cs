@@ -848,6 +848,46 @@ public sealed class ArcanumApiClientTests
         Assert.Single(handler.Requests);
     }
 
+    [Fact]
+    public async Task Exact_inference_stop_waits_for_the_caller_without_a_headers_deadline()
+    {
+        ManualTimerTimeProvider clock = new();
+
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        TaskCompletionSource<HttpResponseMessage> held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        RecordingHandler handler = new((_, cancellationToken) =>
+        {
+            entered.TrySetResult();
+
+            return held.Task.WaitAsync(cancellationToken);
+        });
+
+        ArcanumApiClient client = CreateClientWithHeadersDeadline(handler, TimeSpan.FromSeconds(1), clock);
+
+        using CancellationTokenSource caller = new();
+
+        Task<Result<InferenceWorkStatusDto>> stop = client.StopInferenceWorkAsync(Guid.NewGuid(), caller.Token);
+
+        await entered.Task.WaitAsync(HangGuard);
+
+        try
+        {
+            Assert.False(clock.FirstTimerCreated.IsCompleted, "Stop armed the short-call response-header deadline.");
+
+            clock.Advance(TimeSpan.FromMinutes(20));
+
+            Assert.False(stop.IsCompleted);
+        }
+        finally
+        {
+            await caller.CancelAsync();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stop.WaitAsync(HangGuard));
+        }
+    }
+
     /// <summary>
     /// The deadline is for the response headers. A body that takes longer than the deadline to arrive
     /// is a slow answer, not a hung host, and must not be cut off: the clock passes the deadline while

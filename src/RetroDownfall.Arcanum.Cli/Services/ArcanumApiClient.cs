@@ -2151,9 +2151,15 @@ public sealed partial class ArcanumApiClient(
         return result.IsSuccess ? Result.Success() : Result.Failure(result.Error);
     }
 
-    public async IAsyncEnumerable<IntelligenceEvent> AskStreamAsync(
+    public IAsyncEnumerable<IntelligenceEvent> AskStreamAsync(
         PingRequest body,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        AskStreamAsync(body, null, cancellationToken);
+
+    internal async IAsyncEnumerable<IntelligenceEvent> AskStreamAsync(
+        PingRequest body,
+        Action<Guid>? onWorkId,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         HttpClient client = httpClientFactory.CreateClient(StreamingHttpClientName);
 
@@ -2222,6 +2228,15 @@ public sealed partial class ArcanumApiClient(
 
         using (sent)
         {
+            if (onWorkId is not null
+                && response.Headers.TryGetValues(ArcanumApiHeaders.InferenceWorkId, out IEnumerable<string>? values)
+                && values.Take(2).ToArray() is [string id]
+                && Guid.TryParseExact(id, "D", out Guid workId)
+                && workId != Guid.Empty)
+            {
+                onWorkId(workId);
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 (byte[]? responseBytes, string? bodyReadError) = await TryReadStreamErrorBodyAsync(response.Content, cancellationToken)
@@ -2249,7 +2264,7 @@ public sealed partial class ArcanumApiClient(
                     message = $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}";
                 }
 
-                yield return new IntelligenceEvent(IntelligenceEventType.Error, message);
+                yield return new IntelligenceEvent(IntelligenceEventType.Error, message, envelope?.Error?.Code);
 
                 yield break;
             }

@@ -19,5 +19,5 @@ public sealed partial class ArcanumApiClient
     public Task<Result<InferenceWorkStatusDto>> StopInferenceWorkAsync(
         Guid workId, CancellationToken cancellationToken = default) =>
         SendRequestAsync(HttpMethod.Post, $"api/intelligence/work/{workId:D}/stop", null, null,
-            ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDto, cancellationToken);
+            ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDto, cancellationToken, StreamingHttpClientName);
 }

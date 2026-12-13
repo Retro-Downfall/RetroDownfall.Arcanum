@@ -226,7 +226,18 @@ internal sealed class CommandCenterState
     /// <summary>Completes the submit path's ownership of its cancellation source.</summary>
     internal void EndTurn(CancellationTokenSource? turnCts)
     {
-        CancellationTokenSource? captured = Interlocked.CompareExchange(ref _turnCts, null, turnCts);
+        CancellationTokenSource? captured;
+
+        lock (_turnWorkGate)
+        {
+            captured = Interlocked.CompareExchange(ref _turnCts, null, turnCts);
+
+            if (ReferenceEquals(captured, turnCts))
+            {
+                _turnWork = null;
+            }
+        }
+
         try
         {
             turnCts?.Dispose();
@@ -244,6 +255,19 @@ internal sealed class CommandCenterState
 
     private CancellationTokenSource? _turnCts;
 
+    private readonly Lock _turnWorkGate = new();
+
+    private TurnWork? _turnWork;
+
+    private sealed class TurnWork(CancellationTokenSource owner, Guid id)
+    {
+        internal CancellationTokenSource Owner { get; } = owner;
+
+        internal Guid Id { get; } = id;
+
+        internal bool StopRequested { get; set; }
+    }
+
     /// <summary>
     /// The current turn's token source. The submit path owns it — it creates, publishes, and disposes
     /// it — so everything else reads it through <see cref="TryCancelTurn"/> and <see cref="TurnTokenOr"/>,
@@ -252,7 +276,56 @@ internal sealed class CommandCenterState
     public CancellationTokenSource? TurnCts
     {
         get => Volatile.Read(ref _turnCts);
-        set => Volatile.Write(ref _turnCts, value);
+        set
+        {
+            lock (_turnWorkGate)
+            {
+                _turnWork = null;
+
+                Volatile.Write(ref _turnCts, value);
+            }
+        }
+    }
+
+    internal void BindTurnWork(CancellationToken ownerToken, Guid workId)
+    {
+        lock (_turnWorkGate)
+        {
+            if (TurnCts is { } owner
+                && ownerToken.CanBeCanceled
+                && !ownerToken.IsCancellationRequested
+                && ownerToken == TurnTokenOr(CancellationToken.None)
+                && _turnWork is null)
+            {
+                _turnWork = new TurnWork(owner, workId);
+            }
+        }
+    }
+
+    internal (CancellationTokenSource Owner, Guid? WorkId)? CaptureTurnStop()
+    {
+        lock (_turnWorkGate)
+        {
+            if (TurnCts is not { } owner)
+            {
+                return null;
+            }
+
+            if (_turnWork is not { } work || !ReferenceEquals(work.Owner, owner))
+            {
+                return (owner, null);
+            }
+
+            if (work.StopRequested)
+            {
+                // Release the original client stream while the first host request remains in flight.
+                return (owner, null);
+            }
+
+            work.StopRequested = true;
+
+            return (owner, work.Id);
+        }
     }
 
     /// <summary>

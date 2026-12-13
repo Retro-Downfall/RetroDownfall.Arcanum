@@ -237,6 +237,131 @@ public sealed class CommandCenterSessionConcurrencyTests
         }
     }
 
+    [Fact]
+    public async Task Stop_sends_the_first_streams_exact_work_id_and_its_late_failure_leaves_the_next_turn_alone()
+    {
+        Guid firstWork = Guid.NewGuid();
+        Guid secondWork = Guid.NewGuid();
+        TaskCompletionSource stopEntered = NewSignal();
+        TaskCompletionSource releaseStopReply = NewSignal();
+        using HeldStream firstStream = new();
+        using HeldStream secondStream = new();
+        int streams = 0;
+
+        using Handler handler = new(async (request, token) =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/intelligence/ping-stream")
+            {
+                bool first = Interlocked.Increment(ref streams) == 1;
+                HttpResponseMessage stream = new(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(first ? firstStream : secondStream),
+                };
+                stream.Headers.Add("X-Arcanum-Work-Id", (first ? firstWork : secondWork).ToString("D"));
+                return stream;
+            }
+
+            if (path.EndsWith("/stop", StringComparison.Ordinal))
+            {
+                Assert.Equal($"/api/intelligence/work/{firstWork:D}/stop", path);
+
+                stopEntered.TrySetResult();
+
+                await releaseStopReply.Task.WaitAsync(token);
+
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+
+            return DefaultResponse(request);
+        });
+
+        await using Harness h = new(handler);
+        Task firstTurn = h.Submit("first turn");
+        Task? stop = null;
+        Task? secondTurn = null;
+
+        try
+        {
+            await firstStream.Reading.Task.WaitAsync(HangGuard);
+
+            stop = h.Dispatch(CommandCenterAction.CancelTurn);
+
+            await Task.WhenAny(stop, stopEntered.Task).WaitAsync(HangGuard);
+
+            Assert.True(stopEntered.Task.IsCompleted, "The Cancel action sent no exact host Stop request.");
+
+            Assert.False(stop.IsCompleted);
+
+            CancellationTokenSource firstOwner = Assert.IsAssignableFrom<CancellationTokenSource>(h.State.TurnCts);
+
+            Assert.False(firstOwner.IsCancellationRequested);
+
+            await h.Dispatch(CommandCenterAction.NoOp).WaitAsync(HangGuard);
+
+            await h.Dispatch(CommandCenterAction.CancelTurn).WaitAsync(HangGuard);
+
+            Assert.True(firstOwner.IsCancellationRequested, "A second Cancel must release the local stream while host Stop is pending.");
+
+            Assert.Single(handler.Paths, path => path.EndsWith("/stop", StringComparison.Ordinal));
+
+            // The old stream settles before the separate Stop reply returns.
+            await firstTurn.WaitAsync(HangGuard);
+
+            secondTurn = h.Submit("next turn");
+
+            await secondStream.Reading.Task.WaitAsync(HangGuard);
+
+            CancellationTokenSource nextOwner = Assert.IsAssignableFrom<CancellationTokenSource>(h.State.TurnCts);
+
+            releaseStopReply.TrySetResult();
+
+            await stop.WaitAsync(HangGuard);
+
+            Assert.False(nextOwner.IsCancellationRequested);
+
+            Assert.False(secondTurn.IsCompleted);
+        }
+        finally
+        {
+            releaseStopReply.TrySetResult();
+
+            firstStream.Release.TrySetResult();
+
+            secondStream.Release.TrySetResult();
+
+            await firstTurn.WaitAsync(HangGuard);
+
+            if (stop is not null)
+            {
+                await stop.WaitAsync(HangGuard);
+            }
+
+            if (secondTurn is not null)
+            {
+                await secondTurn.WaitAsync(HangGuard);
+            }
+        }
+    }
+
+    private sealed class HeldStream() : MemoryStream(
+        """{"type":"error","message":"The inference was stopped by the operator.","data":"Hub.InferenceStopped"}"""u8.ToArray())
+    {
+        public TaskCompletionSource Reading { get; } = NewSignal();
+
+        public TaskCompletionSource Release { get; } = NewSignal();
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Reading.TrySetResult();
+
+            await Release.Task.WaitAsync(cancellationToken);
+
+            return await base.ReadAsync(buffer, cancellationToken);
+        }
+    }
+
     [Theory]
     [InlineData((int)CommandCenterAction.LoadOlderSessionPage)]
     [InlineData((int)CommandCenterAction.LoadNewerSessionPage)]

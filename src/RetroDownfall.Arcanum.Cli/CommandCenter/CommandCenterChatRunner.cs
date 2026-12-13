@@ -160,7 +160,9 @@ internal sealed class CommandCenterChatRunner(
 
             await foreach (IntelligenceEvent evt in coalescer
                                .WithTrailingFlushAsync(
-                                   apiClient.AskStreamAsync(ping, cancellationToken),
+                                   apiClient.AskStreamAsync(ping,
+                                       workId => state.BindTurnWork(cancellationToken, workId),
+                                       cancellationToken),
                                    cancellationToken)
                                .ConfigureAwait(false))
             {
@@ -374,12 +376,18 @@ internal sealed class CommandCenterChatRunner(
                         break;
 
                     case IntelligenceEventType.Error:
-                        sawError = true;
+                        bool stoppedByOperator = evt.Data == ErrorCodes.Hub.InferenceStopped;
+
+                        cancelled |= stoppedByOperator;
+                        sawError |= !stoppedByOperator;
+
                         await coalescer.FlushBeforeBlockAsync(cancellationToken).ConfigureAwait(false);
                         _ = humanPromptCoordinator.TryCloseActive(
-                            HumanPromptCloseReason.Expired,
-                            "Turn ended with an error — human prompt closed.");
-                        state.Log.Append(SessionLogEntryKind.Error, TurnFailureDisplay.Append(evt.Message, evt.FailureEvidence));
+                            stoppedByOperator ? HumanPromptCloseReason.Cancelled : HumanPromptCloseReason.Expired,
+                            stoppedByOperator ? null : "Turn ended with an error — human prompt closed.");
+                        state.Log.Append(
+                            stoppedByOperator ? SessionLogEntryKind.Status : SessionLogEntryKind.Error,
+                            TurnFailureDisplay.Append(evt.Message, evt.FailureEvidence));
                         await uiUpdates.WriteAsync(
                                 new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshLog),
                                 cancellationToken)

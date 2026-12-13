@@ -181,7 +181,7 @@ On a fresh installation, the foreground command explains before the operating sy
 | `Ctrl+O` | Sessions (the sidebar, or a picker under 100 columns). |
 | `Tab` / `Shift+Tab` | Cycle Composer → Sessions → Transcript → Incantations → Model; `Shift+Tab` from the composer reaches the Model control directly. |
 | `Ctrl+R` / `F5` | Refresh. |
-| `Ctrl+C` | Cancel the turn, else clear the composer, else show the quit hint. |
+| `Ctrl+C` | Stop the active turn. Press again while Stop is pending to cancel the client stream. If idle, clear the composer or show the quit hint. |
 | `Ctrl+Q` | Quit (asks first while a turn is generating). While a Mage prompt is pending, answer it or use `Ctrl+C` to cancel the turn before quitting; the prompt keeps its typed answer. |
 | `Esc` | Close an overlay or return to the composer. |
 | `F1` | Help, scrolled with `↑`/`↓` and `PgUp`/`PgDn`. |
