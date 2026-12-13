@@ -2817,6 +2817,32 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("\"\"")]
+    [InlineData("[42]")]
+    public async Task ExecuteCommand_explains_malformed_argument_list_without_echoing_input(string argumentList)
+    {
+        await using TestMcpSession session = await CreateSessionAsync();
+
+        using JsonDocument arguments = JsonDocument.Parse($$"""
+            {"command":"echo private-fixture && echo done","argumentList":{{argumentList}}}
+            """);
+
+        McpToolsCallResultWire result = await session.CallToolAsync("execute_command", arguments.RootElement);
+
+        Assert.True(result.IsError);
+
+        string output = Assert.Single(result.Content!).Text!;
+
+        Assert.Contains("argumentList", output, StringComparison.Ordinal);
+
+        Assert.Contains("array of strings", output, StringComparison.Ordinal);
+
+        Assert.Contains("executable", output, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("private-fixture", output, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(false, 126)]
     [InlineData(true, 127)]
     public async Task ExecuteCommand_explains_literal_executable_and_arguments_after_a_combined_command_cannot_start(

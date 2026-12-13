@@ -55,6 +55,13 @@ internal sealed partial class ArcanumInternalToolServer
         {
             _logger?.LogError(ex, "execute_command argument deserialization failed.");
 
+            if (ex.Path is string path
+                && (path == "$.argumentList" || path.StartsWith("$.argumentList[", StringComparison.Ordinal)))
+            {
+                return ToolError(
+                    "execute_command: 'argumentList' must be an array of strings. Put the executable name or path in 'command' and each argument in a separate array entry.");
+            }
+
             return ToolError("Invalid arguments for execute_command.");
         }
 
