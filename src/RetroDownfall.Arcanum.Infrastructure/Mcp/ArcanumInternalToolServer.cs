@@ -924,7 +924,8 @@ internal sealed partial class ArcanumInternalToolServer
                 {
                     Name = ToolRiskClassifier.SearchWorkspaceToolName,
                     Description =
-                        "Searches strict UTF-8 workspace files in process using exact literal or bounded line-scoped regex matching. Returns deterministic structured matches and skip/cap counters.",
+                        "Searches strict UTF-8 workspace files in process using exact literal or bounded line-scoped regex matching. Returns deterministic structured matches and skip/cap counters."
+                        + SearchWorkspaceCountDescription,
                     InputSchema = _searchWorkspaceSchema,
                 },
                 new McpToolDefinitionWire

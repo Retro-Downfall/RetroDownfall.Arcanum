@@ -2,13 +2,17 @@ using System.Reflection;
 using System.Security.Cryptography;
 
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
 
 using Microsoft.Win32.SafeHandles;
 
+using RetroDownfall.Arcanum.Api.Intelligence;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
+using RetroDownfall.Arcanum.Infrastructure.Mcp;
+using RetroDownfall.Arcanum.Infrastructure.Mcp.Protocol;
 using RetroDownfall.Arcanum.Infrastructure.Security;
 using RetroDownfall.Arcanum.Infrastructure.Workspaces.CodingTools;
 using RetroDownfall.Arcanum.Tests.Support;
@@ -749,6 +753,80 @@ public sealed class WorkspaceSearchToolTests : IAsyncLifetime
             "The workspace changed and the continuation checkpoint no longer exists. Restart with cursor omitted.",
             second.Message);
 
+    }
+
+    [Fact]
+    public async Task Complete_model_search_reply_excludes_private_checkpoints()
+    {
+        _workspace.WriteFile("matches.txt", "needle one\nneedle two");
+
+        WorkspaceSearchToolResultEnvelope page = await SearchAsync(
+            "needle", WorkspaceSearchMode.Literal, caseSensitive: true);
+
+        using JsonDocument document = MaterializeSearchPageForModel(page);
+
+        JsonElement reply = document.RootElement;
+
+        Assert.False(reply.GetProperty("truncated").GetBoolean());
+        Assert.Equal(2, reply.GetProperty("matches").GetArrayLength());
+        Assert.False(reply.TryGetProperty("_matchCursors", out _));
+        Assert.False(reply.TryGetProperty("_pageStartCursor", out _));
+    }
+
+    [Fact]
+    public async Task Clipped_model_search_reply_resumes_at_the_first_unseen_match_without_private_checkpoints()
+    {
+        string padding = new('"', 4_080);
+
+        _workspace.WriteFile(
+            "matches.txt",
+            string.Join('\n', Enumerable.Range(1, 540).Select(line => $"needle {line:D4} {padding}")));
+
+        WorkspaceSearchSettings settings = DefaultSettings();
+
+        settings.MaxPreviewChars = 4_096;
+
+        WorkspaceSearchToolResultEnvelope first = await SearchAsync(
+            "needle", WorkspaceSearchMode.Literal, caseSensitive: true, settings: settings);
+
+        WorkspaceSearchToolResultEnvelope second = await SearchAsync(
+            "needle", WorkspaceSearchMode.Literal, caseSensitive: true, settings: settings,
+            cursor: Assert.IsType<string>(first.NextCursor));
+
+        using JsonDocument document = MaterializeSearchPageForModel(second);
+
+        JsonElement reply = document.RootElement;
+
+        JsonElement matches = reply.GetProperty("matches");
+
+        int retained = matches.GetArrayLength();
+
+        Assert.InRange(retained, 1, second.Matches.Length - 1);
+        Assert.True(reply.GetProperty("truncated").GetBoolean());
+        Assert.Equal(second.OmittedMatchCount + second.Matches.Length - retained,
+            reply.GetProperty("omittedMatchCount").GetInt32());
+
+        int lastVisibleLine = matches[retained - 1].GetProperty("line").GetInt32();
+
+        WorkspaceSearchToolResultEnvelope resumed = await SearchAsync(
+            "needle", WorkspaceSearchMode.Literal, caseSensitive: true, settings: settings,
+            cursor: Assert.IsType<string>(reply.GetProperty("nextCursor").GetString()));
+
+        Assert.NotEmpty(resumed.Matches);
+        Assert.Equal(lastVisibleLine + 1, resumed.Matches[0].Line);
+        Assert.False(reply.TryGetProperty("_matchCursors", out _));
+        Assert.False(reply.TryGetProperty("_pageStartCursor", out _));
+    }
+
+    private static JsonDocument MaterializeSearchPageForModel(WorkspaceSearchToolResultEnvelope page)
+    {
+        string trustedJson = JsonSerializer.Serialize(
+            page, McpJsonSerializerContext.Default.WorkspaceSearchToolResultEnvelope);
+
+        return JsonDocument.Parse(ToolExecutionPipeline.MaterializeToolResultForModel(
+            ToolRiskClassifier.SearchWorkspaceToolName,
+            new TrustedStructuredToolResult(TrustedStructuredToolResultKind.WorkspaceSearch, trustedJson),
+            new ToolResultMaterializer()));
     }
 
     [Fact]

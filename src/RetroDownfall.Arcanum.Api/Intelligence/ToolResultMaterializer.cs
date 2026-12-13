@@ -64,7 +64,7 @@ public sealed class ToolResultMaterializer : IToolResultMaterializer
         ArgumentNullException.ThrowIfNull(jsonTypeInfo);
 
         (int maxTokens, int maxBytes) = ResolveBudgets(null);
-        string serialized = JsonSerializer.Serialize(result, jsonTypeInfo);
+        string serialized = SerializeForModel(result, jsonTypeInfo);
         int originalEstimatedTokens = EstimateTokens(serialized);
         int originalCharLength = serialized.Length;
 
@@ -93,7 +93,7 @@ public sealed class ToolResultMaterializer : IToolResultMaterializer
                     + "must retain exactly the requested leading item count.");
             }
 
-            serialized = JsonSerializer.Serialize(candidate, jsonTypeInfo);
+            serialized = SerializeForModel(candidate, jsonTypeInfo);
 
             if (FitsBudget(serialized, maxTokens, maxBytes))
             {
@@ -125,6 +125,15 @@ public sealed class ToolResultMaterializer : IToolResultMaterializer
             originalCharLength,
             originalEstimatedTokens);
     }
+
+    private static string SerializeForModel<T>(T result, JsonTypeInfo<T> jsonTypeInfo)
+        where T : IStructuredToolResult<T> =>
+        result is WorkspaceSearchToolResultEnvelope searchPage
+            // Retention needs both sets of checkpoints to select the public continuation.
+            ? JsonSerializer.Serialize(
+                searchPage with { PageStartCursor = null, MatchCursors = null },
+                McpJsonSerializerContext.Default.WorkspaceSearchToolResultEnvelope)
+            : JsonSerializer.Serialize(result, jsonTypeInfo);
 
     private static (int MaxTokens, int MaxBytes) ResolveBudgets(ToolResultMaterializerOptions? options)
     {

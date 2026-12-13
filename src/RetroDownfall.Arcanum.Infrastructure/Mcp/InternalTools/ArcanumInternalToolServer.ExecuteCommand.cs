@@ -391,6 +391,17 @@ internal sealed partial class ArcanumInternalToolServer
 
         text.Append(runResult.ExitCode);
 
+        if (!OperatingSystem.IsWindows()
+            && runResult.ExitCode is 126 or 127
+            && tokenizedArgs.Count == 0
+            && commandFileName.Any(char.IsWhiteSpace)
+            && (runResult.Stderr.Text.Contains($"{commandFileName}: No such file or directory", StringComparison.Ordinal)
+                || runResult.Stderr.Text.Contains($"{commandFileName}: command not found", StringComparison.Ordinal)))
+        {
+            text.Append(
+                "\n\nPut the executable name or path in 'command' and pass each argument separately in 'argumentList'.");
+        }
+
         if (completeOutput is not null)
         {
             text.Append('\n');
@@ -456,9 +467,16 @@ internal sealed partial class ArcanumInternalToolServer
             workingDirectory = resolved;
         }
 
-        return Directory.Exists(workingDirectory)
-            ? null
-            : ToolError($"execute_command: workingDirectory does not exist or is not a directory: '{requestedDirectory}'.");
+        if (Directory.Exists(workingDirectory))
+        {
+            return null;
+        }
+
+        string guidance = _workspaceRoot is not null && Directory.Exists(_workspaceRoot)
+            ? " Omit workingDirectory to use the workspace root."
+            : string.Empty;
+
+        return ToolError($"execute_command: workingDirectory does not exist or is not a directory: '{requestedDirectory}'.{guidance}");
     }
 
     private static CappedChildProcessPreStartValidationResult ValidateReadOnlyExecuteCommandStart(

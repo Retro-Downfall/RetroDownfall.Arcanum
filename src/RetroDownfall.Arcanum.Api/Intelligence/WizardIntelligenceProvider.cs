@@ -4284,6 +4284,10 @@ public sealed partial class WizardIntelligenceProvider(
                         break;
                     }
 
+                    // A cold Ollama model can become resident during the first provider response.
+                    // Refresh the estimate before budgeting the returned tool evidence.
+                    await lease.RefreshOllamaTokenizerAsync(inferenceToken).ConfigureAwait(false);
+
                     int firstToolExchangeMessage = chatMessages.Count;
 
                     List<ToolLoopProgressEntry> toolLoopProgressEntries = new(
@@ -8691,11 +8695,11 @@ public sealed partial class WizardIntelligenceProvider(
         PromptCacheSemanticNamespace semanticNamespace,
         PromptCachePreparedPrompt? prepared = null)
     {
-        if (settings.Value.Features.DynamicContextInjectionV2)
+        bool useDynamicContextInjection = settings.Value.Features.DynamicContextInjectionV2;
+
+        if (useDynamicContextInjection && prepared is not null)
         {
-            return prepared?.CreatePlan(options, ModelTokenEstimator)
-                ?? PromptCachePlan.NonCacheable(lease.Provider.Name, lease.ResolvedModel, semanticNamespace,
-                    PromptCacheEligibility.NonCacheable, PromptCacheNonEligibilityReason.InvalidPlan);
+            return prepared.CreatePlan(options, ModelTokenEstimator);
         }
 
         PromptCachingProfile? profile = ProviderResolver.ResolvePromptCachingProfile(
@@ -8711,6 +8715,12 @@ public sealed partial class WizardIntelligenceProvider(
                 options,
                 semanticNamespace,
                 eligiblePrefixTokenEstimate: 0);
+        }
+
+        if (useDynamicContextInjection)
+        {
+            return PromptCachePlan.NonCacheable(lease.Provider.Name, lease.ResolvedModel, semanticNamespace,
+                PromptCacheEligibility.NonCacheable, PromptCacheNonEligibilityReason.InvalidPlan);
         }
 
         StringBuilder prefix = new();

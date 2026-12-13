@@ -184,14 +184,29 @@ Windows sandbox qualification, platform fixes, cancellation and indexing reliabi
 
 ## Install
 
-Grab a build from the [latest release](https://github.com/Retro-Downfall/RetroDownfall.Arcanum/releases).
+Download builds from [GitHub Releases](https://github.com/Retro-Downfall/RetroDownfall.Arcanum/releases).
 
-**macOS (Apple Silicon M1 or newer)** — signed with a Developer ID certificate and notarized.
+**macOS (Apple Silicon M1 or newer)**
 
 ```bash
-unzip arcanum-osx-arm64.zip && cd arcanum-osx-arm64
-./arcanum setup
+(
+  installer=$(mktemp)
+  trap 'rm -f "$installer"' EXIT
+  curl -fsSL https://raw.githubusercontent.com/Retro-Downfall/RetroDownfall.Arcanum/main/install.sh -o "$installer" &&
+    bash "$installer"
+)
 ```
+
+The script on `main` installs the latest published stable release. It verifies the release checksum,
+Developer ID signature, and Apple notarization before switching the launcher. It installs the versioned
+CLI under `~/.local/share/arcanum/versions/` and links `~/.local/bin/arcanum`. Run it again to upgrade.
+Existing configuration, credentials, and Grimoire data stay in place. Running hosts keep their
+current executable until they restart. If an existing launcher was installed another way, the script
+stops and names the path to review.
+
+Add `$HOME/.local/bin` to your shell's `PATH` if needed, then run `arcanum setup` for a new profile.
+For a manual download, extract `arcanum-osx-arm64.zip` and keep the executable with its bundled libraries.
+To build the current source on `main`, follow the [build instructions](docs/Arcanum.Engineering.md#build-test--verify).
 
 **Windows (x64 or arm64)** — unsigned, so SmartScreen may warn. The .NET 11 Native AOT baseline requires x86-64-v2 on x64 or LSE instructions on arm64; see the [runtime hardware requirements](https://learn.microsoft.com/en-us/dotnet/core/whats-new/dotnet-11/runtime#updated-minimum-hardware-requirements).
 

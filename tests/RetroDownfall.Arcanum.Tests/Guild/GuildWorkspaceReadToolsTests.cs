@@ -217,7 +217,7 @@ public sealed class GuildWorkspaceReadToolsTests : IDisposable
 
         var (physical, grant) = Authority("allowed");
 
-        const int pageBytes = 712;
+        int pageBytes = tool == "search_workspace" ? 792 : 712;
 
         string? cursor = null;
 
@@ -244,8 +244,11 @@ public sealed class GuildWorkspaceReadToolsTests : IDisposable
             else
             {
                 Assert.False(page.RootElement.TryGetProperty("_matchCursors", out _));
+                Assert.Equal("exact", page.RootElement.GetProperty("totalMatchCountKind").GetString());
+                Assert.Equal("exact", page.RootElement.GetProperty("omittedMatchCountKind").GetString());
 
                 observed.AddRange(page.RootElement.GetProperty("matches").EnumerateArray().Select(match => match.GetProperty("path").GetString()));
+                Assert.Equal(expected.Length - observed.Count, page.RootElement.GetProperty("omittedMatchCount").GetInt32());
             }
 
             cursor = page.RootElement.TryGetProperty(cursorName, out JsonElement continuation) ? continuation.GetString() : null;

@@ -344,6 +344,31 @@ internal sealed partial class ArcanumInternalToolServer
         return sliceStart < 0 || sliceEnd < sliceStart ? string.Empty : content[sliceStart..sliceEnd];
     }
 
+    private const string EditFileObjectRequirement =
+        "edit_file requires an object with 'relativePath', 'exactSearchText', and 'replacementText'.";
+
+    private const string EditFilePathRequirement =
+        "edit_file: 'relativePath' is required and must be a non-empty workspace-relative path string.";
+
+    private const string EditFileSearchTextRequirement =
+        "edit_file: 'exactSearchText' is required and must be a non-empty string.";
+
+    private const string EditFileReplacementTextRequirement =
+        "edit_file: 'replacementText' must be a string. Use an empty string to delete the block.";
+
+    private static string DescribeEditFileArgumentError(JsonElement arguments, string? path) => path switch
+    {
+        "$.relativePath" => EditFilePathRequirement,
+        "$.exactSearchText" => EditFileSearchTextRequirement,
+        "$.replacementText" => EditFileReplacementTextRequirement,
+        "$.replaceAll" => "edit_file: 'replaceAll' must be a boolean when supplied.",
+        _ when arguments.ValueKind != JsonValueKind.Object => EditFileObjectRequirement,
+        _ when !arguments.TryGetProperty("relativePath", out _) => EditFilePathRequirement,
+        _ when !arguments.TryGetProperty("exactSearchText", out _) => EditFileSearchTextRequirement,
+        _ when !arguments.TryGetProperty("replacementText", out _) => EditFileReplacementTextRequirement,
+        _ => EditFileObjectRequirement,
+    };
+
     private async Task<McpToolsCallResultWire> ExecuteReplaceTextBlockAsync(
         JsonElement arguments,
         CancellationToken cancellationToken)
@@ -368,21 +393,24 @@ internal sealed partial class ArcanumInternalToolServer
         {
             args = JsonSerializer.Deserialize(arguments, _json.ReplaceTextBlockParams);
         }
-        catch (JsonException ex)
+        catch (JsonException exception)
         {
-            _logger?.LogError(ex, "edit_file argument deserialization failed.");
-
-            return ToolError("Invalid arguments for edit_file.");
+            return ToolError(DescribeEditFileArgumentError(arguments, exception.Path));
         }
 
-        if (args is null || string.IsNullOrWhiteSpace(args.RelativePath))
+        if (args is null)
         {
-            return ToolError("edit_file requires 'relativePath', 'exactSearchText', and 'replacementText'.");
+            return ToolError(EditFileObjectRequirement);
         }
 
-        if (args.ExactSearchText.Length == 0)
+        if (string.IsNullOrWhiteSpace(args.RelativePath))
         {
-            return ToolError("edit_file: 'exactSearchText' must be non-empty.");
+            return ToolError(EditFilePathRequirement);
+        }
+
+        if (string.IsNullOrEmpty(args.ExactSearchText))
+        {
+            return ToolError(EditFileSearchTextRequirement);
         }
 
         // An explicit JSON null deserializes to null here despite the non-nullable declaration, and
@@ -390,7 +418,7 @@ internal sealed partial class ArcanumInternalToolServer
         // empty string, not arrive by accident.
         if (args.ReplacementText is null)
         {
-            return ToolError("edit_file: 'replacementText' must be a string; use an empty string to delete the block.");
+            return ToolError(EditFileReplacementTextRequirement);
         }
 
         if (!TryResolveSandboxedPath(args.RelativePath, out string? absolutePath, out McpToolsCallResultWire? resolveErr))

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using System.Net;
 using System.Text;
@@ -489,6 +490,74 @@ public sealed class InferenceExecuteWriterTests
         Assert.DoesNotContain(logs.Entries, entry => entry.Level == LogLevel.Error);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WriteStreamAsync_HostStopping_CancelsInferenceWithoutCachingPartialOutput(bool keyed)
+    {
+        using CancellationTokenSource stopping = new();
+
+        using CancellationTokenSource cleanup = new();
+
+        RecordingLoggerProvider logs = new();
+
+        using ServiceProvider services = new ServiceCollection()
+            .AddLogging(builder => builder.AddProvider(logs))
+            .AddSingleton<IHostApplicationLifetime>(new StoppingLifetime(stopping.Token))
+            .BuildServiceProvider();
+
+        using MemoryStream body = new();
+
+        DefaultHttpContext context = new() { RequestServices = services };
+
+        context.Response.Body = body;
+
+        if (keyed)
+        {
+            context.Request.Headers.Append("Idempotency-Key", "host-shutdown");
+        }
+
+        BlockingStreamIntelligenceProvider intelligence = new(emitPartialOutput: true);
+
+        TurnIdempotencyAmbient.Publish(cleanup.Token);
+
+        Task write = InferenceExecuteWriter.WriteStreamAsync(
+            context, intelligence, new PingRequest("prompt"), CancellationToken.None);
+
+        try
+        {
+            await intelligence.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await stopping.CancelAsync();
+
+            Assert.Same(write, await Task.WhenAny(write, Task.Delay(TimeSpan.FromSeconds(2))));
+
+            await write;
+
+            Assert.True(intelligence.CancellationObserved);
+
+            string output = Encoding.UTF8.GetString(body.ToArray());
+
+            Assert.Contains("partial-output", output, StringComparison.Ordinal);
+
+            Assert.DoesNotContain(InferenceExecuteWriter.PublicStreamFailureMessage, output, StringComparison.Ordinal);
+
+            Assert.False(TurnContextGuards.IsIdempotencyTerminal(context));
+
+            Assert.True(TurnContextGuards.IsIdempotencyNeverCache(context));
+
+            Assert.DoesNotContain(logs.Entries, entry => entry.Level == LogLevel.Error);
+        }
+        finally
+        {
+            await cleanup.CancelAsync();
+
+            await write.WaitAsync(TimeSpan.FromSeconds(5));
+
+            TurnIdempotencyAmbient.Clear();
+        }
+    }
+
     [Fact]
     public async Task WriteStreamAsync_UnexpectedCancellation_WritesSanitizedFailure()
     {
@@ -809,7 +878,18 @@ public sealed class InferenceExecuteWriterTests
         Assert.Contains(InferenceExecuteWriter.PublicStreamFailureMessage, output, StringComparison.Ordinal);
     }
 
-    private sealed class BlockingStreamIntelligenceProvider : IArcanumIntelligenceProvider
+    private sealed class StoppingLifetime(CancellationToken stopping) : IHostApplicationLifetime
+    {
+        public CancellationToken ApplicationStarted => CancellationToken.None;
+
+        public CancellationToken ApplicationStopping => stopping;
+
+        public CancellationToken ApplicationStopped => CancellationToken.None;
+
+        public void StopApplication() => throw new NotSupportedException();
+    }
+
+    private sealed class BlockingStreamIntelligenceProvider(bool emitPartialOutput = false) : IArcanumIntelligenceProvider
     {
         public TaskCompletionSource Entered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -829,6 +909,11 @@ public sealed class InferenceExecuteWriterTests
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken,
             InferenceAuditContext? auditContext = null)
         {
+            if (emitPartialOutput)
+            {
+                yield return new IntelligenceEvent(IntelligenceEventType.Token, "partial-output");
+            }
+
             Entered.SetResult();
 
             try

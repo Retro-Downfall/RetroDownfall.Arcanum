@@ -49,7 +49,7 @@
          0.1.0-beta.12, or 0.1.0 for a real release - is used exactly as written. So editing this
          line and pushing is how you name a version by hand; leaving it alone is how the beta stream
          numbers itself. -->
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
 
   </PropertyGroup>
 

@@ -16,6 +16,8 @@ using RetroDownfall.Arcanum.Infrastructure.Guild;
 
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
+internal delegate Task<(string Model, string Digest)?> OllamaTokenizerObservation(CancellationToken cancellationToken);
+
 public interface IChatClientFactory
 {
     Task<ChatClientLease> ResolveClientAsync(string? targetModel, CancellationToken cancellationToken);
@@ -143,10 +145,18 @@ public sealed class ChatClientFactory(
                 $"Unsupported provider type '{provider.Type}' for provider '{provider.Name}'.");
         }
 
+        OllamaTokenizerObservation? pendingTokenizerObservation = null;
+
         if (providerWork?.Ollama == true)
         {
             provider.LoadedOllamaModel = await ObserveTokenizerModelAsync(
                 provider, resolvedModel, configuration, cancellationToken).ConfigureAwait(false);
+
+            if (provider.LoadedOllamaModel is null)
+            {
+                pendingTokenizerObservation = token => ObserveTokenizerModelAsync(
+                    provider, resolvedModel, configuration, token);
+            }
         }
 
         if (enabled)
@@ -155,14 +165,16 @@ public sealed class ChatClientFactory(
                 .ResolveWithIdentityAsync(provider, cancellationToken)
                 .ConfigureAwait(false);
 
-            return CreateOpenAiCompatibleLease(provider, resolvedModel, captured.Secret, providerWork!, snapshot?.Stamp, captured.Stamp);
+            return CreateOpenAiCompatibleLease(
+                provider, resolvedModel, captured.Secret, providerWork!, snapshot?.Stamp, captured.Stamp, pendingTokenizerObservation);
         }
 
         string? resolvedApiKey = await _apiKeyResolver
             .ResolveAsync(provider, cancellationToken)
             .ConfigureAwait(false);
 
-        return CreateOpenAiCompatibleLease(provider, resolvedModel, resolvedApiKey, providerWork!);
+        return CreateOpenAiCompatibleLease(
+            provider, resolvedModel, resolvedApiKey, providerWork!, pendingTokenizerObservation: pendingTokenizerObservation);
     }
 
     private async Task<(string Model, string Digest)?> ObserveTokenizerModelAsync(
@@ -193,8 +205,8 @@ public sealed class ChatClientFactory(
             return null;
         }
 
-        // Bind one short, read-only management observation to the frozen lease. A slow or
-        // unloaded runtime leaves the conservative estimate available for the entire turn.
+        // A slow or unloaded runtime leaves the conservative estimate available until a
+        // read-only management observation confirms the loaded model.
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
         deadline.CancelAfter(TimeSpan.FromMilliseconds(500));
@@ -263,7 +275,8 @@ public sealed class ChatClientFactory(
         string? resolvedApiKey,
         ProviderWorkClientIdentity providerWork,
         PromptCacheConfigurationStamp? configurationStamp = null,
-        ProviderCredentialStamp? credentialStamp = null)
+        ProviderCredentialStamp? credentialStamp = null,
+        OllamaTokenizerObservation? pendingTokenizerObservation = null)
     {
         string key = resolvedApiKey ?? KeylessOpenAiPlaceholder;
 
@@ -322,7 +335,10 @@ public sealed class ChatClientFactory(
             ? new(meAi, provider, resolvedModel, configurationStamp, credentialStamp, dispatchPolicy)
             : null;
 
-        return new ChatClientLease(meAi, provider, resolvedModel, ownedHttpClient: null, identity);
+        return new ChatClientLease(meAi, provider, resolvedModel, ownedHttpClient: null, identity)
+        {
+            PendingOllamaTokenizerObservation = pendingTokenizerObservation,
+        };
     }
 
     // The SDK permits a clean SSE EOF without a provider finish reason. Require the
@@ -496,6 +512,8 @@ public sealed class ChatClientLease : IDisposable
     // Non-null only for per-lease HttpClient instances; named factory clients are never stored here.
     private readonly HttpClient? _ownedHttpClient;
 
+    private OllamaTokenizerObservation? _pendingOllamaTokenizerObservation;
+
     private bool _disposed;
 
     public ChatClientLease(
@@ -523,6 +541,21 @@ public sealed class ChatClientLease : IDisposable
     public ProviderSettings Provider { get; }
 
     public string ResolvedModel { get; }
+
+    internal OllamaTokenizerObservation? PendingOllamaTokenizerObservation
+    {
+        init => _pendingOllamaTokenizerObservation = value;
+    }
+
+    internal async ValueTask RefreshOllamaTokenizerAsync(CancellationToken cancellationToken)
+    {
+        OllamaTokenizerObservation? observe = Interlocked.Exchange(ref _pendingOllamaTokenizerObservation, null);
+
+        if (observe is not null)
+        {
+            Provider.LoadedOllamaModel = await observe(cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     public void Dispose()
     {

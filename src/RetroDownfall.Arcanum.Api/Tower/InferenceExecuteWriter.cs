@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -199,12 +200,15 @@ internal static class InferenceExecuteWriter
 
         bool continueThenReplay = TurnContextGuards.ResolveContinueThenReplay(httpContext, disconnectPolicy);
         CancellationToken ownershipLost = TurnIdempotencyAmbient.OwnershipLostToken;
+        CancellationToken applicationStopping = services?.GetService<IHostApplicationLifetime>()?.ApplicationStopping
+            ?? CancellationToken.None;
 
         using CancellationTokenSource streamCts = continueThenReplay
-            ? CancellationTokenSource.CreateLinkedTokenSource(ownershipLost)
+            ? CancellationTokenSource.CreateLinkedTokenSource(applicationStopping, ownershipLost)
             : CancellationTokenSource.CreateLinkedTokenSource(
                 httpContext.RequestAborted,
                 cancellationToken,
+                applicationStopping,
                 ownershipLost);
 
         CancellationToken ct = streamCts.Token;
@@ -322,6 +326,8 @@ internal static class InferenceExecuteWriter
                 }
             }
 
+            applicationStopping.ThrowIfCancellationRequested();
+
             if (!clientGone || continueThenReplay)
             {
                 TurnContextGuards.MarkIdempotencyTerminal(httpContext);
@@ -329,6 +335,14 @@ internal static class InferenceExecuteWriter
         }
         catch (OperationCanceledException failure)
         {
+            if (applicationStopping.IsCancellationRequested)
+            {
+                // A partial body is not a replayable response merely because the client is still connected.
+                TurnContextGuards.MarkIdempotencyNeverCache(httpContext);
+
+                return;
+            }
+
             if (ownershipLost.IsCancellationRequested)
             {
                 return;

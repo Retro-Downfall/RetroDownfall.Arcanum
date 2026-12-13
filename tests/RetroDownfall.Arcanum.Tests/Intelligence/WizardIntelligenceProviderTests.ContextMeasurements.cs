@@ -1,3 +1,7 @@
+using System.Collections.Concurrent;
+
+using System.Diagnostics.Metrics;
+
 using System.Net;
 
 using System.Text.Json;
@@ -344,6 +348,94 @@ public sealed partial class WizardIntelligenceProviderTests
         Assert.Equal(measured.TotalTokens, actual.TotalTokens);
 
         Assert.Equal(actual.TotalTokens, actual.Components.Sum(static component => component.Estimate.TokenCount));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stream_reports_provider_managed_cache_for_unprofiled_Ollama_with_or_without_DCI(bool cacheV2)
+    {
+        const string model = "local-ollama-cache-fixture";
+
+        string providerName = Guid.NewGuid().ToString("N");
+
+        ProviderSettings provider = DefaultProvider() with
+        {
+            Name = providerName,
+            Endpoint = "http://127.0.0.1:11434/v1",
+            Models = [model],
+        };
+
+        ArcanumSettings defaults = DefaultSettings();
+
+        ArcanumSettings configuration = defaults with
+        {
+            DefaultModel = model,
+            Providers = [provider],
+            Features = defaults.Features with { Covenant = false, DynamicContextInjectionV2 = cacheV2 },
+        };
+
+        ScriptingChatClient chat = new();
+
+        chat.EnqueueStreamTokens("hello from Ollama");
+
+        WizardIntelligenceProvider wizard = CreateWizard(chat, configuration);
+
+        ConcurrentQueue<(string? Mode, string? Eligibility, string? Reason)> observed = new();
+
+        using MeterListener listener = new()
+        {
+            InstrumentPublished = static (instrument, activeListener) =>
+            {
+                if (instrument.Name == "arcanum_prompt_cache_calls_total")
+                {
+                    activeListener.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            string? callProvider = null;
+            string? purpose = null;
+            string? mode = null;
+            string? eligibility = null;
+            string? reason = null;
+
+            foreach ((string key, object? value) in tags)
+            {
+                switch (key)
+                {
+                    case "provider": callProvider = value as string; break;
+                    case "purpose": purpose = value as string; break;
+                    case "control_mode": mode = value as string; break;
+                    case "eligibility": eligibility = value as string; break;
+                    case "reason": reason = value as string; break;
+                }
+            }
+
+            if (callProvider == providerName && purpose == "MainInference")
+            {
+                observed.Enqueue((mode, eligibility, reason));
+            }
+        });
+
+        listener.Start();
+
+        PingRequest request = BaseRequest() with { Prompt = "classify this call", Model = model, SkipSpellRouting = true, ToolPolicy = ToolPolicy.NoTools };
+
+        List<IntelligenceEvent> frames = [];
+
+        await foreach (IntelligenceEvent frame in wizard.StreamPromptAsync(request,
+            InvocationContexts.AttendedGlobalOnlySession(), CancellationToken.None))
+        {
+            frames.Add(frame);
+        }
+
+        Assert.Contains(frames, static frame => frame.Type == IntelligenceEventType.Result);
+        Assert.DoesNotContain(frames, static frame => frame.Type == IntelligenceEventType.Error);
+
+        Assert.Equal(("Unknown", "ProviderManaged", "ProfileAbsent"), Assert.Single(observed));
     }
 
     private sealed class ContextAdmissionRecorder : IModelTokenEstimator

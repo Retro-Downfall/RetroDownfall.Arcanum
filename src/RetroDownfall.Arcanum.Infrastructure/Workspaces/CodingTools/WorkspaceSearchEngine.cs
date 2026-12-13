@@ -522,7 +522,8 @@ internal sealed class WorkspaceSearchEngine
                 ? "no_match"
                 : "ok",
             code: null,
-            message: null);
+            message: null,
+            scanExhausted: true);
 
     }
 
@@ -1579,7 +1580,8 @@ internal sealed class WorkspaceSearchEngine
             string status,
             string? code,
             string? message,
-            bool truncated = false) =>
+            bool truncated = false,
+            bool scanExhausted = false) =>
             new()
             {
                 Status = status,
@@ -1595,6 +1597,12 @@ internal sealed class WorkspaceSearchEngine
                     ? "Call search_workspace again with cursor set to nextCursor and the same search arguments."
                     : null,
                 TotalMatchCount = checked((int)Math.Min(int.MaxValue, _observedMatchCount)),
+                TotalMatchCountKind = (scanExhausted, truncated) switch
+                {
+                    (true, _) when _observedMatchCount <= int.MaxValue => WorkspaceSearchCountKind.Exact,
+                    (true, _) or (_, true) => WorkspaceSearchCountKind.LowerBound,
+                    _ => WorkspaceSearchCountKind.Unknown,
+                },
                 OmittedMatchCount = truncated
                     ? checked(
                         (int)Math.Min(
@@ -1604,6 +1612,12 @@ internal sealed class WorkspaceSearchEngine
                                     _eligibleMatchCount
                                     - Matches.Count)))
                     : 0,
+                OmittedMatchCountKind = (scanExhausted, truncated) switch
+                {
+                    (true, _) => WorkspaceSearchCountKind.Exact,
+                    (_, true) => WorkspaceSearchCountKind.LowerBound,
+                    _ => WorkspaceSearchCountKind.Unknown,
+                },
                 RegexEngine = RegexEngine,
                 FilesVisited = FilesVisited,
                 FilesSearched = FilesSearched,

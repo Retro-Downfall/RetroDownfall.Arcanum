@@ -18,6 +18,7 @@ using RetroDownfall.Arcanum.Core.Memory;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Weave;
 using RetroDownfall.Arcanum.Core.Sanctum;
+using RetroDownfall.Arcanum.Core.Security;
 using RetroDownfall.Arcanum.Core.Storage;
 using RetroDownfall.Arcanum.Core.Storage.Entities;
 using RetroDownfall.Arcanum.Infrastructure.A2A;
@@ -615,6 +616,12 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
         using JsonDocument invalidRootJson = JsonDocument.Parse(invalidRoot.Content[0].Text);
 
         Assert.Equal("no_match", noMatchJson.RootElement.GetProperty("status").GetString());
+        Assert.Equal(0, noMatchJson.RootElement.GetProperty("totalMatchCount").GetInt32());
+        Assert.Equal(0, noMatchJson.RootElement.GetProperty("omittedMatchCount").GetInt32());
+        Assert.Equal("exact", noMatchJson.RootElement.GetProperty("totalMatchCountKind").GetString());
+        Assert.Equal("exact", noMatchJson.RootElement.GetProperty("omittedMatchCountKind").GetString());
+        Assert.Equal("unknown", invalidPatternJson.RootElement.GetProperty("totalMatchCountKind").GetString());
+        Assert.Equal("unknown", invalidModeJson.RootElement.GetProperty("omittedMatchCountKind").GetString());
         Assert.Equal("invalid_pattern", invalidPatternJson.RootElement.GetProperty("status").GetString());
         Assert.Equal("invalid_request", invalidModeJson.RootElement.GetProperty("status").GetString());
         Assert.Equal("invalid_mode", invalidModeJson.RootElement.GetProperty("code").GetString());
@@ -817,7 +824,18 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
 
         Assert.Equal(wirePage.TotalMatchCount - wirePage.Matches.Length, wirePage.OmittedMatchCount);
 
-        Assert.Equal(exceedsModelAllocation, Encoding.UTF8.GetByteCount(wireText) > modelAllocation);
+        string[] wireCheckpoints = Assert.IsType<string[]>(wirePage.MatchCursors);
+
+        Assert.Equal(wirePage.Matches.Length, wireCheckpoints.Length);
+        Assert.Equal(wireCheckpoints[^1], wirePage.NextCursor);
+
+        string publicWireText = JsonSerializer.Serialize(
+            wirePage with { MatchCursors = null, PageStartCursor = null },
+            McpJsonSerializerContext.Default.WorkspaceSearchToolResultEnvelope);
+
+        int publicWireBytes = Encoding.UTF8.GetByteCount(publicWireText);
+
+        Assert.Equal(exceedsModelAllocation, publicWireBytes > modelAllocation);
 
         string modelText = ToolExecutionPipeline.MaterializeToolResultForModel(
             ToolRiskClassifier.SearchWorkspaceToolName,
@@ -830,6 +848,11 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
 
         Assert.InRange(Encoding.UTF8.GetByteCount(modelText), 1, modelAllocation);
 
+        using JsonDocument modelDocument = JsonDocument.Parse(modelText);
+
+        Assert.False(modelDocument.RootElement.TryGetProperty("_matchCursors", out _));
+        Assert.False(modelDocument.RootElement.TryGetProperty("_pageStartCursor", out _));
+
         if (exceedsModelAllocation)
         {
             Assert.InRange(modelPage.Matches.Length, 1, wirePage.Matches.Length - 1);
@@ -838,22 +861,27 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
         }
         else
         {
-            Assert.Equal(wireText, modelText);
+            Assert.Equal(publicWireText, modelText);
         }
 
         Assert.True(modelPage.Truncated);
 
         Assert.Equal(wirePage.TotalMatchCount, modelPage.TotalMatchCount);
 
+        Assert.Equal("lowerBound", modelDocument.RootElement.GetProperty("totalMatchCountKind").GetString());
+        Assert.Equal("lowerBound", modelDocument.RootElement.GetProperty("omittedMatchCountKind").GetString());
+
         Assert.Equal(modelPage.TotalMatchCount - modelPage.Matches.Length, modelPage.OmittedMatchCount);
 
         Assert.NotNull(modelPage.NextCursor);
 
-        Assert.Equal(modelPage.MatchCursors![^1], modelPage.NextCursor);
+        Assert.Equal(wireCheckpoints[modelPage.Matches.Length - 1], modelPage.NextCursor);
 
         WorkspaceSearchToolResultEnvelope resumed = ReadPage(await SearchAsync(modelPage.NextCursor));
 
         Assert.Equal("ok", resumed.Status);
+
+        Assert.Equal(modelPage.NextCursor, resumed.PageStartCursor);
 
         Assert.NotEmpty(resumed.Matches);
 
@@ -866,6 +894,86 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
         Assert.Equal(previous.Line + 1, next.Line);
 
         Assert.Equal(previous.Column, next.Column);
+    }
+
+    [Fact]
+    public async Task Search_workspace_counts_distinguish_lookahead_from_an_exact_scan_before_byte_trimming()
+    {
+        const int fixtureTotal = 300;
+        const int lineLimit = 16_384;
+
+        _workspace.WriteFile("counts.txt", string.Join('\n',
+            Enumerable.Range(1, fixtureTotal).Select(line => $"fixture_page_731 row={line:D3}")));
+
+        await using TestMcpSession session = await CreateSessionAsync(maxJsonRpcLineBytes: lineLimit);
+
+        string? cursor = null;
+        int returned = 0;
+        int lowerBoundPages = 0;
+        bool sawExactTruncatedPage = false;
+
+        do
+        {
+            McpToolsCallResultWire wire = await session.CallToolAsync(
+                ToolRiskClassifier.SearchWorkspaceToolName,
+                JsonSerializer.SerializeToElement(
+                    new SearchWorkspaceParams
+                    {
+                        Pattern = "fixture_page_731",
+                        Mode = "literal",
+                        CaseSensitive = true,
+                        Cursor = cursor,
+                    },
+                    McpJsonSerializerContext.Default.SearchWorkspaceParams));
+
+            Assert.False(wire.IsError);
+
+            string modelText = ToolExecutionPipeline.MaterializeToolResultForModel(
+                ToolRiskClassifier.SearchWorkspaceToolName,
+                new TrustedStructuredToolResult(TrustedStructuredToolResultKind.WorkspaceSearch,
+                    Assert.Single(wire.Content).Text),
+                new ToolResultMaterializer());
+
+            using JsonDocument document = JsonDocument.Parse(modelText);
+
+            JsonElement page = document.RootElement;
+
+            int[] visible = page.GetProperty("matches").EnumerateArray()
+                .Select(match => match.GetProperty("line").GetInt32()).ToArray();
+
+            Assert.NotEmpty(visible);
+            Assert.Equal(Enumerable.Range(returned + 1, visible.Length), visible);
+
+            int expectedObservedTotal = Math.Min(fixtureTotal, returned + 257);
+            string expectedKind = returned + 256 < fixtureTotal ? "lowerBound" : "exact";
+
+            Assert.Equal(expectedObservedTotal, page.GetProperty("totalMatchCount").GetInt32());
+            Assert.Equal(expectedObservedTotal - returned - visible.Length,
+                page.GetProperty("omittedMatchCount").GetInt32());
+            Assert.Equal(expectedKind, page.GetProperty("totalMatchCountKind").GetString());
+            Assert.Equal(expectedKind, page.GetProperty("omittedMatchCountKind").GetString());
+
+            cursor = page.TryGetProperty("nextCursor", out JsonElement continuation)
+                ? continuation.GetString()
+                : null;
+            returned += visible.Length;
+
+            Assert.Equal(cursor is not null, page.GetProperty("truncated").GetBoolean());
+            Assert.InRange(returned, 1, fixtureTotal);
+
+            if (expectedKind == "lowerBound")
+            {
+                lowerBoundPages++;
+            }
+            else if (cursor is not null)
+            {
+                sawExactTruncatedPage = true;
+            }
+        } while (cursor is not null);
+
+        Assert.True(lowerBoundPages >= 2);
+        Assert.True(sawExactTruncatedPage);
+        Assert.Equal(fixtureTotal, returned);
     }
 
     [Fact]
@@ -1646,6 +1754,57 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
         Assert.False(
             File.Exists(
                 Path.Combine(_workspace.Root, relativePath)));
+    }
+
+    [Theory]
+    [InlineData("""{"exactSearchText":"private-old","replacementText":"private-new"}""", "relativePath", "workspace-relative")]
+    [InlineData("""{"relativePath":42,"exactSearchText":"private-old","replacementText":"private-new"}""", "relativePath", "workspace-relative")]
+    [InlineData("""{"relativePath":"notes/private-edit.txt","replacementText":"private-new"}""", "exactSearchText", "non-empty")]
+    [InlineData("""{"relativePath":"notes/private-edit.txt","exactSearchText":null,"replacementText":"private-new"}""", "exactSearchText", "non-empty")]
+    [InlineData("""{"relativePath":"notes/private-edit.txt","exactSearchText":"private-old"}""", "replacementText", "string")]
+    [InlineData("""{"relativePath":"notes/private-edit.txt","exactSearchText":"private-old","replacementText":null}""", "replacementText", "string")]
+    [InlineData("""{"relativePath":"notes/private-edit.txt","exactSearchText":"private-old","replacementText":"private-new","replaceAll":"unexpected"}""", "replaceAll", "boolean")]
+    public async Task ToolsCall_edit_file_names_the_invalid_argument_and_accepts_the_corrected_edit(
+        string invalidArguments,
+        string field,
+        string expectedForm)
+    {
+        const string relativePath = "notes/private-edit.txt";
+
+        string path = _workspace.WriteFile(relativePath, "private-old");
+
+        await using TestMcpSession session = await CreateSessionAsync();
+
+        using IDisposable persistedTurn = BeginPersistedTurn();
+
+        using JsonDocument input = JsonDocument.Parse(invalidArguments);
+
+        McpToolsCallResultWire invalid = await session.CallToolAsync("edit_file", input.RootElement);
+
+        Assert.True(invalid.IsError);
+
+        string message = Assert.Single(invalid.Content).Text;
+
+        Assert.Contains($"'{field}'", message, StringComparison.Ordinal);
+        Assert.Contains(expectedForm, message, StringComparison.Ordinal);
+        Assert.DoesNotContain(relativePath, message, StringComparison.Ordinal);
+        Assert.DoesNotContain("private-old", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("private-new", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("unexpected", message, StringComparison.Ordinal);
+
+        Assert.Equal("private-old", await File.ReadAllTextAsync(path));
+
+        McpToolsCallResultWire corrected = await session.CallToolAsync(
+            "edit_file",
+            JsonSerializer.SerializeToElement(new ReplaceTextBlockParams
+            {
+                RelativePath = relativePath,
+                ExactSearchText = "private-old",
+                ReplacementText = "private-new",
+            }, McpJsonSerializerContext.Default.ReplaceTextBlockParams));
+
+        Assert.False(corrected.IsError);
+        Assert.Equal("private-new", await File.ReadAllTextAsync(path));
     }
 
     [Fact]
@@ -2655,6 +2814,79 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
         Assert.Contains("--- exit code ---", output, StringComparison.Ordinal);
 
         Assert.Contains("0", output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, 126)]
+    [InlineData(true, 127)]
+    public async Task ExecuteCommand_explains_literal_executable_and_arguments_after_a_combined_command_cannot_start(
+        bool unrestricted,
+        int expectedExitCode)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return;
+        }
+
+        using HostProcessToolsEscapeHatchScope? hatch = unrestricted ? new() : null;
+
+        if (hatch is not null)
+        {
+            BindUnrestrictedCommandTestPolicy();
+        }
+
+        await using TestMcpSession session = await CreateSessionAsync();
+
+        const string combined = "/bin/echo arcanum-separate-argument";
+
+        JsonElement arguments = JsonSerializer.SerializeToElement(
+            new ExecuteCommandParams { Command = combined },
+            McpJsonSerializerContext.Default.ExecuteCommandParams);
+
+        McpToolsCallResultWire result = await session.CallToolAsync("execute_command", arguments);
+
+        Assert.False(result.IsError);
+
+        string output = Assert.Single(result.Content!).Text!;
+
+        Assert.Contains(combined, output, StringComparison.Ordinal);
+
+        Assert.True(output.Contains($"--- exit code ---\n{expectedExitCode}", StringComparison.Ordinal), output);
+
+        Assert.True(output.Contains("argumentList", StringComparison.Ordinal), output);
+    }
+
+    [Fact]
+    public async Task ExecuteCommand_preserves_a_real_child_exit_127_for_an_executable_with_spaces_in_its_path()
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return;
+        }
+
+        string executable = Path.Combine(_workspace.Root, "arcanum child");
+
+        await File.WriteAllTextAsync(executable, "#!/bin/sh\nprintf 'child started\\n'\nexit 127\n");
+
+        File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        await using TestMcpSession session = await CreateSessionAsync();
+
+        JsonElement arguments = JsonSerializer.SerializeToElement(
+            new ExecuteCommandParams { Command = executable },
+            McpJsonSerializerContext.Default.ExecuteCommandParams);
+
+        McpToolsCallResultWire result = await session.CallToolAsync("execute_command", arguments);
+
+        Assert.False(result.IsError);
+
+        string output = Assert.Single(result.Content!).Text!;
+
+        Assert.Contains("child started", output, StringComparison.Ordinal);
+
+        Assert.EndsWith("--- exit code ---\n127", output, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("argumentList", output, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -4197,6 +4429,70 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
         Assert.Contains("relative to the workspace root", result.Content![0].Text!, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ToolsCall_execute_command_explains_missing_working_directory_only_when_the_workspace_is_bound(
+        bool configureWorkspace)
+    {
+        using HostProcessToolsEscapeHatchScope hatch = new();
+
+        BindUnrestrictedCommandTestPolicy();
+
+        await using TestMcpSession session = await CreateSessionAsync(configureWorkspace: configureWorkspace);
+
+        const string markerName = "arcanum-cwd-retry-marker.txt";
+
+        string marker = Path.Combine(_workspace.Root, markerName);
+
+        string missingDirectory = Path.Combine(_workspace.Root, "missing-cwd");
+
+        (string command, string[] argumentList) = ResolveQuickWriteCommand(markerName);
+
+        ExecuteCommandParams invalid = new()
+        {
+            Command = command,
+            ArgumentList = argumentList,
+            WorkingDirectory = missingDirectory,
+        };
+
+        JsonElement arguments = JsonSerializer.SerializeToElement(
+            invalid, McpJsonSerializerContext.Default.ExecuteCommandParams);
+
+        McpToolsCallResultWire failed = await session.CallToolAsync("execute_command", arguments);
+
+        Assert.True(failed.IsError);
+
+        Assert.Equal(ToolOutcomeCode.NativeOperationFailed, failed.Meta?.Outcome?.Code);
+
+        Assert.False(File.Exists(marker));
+
+        string message = Assert.Single(failed.Content).Text;
+
+        Assert.Contains("workingDirectory does not exist", message, StringComparison.Ordinal);
+
+        Assert.Contains(missingDirectory, message, StringComparison.Ordinal);
+
+        if (!configureWorkspace)
+        {
+            Assert.DoesNotContain("Omit workingDirectory", message, StringComparison.Ordinal);
+
+            return;
+        }
+
+        Assert.Contains("Omit workingDirectory", message, StringComparison.Ordinal);
+
+        JsonElement retry = JsonSerializer.SerializeToElement(
+            invalid with { WorkingDirectory = null },
+            McpJsonSerializerContext.Default.ExecuteCommandParams);
+
+        McpToolsCallResultWire completed = await session.CallToolAsync("execute_command", retry);
+
+        Assert.False(completed.IsError);
+
+        Assert.Equal("done", (await File.ReadAllTextAsync(marker)).Trim());
+    }
+
     [Fact]
     public async Task ToolsCall_save_memory_when_disabled_returns_error()
     {
@@ -5279,6 +5575,19 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
             new PersistedToolInvocationContext(
                 Guid.NewGuid(),
                 Guid.NewGuid()));
+
+    private static void BindUnrestrictedCommandTestPolicy()
+    {
+        HostProcessToolsRuntimePolicy policy = new();
+
+        Assert.True(policy.Publish(new HostProcessToolsStartupDecision(
+            HostProcessToolsMarkerPairDisposition.Clean,
+            CovenantPermitted: false,
+            HostProcessToolsPermitted: false,
+            UnrestrictedToolsPermitted: true)).IsSuccess);
+
+        HostProcessToolPolicy.BindStartupDecision(policy);
+    }
 
     private static (string Command, string[] ArgumentList) ResolveHarmlessEchoCommand()
     {

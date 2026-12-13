@@ -166,6 +166,10 @@ public sealed class LoremasterTests
         try
         {
             Assert.True((await harness.Gate.Inner.DrainRequestAndWorkAsync(owner, CancellationToken.None)).IsSuccess);
+
+            // Consume the deferred attempt’s disposal before waiting for the retry’s disposal.
+            await harness.NextStepAsync("scope-dispose");
+
             Assert.Equal(1, harness.Queue.PendingCountForTesting);
             Assert.Equal(0, harness.Repository.Rollups);
 

@@ -147,6 +147,10 @@ internal sealed partial class ArcanumInternalToolServer
         });
     }
 
+    private const string SearchWorkspaceCountDescription =
+        " totalMatchCount includes the rescanned prefix. omittedMatchCount counts observed matches after the visible page. "
+        + "Check totalMatchCountKind and omittedMatchCountKind for exact, lowerBound, or unknown.";
+
     private static JsonElement BuildSearchWorkspaceSchema(
         WorkspaceSearchSettings settings)
     {
@@ -188,7 +192,7 @@ internal sealed partial class ArcanumInternalToolServer
             w.WriteString("type", "array");
             w.WriteString(
                 "description",
-                "Optional normalized slash-separated path globs relative to root; supports *, ?, and **.");
+                "Path globs relative to root, using / separators. Supports *, ?, and **. Braces are literal. Use separate glob entries for alternatives.");
             w.WriteNumber("maxItems", 64);
             w.WriteStartObject("items");
             w.WriteString("type", "string");
@@ -201,7 +205,7 @@ internal sealed partial class ArcanumInternalToolServer
             w.WriteString("type", "array");
             w.WriteString(
                 "description",
-                "Optional extension allowlist, with or without a leading dot.");
+                "Extension allowlist, with or without a leading dot. To search both TypeScript extensions by suffix, omit globs and use [\"tsx\", \"ts\"]. When both filters are supplied, a file must satisfy both.");
             w.WriteNumber("maxItems", 64);
             w.WriteStartObject("items");
             w.WriteString("type", "string");

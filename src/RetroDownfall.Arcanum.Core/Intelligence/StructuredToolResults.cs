@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
+using RetroDownfall.Arcanum.Core.Serialization;
 
 namespace RetroDownfall.Arcanum.Core.Intelligence;
 
@@ -39,6 +40,19 @@ public sealed record WorkspaceSearchToolResultItem(
     int Column,
     string Preview);
 
+[JsonConverter(typeof(StringOnlyJsonStringEnumConverter<WorkspaceSearchCountKind>))]
+public enum WorkspaceSearchCountKind
+{
+    [JsonStringEnumMemberName("unknown")]
+    Unknown,
+
+    [JsonStringEnumMemberName("exact")]
+    Exact,
+
+    [JsonStringEnumMemberName("lowerBound")]
+    LowerBound,
+}
+
 public sealed record WorkspaceSearchToolResultEnvelope
     : IStructuredToolResult<WorkspaceSearchToolResultEnvelope>
 {
@@ -64,7 +78,11 @@ public sealed record WorkspaceSearchToolResultEnvelope
 
     public int TotalMatchCount { get; init; }
 
+    public WorkspaceSearchCountKind TotalMatchCountKind { get; init; }
+
     public int OmittedMatchCount { get; init; }
+
+    public WorkspaceSearchCountKind OmittedMatchCountKind { get; init; }
 
     public string? RegexEngine { get; init; }
 

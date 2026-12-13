@@ -15,7 +15,8 @@ internal sealed partial class ArcanumInternalToolServer
     {
         "read_file" => "Read a range of lines from a file in the granted workspace. Follow the continuation to read the rest of the range.",
         "list_directory" => "List entries within the Quest's granted workspace paths. Follow the continuation for additional entries.",
-        "search_workspace" => "Find literal or regex matches in UTF-8 files within the Quest's granted workspace paths. Pass the returned nextCursor as cursor to continue.",
+        "search_workspace" => "Find literal or regex matches in UTF-8 files within the Quest's granted workspace paths. Pass the returned nextCursor as cursor to continue."
+            + SearchWorkspaceCountDescription,
         "acquire_workspace_lease" => "Acquire a Quest-owned lease on granted files or subtrees. Retain its id, epoch and revision for renewal or release.",
         "renew_workspace_lease" => "Renew this Quest's held lease using its id, epoch and current revision.",
         "release_workspace_lease" => "Release this Quest's lease using its id, epoch and current revision. In-flight writes drain before reassignment.",
