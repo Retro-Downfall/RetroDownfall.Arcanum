@@ -2314,16 +2314,11 @@ internal sealed class CommandCenterWindow : Window, ICommandCenterSessionActionW
 
     private void UpdateThinkingLabel(CommandCenterState state)
     {
-        if (state.ThinkingActive)
-        {
-            ThinkingLabel.Visible = true;
-            ThinkingLabel.Text = TruncateToWidth(state.ThinkingDisplay, Math.Max(8, _logContentWidth));
-        }
-        else
-        {
-            ThinkingLabel.Visible = false;
-            ThinkingLabel.Text = string.Empty;
-        }
+        string? label = state.ThinkingActive ? state.ThinkingDisplay : state.ProviderActivityDisplay;
+
+        ThinkingLabel.Visible = label is not null;
+
+        ThinkingLabel.Text = label is null ? string.Empty : TruncateToWidth(label, Math.Max(8, _logContentWidth));
     }
 
     private void RefreshLogLines(SessionLogBuffer log, bool preserveScroll)

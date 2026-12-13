@@ -440,6 +440,48 @@ public sealed class CommandCenterReasoningTests
     }
 
     [Fact]
+    public async Task Provider_progress_updates_the_live_label_without_adding_transcript_entries()
+    {
+        CommandCenterChatRunner runner = CreateRunner(new StaticNdjsonHandler(
+            SerializeFrames(
+                Progress(ProviderCallPhase.Started, 0),
+                new IntelligenceEvent(IntelligenceEventType.Token, string.Empty, "answer"),
+                Progress(ProviderCallPhase.Active, 3200),
+                Progress(ProviderCallPhase.Completed, 4100),
+                new IntelligenceEvent(IntelligenceEventType.Result, "answer", "answer"))));
+
+        CommandCenterState state = new(new SessionLogBuffer());
+
+        CommandCenterWindow window = new();
+
+        window.ApplyAbsoluteLayout(120, 40);
+
+        ObservingUiWriter updates = new(state, window);
+
+        await runner.RunTurnAsync("question", state, updates, CancellationToken.None);
+
+        Assert.Contains(updates.Updates, static update => update.ThinkingText.StartsWith("Waiting for provider", StringComparison.Ordinal));
+
+        int activityIndex = updates.Updates.FindIndex(static update => update.ThinkingText == "Provider output at +3s");
+
+        Assert.True(activityIndex >= 0);
+
+        Assert.Equal(CommandCenterUiUpdateKind.RefreshHeader, updates.Updates[activityIndex + 1].Kind);
+
+        Assert.False(updates.Updates[activityIndex + 1].ThinkingVisible);
+
+        Assert.Collection(state.Log.Snapshot(),
+            static entry => Assert.Equal(SessionLogEntryKind.User, entry.Kind),
+            static entry => Assert.Equal("answer", entry.Text));
+
+        static IntelligenceEvent Progress(ProviderCallPhase phase, long elapsed) =>
+            new(IntelligenceEventType.ProviderCall, string.Empty)
+            {
+                ProviderCall = new ProviderCallProgress("call-1", phase, elapsed, null, null, null),
+            };
+    }
+
+    [Fact]
     public void Reasoning_refresh_preserves_a_scrolled_transcript_viewport()
     {
         SessionLogBuffer log = new();
@@ -841,7 +883,8 @@ public sealed class CommandCenterReasoningTests
     private sealed record ObservedUiUpdate(
         CommandCenterUiUpdateKind Kind,
         bool ThinkingVisible,
-        int ReasoningEntries);
+        int ReasoningEntries,
+        string ThinkingText);
 
     private sealed class ObservingUiWriter(
         CommandCenterState state,
@@ -858,7 +901,8 @@ public sealed class CommandCenterReasoningTests
                 item.Kind,
                 window.ThinkingLabel.Visible,
                 state.Log.Snapshot().Count(static entry =>
-                    entry.Kind == SessionLogEntryKind.Reasoning)));
+                    entry.Kind == SessionLogEntryKind.Reasoning),
+                window.ThinkingLabel.Text?.ToString() ?? string.Empty));
 
             return true;
         }

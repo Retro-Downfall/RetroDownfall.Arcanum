@@ -430,6 +430,11 @@ public sealed partial class WizardIntelligenceProvider(
                 case IntelligenceEventType.Context:
                     yield break;
 
+                case IntelligenceEventType.ProviderCall when frame.ProviderCall is { } progress:
+                    yield return new ProviderCallObserved(correlation, progress);
+
+                    yield break;
+
                 case IntelligenceEventType.Token:
                     string text = frame.Data ?? frame.Message;
                     _ = _answer.Append(text);
@@ -1464,7 +1469,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                 IntelligenceEvent firstEvent = enumerator.Current;
 
-                // Pre-commit events (Status / SessionBound / ConversationBound / Context) must not close
+                // Diagnostic frames must not close
                 // the fallback window (ADR 0004: commit from ModelCallUpdate / tool proposal / empty
                 // success — tracked on classification.ProviderCommitted).
                 IntelligenceEvent? commitGateEvent = firstEvent;
@@ -1473,13 +1478,21 @@ public sealed partial class WizardIntelligenceProvider(
                        && !classification.ProviderCommitted
                        && IsPreCommitStreamingEvent(commitGateEvent))
                 {
-                    string identity = JsonSerializer.Serialize(commitGateEvent, ArcanumJsonContext.Default.IntelligenceEvent);
-
-                    if (!informationalOrigins.TryGetValue(identity, out int origin) || origin == attemptIndex)
+                    if (commitGateEvent.Type == IntelligenceEventType.ProviderCall)
                     {
-                        informationalOrigins.TryAdd(identity, attemptIndex);
-
+                        // The per-call identity and activity sequence are unique to this attempt.
                         yield return commitGateEvent;
+                    }
+                    else
+                    {
+                        string identity = JsonSerializer.Serialize(commitGateEvent, ArcanumJsonContext.Default.IntelligenceEvent);
+
+                        if (!informationalOrigins.TryGetValue(identity, out int origin) || origin == attemptIndex)
+                        {
+                            informationalOrigins.TryAdd(identity, attemptIndex);
+
+                            yield return commitGateEvent;
+                        }
                     }
 
                     bool movedPre;
@@ -1752,7 +1765,8 @@ public sealed partial class WizardIntelligenceProvider(
         evt.Type is IntelligenceEventType.Status
             or IntelligenceEventType.SessionBound
             or IntelligenceEventType.ConversationBound
-            or IntelligenceEventType.Context;
+            or IntelligenceEventType.Context
+            or IntelligenceEventType.ProviderCall;
 
     // CS8425: intentionally no [EnumeratorCancellation] parameter — every caller (StreamPromptAsync)
     // passes inferenceToken/callerToken as ordinary arguments and drives the enumerator manually via
@@ -3607,6 +3621,8 @@ public sealed partial class WizardIntelligenceProvider(
                 {
                     List<ChatResponseUpdate> roundUpdates = [];
 
+                    ProviderCallProgress? completedProviderCall = null;
+
                     bool restartWithOrdinaryCache = false;
 
                     ChatResponse? bufferedRoundResponse = null;
@@ -3971,6 +3987,23 @@ public sealed partial class WizardIntelligenceProvider(
                                     continue;
                                 }
 
+                                if (streaming && modelUpdate is ModelCallProgressUpdate progressUpdate)
+                                {
+                                    if (progressUpdate.Progress.Phase == ProviderCallPhase.Completed)
+                                    {
+                                        completedProviderCall = progressUpdate.Progress;
+                                    }
+                                    else
+                                    {
+                                        yield return new IntelligenceEvent(IntelligenceEventType.ProviderCall, string.Empty)
+                                        {
+                                            ProviderCall = progressUpdate.Progress,
+                                        };
+                                    }
+
+                                    continue;
+                                }
+
                                 if (modelUpdate is ModelCallFailureUpdate failureUpdate)
                                 {
                                     if (failureUpdate.HasUncertainProviderEffect)
@@ -4213,6 +4246,18 @@ public sealed partial class WizardIntelligenceProvider(
                             .ConfigureAwait(false);
 
                         streamAccumulatedUsage = AccumulateUsage(streamAccumulatedUsage, streamingUsage);
+
+                        if (completedProviderCall is not null)
+                        {
+                            yield return new IntelligenceEvent(IntelligenceEventType.ProviderCall, string.Empty)
+                            {
+                                ProviderCall = completedProviderCall with
+                                {
+                                    FinishReason = ReadReportedFinishReason(combinedRound.FinishReason),
+                                    Usage = ReadReportedUsage(combinedRound.Usage),
+                                },
+                            };
+                        }
                     }
 
                     List<FunctionCallContent> toolCalls = ToolExecutionPipeline.CollectActionableFunctionCalls(combinedRound);
@@ -8867,6 +8912,25 @@ public sealed partial class WizardIntelligenceProvider(
             }
         }
     }
+
+    private static string? ReadReportedFinishReason(ChatFinishReason? finishReason) =>
+        finishReason == ChatFinishReason.Stop || finishReason == ChatFinishReason.Length
+            || finishReason == ChatFinishReason.ToolCalls || finishReason == ChatFinishReason.ContentFilter
+            ? MapChatFinishReasonToOpenAi(finishReason)
+            : null;
+
+    private static ProviderCallUsage? ReadReportedUsage(UsageDetails? usage) =>
+        usage is null || usage is
+        {
+            InputTokenCount: null,
+            OutputTokenCount: null,
+            TotalTokenCount: null,
+            CachedInputTokenCount: null,
+            ReasoningTokenCount: null,
+        }
+            ? null
+            : new ProviderCallUsage(usage.InputTokenCount, usage.OutputTokenCount, usage.TotalTokenCount,
+                usage.CachedInputTokenCount, usage.ReasoningTokenCount);
 
     private static ChatCompletionUsage? MapUsageDetails(UsageDetails? usage)
     {

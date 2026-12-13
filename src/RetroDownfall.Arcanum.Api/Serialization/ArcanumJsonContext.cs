@@ -135,6 +135,8 @@ namespace RetroDownfall.Arcanum.Api.Serialization;
 [JsonSerializable(typeof(DomainType))]
 [JsonSerializable(typeof(IntelligenceEventType))]
 [JsonSerializable(typeof(IntelligenceEvent))]
+[JsonSerializable(typeof(ProviderCallProgress))]
+[JsonSerializable(typeof(ProviderCallUsage))]
 [JsonSerializable(typeof(AttachmentRefreshEvent))]
 [JsonSerializable(typeof(McpServerInfo))]
 [JsonSerializable(typeof(McpServerInfo[]))]

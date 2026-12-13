@@ -59,4 +59,7 @@ public enum IntelligenceEventType
     /// <summary>Native observability frame emitted after a session source refresh is processed.</summary>
     [JsonStringEnumMemberName("attachmentRefreshed")]
     AttachmentRefreshed,
+
+    [JsonStringEnumMemberName("providerCall")]
+    ProviderCall,
 }

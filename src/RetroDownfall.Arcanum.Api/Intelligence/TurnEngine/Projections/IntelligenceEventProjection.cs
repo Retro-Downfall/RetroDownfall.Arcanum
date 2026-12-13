@@ -83,6 +83,11 @@ internal sealed class IntelligenceEventProjection
                     ContextBreakdown: accounted.Breakdown),
             ],
 
+            ProviderCallObserved observed =>
+            [
+                new IntelligenceEvent(IntelligenceEventType.ProviderCall, string.Empty) { ProviderCall = observed.Progress },
+            ],
+
             TextDelta delta =>
             [
                 new IntelligenceEvent(IntelligenceEventType.Token, delta.Text, delta.Text),

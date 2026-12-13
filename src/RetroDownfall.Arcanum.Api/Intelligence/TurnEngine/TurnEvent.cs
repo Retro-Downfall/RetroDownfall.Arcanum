@@ -28,6 +28,9 @@ internal sealed record ContextAccounted(
     TurnEventCorrelation Correlation,
     ContextTokenBreakdown Breakdown) : TurnEvent(Correlation);
 
+internal sealed record ProviderCallObserved(TurnEventCorrelation Correlation, ProviderCallProgress Progress)
+    : TurnEvent(Correlation);
+
 internal sealed record ProviderAttemptStarted(TurnEventCorrelation Correlation, string? ProviderName, string? Model)
     : TurnEvent(Correlation);
 

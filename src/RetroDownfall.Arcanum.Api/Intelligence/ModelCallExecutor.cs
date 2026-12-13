@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
+using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Telemetry;
 using RetroDownfall.Arcanum.Api.Intelligence.Subagents;
@@ -23,6 +24,8 @@ namespace RetroDownfall.Arcanum.Api.Intelligence;
 /// </summary>
 public sealed partial class ModelCallExecutor : IModelCallExecutor
 {
+    private static readonly TimeSpan ProviderActivityInterval = TimeSpan.FromSeconds(30);
+
     private readonly IModelTokenEstimator? _tokenEstimator;
 
     private readonly IOptionsMonitor<ArcanumSettings>? _settings;
@@ -580,6 +583,14 @@ public sealed partial class ModelCallExecutor : IModelCallExecutor
             yield break;
         }
 
+        long callStartedAt = Stopwatch.GetTimestamp();
+
+        long? lastActivityReportedAt = null;
+
+        long? firstActivityMilliseconds = null;
+
+        long elapsedMilliseconds;
+
         try
         {
             if (observation is not null) observation.Stage = FailureOrigin.ModelInvocation;
@@ -588,6 +599,9 @@ public sealed partial class ModelCallExecutor : IModelCallExecutor
                 providerPayload.Messages, providerPayload.Options, providerToken).GetAsyncEnumerator(providerToken);
 
             if (observation is not null) observation.Stage = FailureOrigin.LocalFinalization;
+
+            yield return new ModelCallProgressUpdate(purpose,
+                new ProviderCallProgress(modelCallId, ProviderCallPhase.Started, ElapsedMilliseconds: 0));
 
             while (true)
             {
@@ -626,6 +640,15 @@ public sealed partial class ModelCallExecutor : IModelCallExecutor
                 if (!next.HasUpdate) break;
 
                 ChatResponseUpdate update = stream.Current;
+
+                long updateObservedAt = Stopwatch.GetTimestamp();
+
+                bool reportActivity = (lastActivityReportedAt is not { } lastReported
+                    || Stopwatch.GetElapsedTime(lastReported, updateObservedAt) >= ProviderActivityInterval)
+                    && update.Contents.Any(static content => content is TextContent { Text.Length: > 0 }
+                        or TextReasoningContent { Text.Length: > 0 }
+                        or TextReasoningContent { ProtectedData.Length: > 0 }
+                        or FunctionCallContent { Name.Length: > 0 });
 
                 if (update.Contents is { Count: > 0 })
                 {
@@ -676,7 +699,22 @@ public sealed partial class ModelCallExecutor : IModelCallExecutor
                 // Semantic updates are emitted first so provider commitment is recorded before any raw
                 // response update can be projected to a client.
                 yield return new ModelCallResponseUpdate(purpose, modelCallId, update);
+
+                if (reportActivity)
+                {
+                    long observedMilliseconds =
+                        (long)Stopwatch.GetElapsedTime(callStartedAt, updateObservedAt).TotalMilliseconds;
+
+                    firstActivityMilliseconds ??= observedMilliseconds;
+
+                    lastActivityReportedAt = updateObservedAt;
+
+                    yield return new ModelCallProgressUpdate(purpose,
+                        new ProviderCallProgress(modelCallId, ProviderCallPhase.Active, observedMilliseconds, firstActivityMilliseconds));
+                }
             }
+
+            elapsedMilliseconds = (long)Stopwatch.GetElapsedTime(callStartedAt).TotalMilliseconds;
         }
         finally
         {
@@ -693,6 +731,9 @@ public sealed partial class ModelCallExecutor : IModelCallExecutor
 
             await CommitProtectedUsageAsync(context, protectedUsage).ConfigureAwait(false);
         }
+
+        yield return new ModelCallProgressUpdate(purpose,
+            new ProviderCallProgress(modelCallId, ProviderCallPhase.Completed, elapsedMilliseconds, firstActivityMilliseconds));
     }
 
     private void LogModelCallFailure(string modelCallId, ModelCallPurpose purpose, ModelCallContext? context, Exception exception)

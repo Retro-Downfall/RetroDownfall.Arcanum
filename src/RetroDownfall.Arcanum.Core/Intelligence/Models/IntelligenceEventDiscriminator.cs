@@ -135,6 +135,7 @@ public static class IntelligenceEventDiscriminator
         "wardResolved",
         "toolError",
         "attachmentRefreshed",
+        "providerCall",
     ];
 }
 

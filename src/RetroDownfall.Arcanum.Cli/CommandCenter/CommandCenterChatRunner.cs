@@ -206,6 +206,16 @@ internal sealed class CommandCenterChatRunner(
                         await coalescer.NoteTokenAsync(cancellationToken).ConfigureAwait(false);
                         break;
 
+                    case IntelligenceEventType.ProviderCall when evt.ProviderCall is { } progress:
+                        state.ProviderProgress = progress.Phase == ProviderCallPhase.Completed ? null : progress;
+
+                        await uiUpdates.WriteAsync(
+                                new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshHeader),
+                                cancellationToken)
+                            .ConfigureAwait(false);
+
+                        break;
+
                     case IntelligenceEventType.Context when evt.ContextBreakdown is { } breakdown:
                         state.LastContextBreakdown = breakdown;
                         await uiUpdates.WriteAsync(
@@ -457,6 +467,7 @@ internal sealed class CommandCenterChatRunner(
 
             _ = state.Log.RemoveEphemeralGeneratingStatuses();
             state.ThinkingActive = false;
+            state.ProviderProgress = null;
             state.StreamingAssistantText = string.Empty;
             // Host owns turn gate (TryBeginTurn/EndTurn) and TurnCts lifetime.
 

@@ -34,7 +34,18 @@ internal sealed class CommandCenterState
 
     public int ThinkingTick { get; set; }
 
-    public string ThinkingDisplay => ThinkingSpinner.Format(ThinkingTick);
+    public ProviderCallProgress? ProviderProgress { get; set; }
+
+    public string? ProviderActivityDisplay => ProviderProgress switch
+    {
+        { Phase: ProviderCallPhase.Started } => "Waiting for provider",
+        { Phase: ProviderCallPhase.Active, ElapsedMilliseconds: var elapsed } => $"Provider output at +{elapsed / 1000}s",
+        _ => null,
+    };
+
+    public string ThinkingDisplay => ProviderActivityDisplay is { } activity
+        ? $"{activity} {ThinkingSpinner.Frame(ThinkingTick)}"
+        : ThinkingSpinner.Format(ThinkingTick);
 
     internal object AttachmentProjectionGate { get; } = new();
 

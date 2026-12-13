@@ -247,6 +247,12 @@ public sealed class AskCommand(
 
                         break;
 
+                    case IntelligenceEventType.ProviderCall when evt.ProviderCall is { } progress:
+
+                        dispatcher.WriteVerbose(TerminalTextSanitizer.SanitizeLine(FormatProviderCallProgress(progress)));
+
+                        break;
+
                     case IntelligenceEventType.Token:
 
                         streamedTokens = true;
@@ -517,4 +523,18 @@ public sealed class AskCommand(
     /// </summary>
     internal static string FormatStreamTransportError(string message) =>
         CliStreamTransportHint.Append(message);
+
+    private static string FormatProviderCallProgress(ProviderCallProgress progress) =>
+        progress.Phase switch
+        {
+            ProviderCallPhase.Started => "Provider call started. Waiting for output.",
+            ProviderCallPhase.Active => $"Provider output observed after {progress.ElapsedMilliseconds} ms.",
+            _ => $"Provider call completed in {progress.ElapsedMilliseconds} ms"
+                + (progress.FinishReason is { } finish ? $" (finish {finish})" : string.Empty)
+                + (progress.Usage?.InputTokens is { } input ? $", input {input}" : string.Empty)
+                + (progress.Usage?.CachedInputTokens is { } cached ? $", cached input {cached}" : string.Empty)
+                + (progress.Usage?.OutputTokens is { } output ? $", output {output}" : string.Empty)
+                + (progress.Usage?.ReasoningTokens is { } reasoning ? $", reasoning {reasoning}" : string.Empty)
+                + ".",
+        };
 }

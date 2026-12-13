@@ -289,7 +289,16 @@ public sealed class OpenAiV1ParityTests
 
         _factory.FakeIntelligence.NextStreamEvents =
         [
+            new IntelligenceEvent(IntelligenceEventType.ProviderCall, string.Empty)
+            {
+                ProviderCall = new ProviderCallProgress("native-only-provider-id", ProviderCallPhase.Started, 0),
+            },
             new IntelligenceEvent(IntelligenceEventType.Token, string.Empty, "streamed answer"),
+            new IntelligenceEvent(IntelligenceEventType.ProviderCall, string.Empty)
+            {
+                ProviderCall = new ProviderCallProgress("native-only-provider-id", ProviderCallPhase.Completed, 100,
+                    FinishReason: "length", Usage: new ProviderCallUsage(8, 3, null, null, null)),
+            },
             new IntelligenceEvent(
                 IntelligenceEventType.Result,
                 "streamed answer",
@@ -330,6 +339,9 @@ public sealed class OpenAiV1ParityTests
         Assert.Null(terminal.Usage);
         Assert.Empty(usageOnly.Choices);
         Assert.Equal(usage, usageOnly.Usage);
+        Assert.DoesNotContain("providerCall", sseBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("native-only-provider-id", sseBody, StringComparison.Ordinal);
+        Assert.Single(chunks, static chunk => chunk.Usage is not null);
         Assert.EndsWith("data: [DONE]\n\n", sseBody.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
         _factory.FakeIntelligence.NextStreamEvents = null;

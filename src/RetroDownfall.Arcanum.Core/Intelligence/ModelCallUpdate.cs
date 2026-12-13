@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using System.Text;
 using Microsoft.Extensions.AI;
+using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 
 namespace RetroDownfall.Arcanum.Core.Intelligence;
@@ -29,6 +30,9 @@ public sealed record ModelCallResponseUpdate(ModelCallPurpose Purpose, string Mo
 
 public sealed record ModelCallUsageUpdate(ModelCallPurpose Purpose, string ModelCallId, UsageDetails? Usage)
     : ModelCallUpdate(Purpose, ModelCallId);
+
+public sealed record ModelCallProgressUpdate(ModelCallPurpose Purpose, ProviderCallProgress Progress)
+    : ModelCallUpdate(Purpose, Progress.ModelCallId);
 
 public sealed record ModelCallContextUpdate(
     ModelCallPurpose Purpose,
