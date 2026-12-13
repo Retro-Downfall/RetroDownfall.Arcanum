@@ -83,6 +83,9 @@ public sealed record WorkspaceCheckSettings
 
     public WorkspaceCheckExecutableCatalogSettings ExecutableCatalog { get; set; } = new();
 
+    public Dictionary<string, WorkspaceCheckOperatorSettings> OperatorChecks { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
     public WorkspaceCheckPortableDotNetSettings? PortableDotNet { get; set; }
 
     /// <summary>
@@ -121,6 +124,22 @@ public sealed record WorkspaceCheckPortableImageSettings
 public sealed record WorkspaceCheckExecutableCatalogSettings
 {
     public WorkspaceCheckExecutableSettings DotNet { get; set; } = new();
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record WorkspaceCheckOperatorSettings
+{
+    public string ExecutablePath { get; set; } = string.Empty;
+
+    public string TrustedRoot { get; set; } = string.Empty;
+
+    public string Sha256 { get; set; } = string.Empty;
+
+    public string WorkingDirectory { get; set; } = string.Empty;
+
+    public string[] FixedArguments { get; set; } = [];
+
+    public int ExpectedExitCode { get; set; }
 }
 
 public sealed record WorkspaceCheckExecutableSettings

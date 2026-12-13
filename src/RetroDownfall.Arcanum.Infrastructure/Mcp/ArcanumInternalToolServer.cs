@@ -957,9 +957,9 @@ internal sealed partial class ArcanumInternalToolServer
                     Description = portable
                         ? "Runs the selected portable .NET build or test profile in a disposable Linux ARM64 VM. "
                             + "The guest uses a copy of the workspace, an offline package feed, and isolated loopback."
-                        : "Runs a closed operator-owned .NET build, test, or lint profile. "
-                        + "Workspace-authored MSBuild tasks, generators, analyzers, and tests execute as code. "
-                        + "The source workspace is read-only; build/intermediate/test roots are writable outside it. "
+                        : "Runs an operator-owned .NET build, test, or lint profile, or a named check with a fixed executable and arguments. "
+                        + "For .NET profiles, workspace-authored MSBuild tasks, generators, analyzers, and tests execute as code. "
+                        + "The source workspace is read-only; private run roots are writable outside it. "
                         + "The filesystem jail does not isolate network egress.",
                     InputSchema = portable ? _portableWorkspaceCheckSchema : _workspaceCheckSchema,
                 });

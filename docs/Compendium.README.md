@@ -76,7 +76,7 @@ No preset silently enables `ListenAny`, unsandboxed tool children, untrusted wor
 
 ## Complete configuration reference
 
-This is the sole complete documentation reference for `arcanum.json`. All 203 editable paths in `SettingDescriptors.All` appear below, and that total is pinned by `SettingDescriptorCoverageTests.Editable_descriptor_count_matches_the_documented_total`, so a descriptor change updates the code, the test, and this page together. Each key uses the exact camel-case dot path; `providers.models.*` applies to every model in every provider, and `daemon.jobs.*` applies to every job. JSON nests these paths beneath an exact top-level `"Arcanum"` object.
+This is the sole complete documentation reference for `arcanum.json`. All 204 editable paths in `SettingDescriptors.All` appear below, and that total is pinned by `SettingDescriptorCoverageTests.Editable_descriptor_count_matches_the_documented_total`, so a descriptor change updates the code, the test, and this page together. Each key uses the exact camel-case dot path; `providers.models.*` applies to every model in every provider, and `daemon.jobs.*` applies to every job. JSON nests these paths beneath an exact top-level `"Arcanum"` object.
 
 Compendium exposes policy and facts, not incidental implementation mechanics. Retained fields are provider/model capabilities, credentials/endpoints, security/permission choices, explicit feature opt-ins, host concurrency/capacity, pricing, schedules, retention policy, or user preferences. Retry counts, total-operation timeouts, workflow/queue/page/checkpoint counts, and indexing slice sizes are code-owned adaptive behavior and are not editable. Removing a field never removes authentication, containment, SSRF protection, Ward audit records, Sanctum, cryptographic/protocol integrity, single-allocation protection, or explicit operator policy.
 
@@ -310,6 +310,7 @@ The editor carries pricing values as exact decimals through loading, text edits,
 | `integrations.webResearch.credentialEnvironmentVariable` | `string?`, `null` | portable, case-insensitively unique environment name | Exact Perplexity credential reference. Omission checks `ARCANUM_PERPLEXITY_API_KEY`, then the secure local provider-key store. |
 | `integrations.workspaceChecks.executableCatalog.dotNet.path` | `string`, `""` | canonical absolute path | Optional trusted native `dotnet`; empty delegates to trusted runtime resolution. |
 | `integrations.workspaceChecks.portableDotNet` | `WorkspaceCheckPortableDotNetSettings?`, `null` | closed JSON object described below | Optional Apple silicon compiler toolchain with pinned images and an offline feed. |
+| `integrations.workspaceChecks.operatorChecks` | Dictionary, `{}` | Closed operator profile shape described below | Optional named macOS verifier executables and fixed arguments. |
 | `integrations.workspaceChecks.customProfiles` | `Dictionary<string, WorkspaceCheckProfileSettings>`, `{}` | closed shape described below | Case-insensitive operator-authored build, test, and lint profiles; models never supply raw commands. |
 | `execution.maxConcurrentApprentices` | `int`, `5` | 1–50 | Host-wide concurrent Apprentices. |
 | `execution.maxConcurrentApprenticeBranches` | `int`, `3` | 1–64 | Concurrent Simulacrum branches within an Apprentice. |
@@ -430,6 +431,17 @@ The nearest applicable workspace `global.json` selects among the configured SDK 
   }
 }
 ```
+
+Each entry in `integrations.workspaceChecks.operatorChecks` defines a model-selectable `workspace_check` profile. Use a unique profile name, with up to 64 lowercase ASCII letters, digits and hyphens. The first character is a letter or digit.
+
+- `executablePath` is the absolute path to a native executable installed outside the workspace.
+- `trustedRoot` is the absolute protected installation directory containing that executable. Its canonical ownership chain must be root-owned with no group or other write bits. Administrators also own access control lists on the installation. A volume root is unavailable.
+- `sha256` is the 64 hexadecimal digits for the approved local binary. An executable upgrade requires updating the pin.
+- `fixedArguments` is the literal argument token array. The model cannot override it. Defaults to an empty array.
+- `workingDirectory` is an existing workspace-relative directory. An empty value uses the workspace root.
+- `expectedExitCode` is the expected process exit code from 0 through 255. Defaults to 0.
+
+The operator executable lane requires trusted workspace bytes and an eligible macOS Seatbelt installation. Leave the dictionary empty to omit these profiles. It uses the existing `features.workspaceChecks` switch and workspace tool attunement.
 
 `integrations.workspaceChecks.customProfiles` is keyed case-insensitively by profile ID and has this recursively validated shape:
 

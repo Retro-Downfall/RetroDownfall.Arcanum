@@ -320,6 +320,9 @@ public sealed record WorkspaceCheckToolResultEnvelope
 
     public int? ExitCode { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? EvidenceComplete { get; init; }
+
     public string? StandardOutput { get; init; }
 
     public string? StandardError { get; init; }

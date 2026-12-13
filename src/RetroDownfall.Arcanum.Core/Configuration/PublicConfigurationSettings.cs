@@ -334,6 +334,9 @@ public sealed record WorkspaceCheckIntegrationSettings
 {
     public WorkspaceCheckExecutableCatalogSettings ExecutableCatalog { get; set; } = new();
 
+    public Dictionary<string, WorkspaceCheckOperatorSettings> OperatorChecks { get; set; } =
+        new(StringComparer.OrdinalIgnoreCase);
+
     public WorkspaceCheckPortableDotNetSettings? PortableDotNet { get; set; }
 
     public Dictionary<string, WorkspaceCheckProfileSettings> CustomProfiles { get; set; } =

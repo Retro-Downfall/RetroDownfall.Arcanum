@@ -160,6 +160,16 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
             return platformStatus;
         }
 
+        if (HasEligibleOperatorCheck(_profiles, workspaceRoot))
+        {
+            return platformStatus;
+        }
+
+        return GetDotNetStatus(workspaceRoot, platform, jailAvailable);
+    }
+
+    private WorkspaceCheckExecutionStatus GetDotNetStatus(string workspaceRoot, string platform, bool jailAvailable)
+    {
         WorkspaceCheckExecutableCapture executable =
             _executablePolicy.ResolveConfiguredOrInstalled(
                 _settings.ExecutableCatalog?.DotNet?.Path,
@@ -204,8 +214,9 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         : OperatingSystem.IsMacOS()
         && _settings.Enabled
         && HasCurrentConfiguration()
-        && _executablePolicy.ResolveConfiguredOrInstalled(_settings.ExecutableCatalog?.DotNet?.Path, workspaceRoot).Success
-        && WorkspaceCheckLaunchChainPolicy.Capture() is not null;
+        && (HasEligibleOperatorCheck(_profiles, workspaceRoot)
+            || (_executablePolicy.ResolveConfiguredOrInstalled(_settings.ExecutableCatalog?.DotNet?.Path, workspaceRoot).Success
+                && WorkspaceCheckLaunchChainPolicy.Capture() is not null));
 
     private bool HasCurrentConfiguration() =>
         _currentSettingsProvider is null
@@ -227,8 +238,17 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        WorkspaceCheckExecutionStatus status = GetStatus(
-            request.WorkspaceRoot);
+        if (!HasCurrentConfiguration())
+        {
+            return Outcome("unavailable", "capability_unavailable", "workspace_check configuration changed; this stale invocation surface is unavailable.", request.ProfileId);
+        }
+
+        string platform = WorkspaceCheckExecutionPolicy.DetectPlatform();
+
+        bool jailAvailable = _settings.Enabled && _mandatoryJailAvailability();
+
+        WorkspaceCheckExecutionStatus status = WorkspaceCheckExecutionPolicy.Resolve(
+            platform, _settings.Enabled, pinnedExecutableValid: true, mandatoryJailAvailable: jailAvailable);
 
         if (!status.IsEligible)
         {
@@ -254,6 +274,18 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                 profile.Code,
                 profile.Message,
                 request.ProfileId);
+        }
+
+        if (profile.Profile.Operator is { } declaration)
+        {
+            return await RunOperatorCheckAsync(request, declaration, cancellationToken).ConfigureAwait(false);
+        }
+
+        WorkspaceCheckExecutionStatus dotnetStatus = GetDotNetStatus(request.WorkspaceRoot, platform, jailAvailable);
+
+        if (!dotnetStatus.IsEligible)
+        {
+            return Outcome("unavailable", "capability_unavailable", dotnetStatus.Reason, request.ProfileId);
         }
 
         string? workspaceTarget;

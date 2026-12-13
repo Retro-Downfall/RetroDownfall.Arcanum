@@ -210,6 +210,8 @@ public static class ArcanumRuntimeSettings
             ExecutableCatalog =
                 integration.ExecutableCatalog ?? new WorkspaceCheckExecutableCatalogSettings(),
             PortableDotNet = integration.PortableDotNet,
+            OperatorChecks = integration.OperatorChecks
+                ?? new Dictionary<string, WorkspaceCheckOperatorSettings>(StringComparer.OrdinalIgnoreCase),
             CustomProfiles =
                 integration.CustomProfiles
                 ?? new Dictionary<string, WorkspaceCheckProfileSettings>(

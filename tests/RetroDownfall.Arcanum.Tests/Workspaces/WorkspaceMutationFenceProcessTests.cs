@@ -259,6 +259,26 @@ public sealed class WorkspaceMutationFenceProcessTests : IAsyncLifetime
         Assert.Equal(0, probes);
     }
 
+    [Theory]
+    [InlineData(0, TurnEffectState.Completed)]
+    [InlineData(null, TurnEffectState.Unknown)]
+    public void Incomplete_workspace_check_only_commits_an_observed_completed_process(int? exitCode, TurnEffectState expected)
+    {
+        var evidence = ArcanumInternalToolServer.ObserveWorkspaceCheckFailure(new WorkspaceCheckToolResultEnvelope
+        {
+            Status = "incomplete",
+            Code = exitCode is null ? "evidence_unavailable" : "output_incomplete",
+            ExitCode = exitCode,
+            EvidenceComplete = false,
+        });
+
+        Assert.NotNull(evidence);
+
+        Assert.Equal(TurnFailurePhase.ToolExecution, evidence.Phase);
+
+        Assert.Equal(expected, evidence.Effect);
+    }
+
     [Fact]
     public void Unverified_guest_shutdown_is_an_unknown_effect_requiring_reconciliation()
     {

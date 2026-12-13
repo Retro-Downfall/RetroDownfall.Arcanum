@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using RetroDownfall.Arcanum.Infrastructure.Security;
 
 namespace RetroDownfall.Arcanum.Infrastructure.Workspaces.CodingTools;
@@ -33,9 +34,12 @@ internal sealed class WorkspaceCheckExecutableRuntimePolicy
 
     private readonly bool _requireImmutableOwnership;
 
+    private readonly string? _operatorSha256;
+
     private WorkspaceCheckExecutableRuntimePolicy(
         IEnumerable<string> trustedRoots,
-        bool requireImmutableOwnership)
+        bool requireImmutableOwnership,
+        string? operatorSha256 = null)
     {
 
         _trustedRoots = trustedRoots
@@ -44,6 +48,7 @@ internal sealed class WorkspaceCheckExecutableRuntimePolicy
             .Distinct(PathComparer)
             .ToArray();
         _requireImmutableOwnership = requireImmutableOwnership;
+        _operatorSha256 = operatorSha256;
     }
 
     internal static WorkspaceCheckExecutableRuntimePolicy ForCurrentPlatform() =>
@@ -55,6 +60,9 @@ internal sealed class WorkspaceCheckExecutableRuntimePolicy
         IEnumerable<string> trustedRoots,
         bool requireImmutableOwnership = false) =>
         new(trustedRoots, requireImmutableOwnership);
+
+    internal static WorkspaceCheckExecutableRuntimePolicy ForOperatorRoot(string root, string sha256) =>
+        new([root], requireImmutableOwnership: true, operatorSha256: sha256);
 
     internal WorkspaceCheckExecutableCapture Capture(
         string executablePath,
@@ -77,7 +85,7 @@ internal sealed class WorkspaceCheckExecutableRuntimePolicy
 
             return Failure(
                 "executable_unavailable",
-                "The pinned dotnet executable is missing or could not be canonicalized.");
+                "The pinned executable is missing or could not be canonicalized.");
         }
 
         if (!TryCanonicalizeExistingPath(
@@ -92,12 +100,14 @@ internal sealed class WorkspaceCheckExecutableRuntimePolicy
                 "The workspace root could not be canonicalized.");
         }
 
-        if (WorkspaceRootPath.IsWithinOrEqual(
-                Path.GetFullPath(executablePath),
-                canonicalWorkspace)
-            || WorkspaceRootPath.IsWithinOrEqual(
-                canonicalExecutable,
-                canonicalWorkspace))
+        string? executableParent = Path.GetDirectoryName(Path.GetFullPath(executablePath));
+
+        if (WorkspaceRootPath.IsWithinOrEqual(Path.GetFullPath(executablePath), Path.GetFullPath(workspaceRoot))
+            || (executableParent is not null
+                && TryCanonicalizeExistingPath(executableParent, expectDirectory: true, out string? canonicalParent)
+                && canonicalParent is not null
+                && WorkspaceRootPath.IsWithinOrEqual(canonicalParent, canonicalWorkspace))
+            || WorkspaceRootPath.IsWithinOrEqual(canonicalExecutable, canonicalWorkspace))
         {
 
             return Failure(
@@ -105,14 +115,16 @@ internal sealed class WorkspaceCheckExecutableRuntimePolicy
                 "The workspace-check executable must remain outside the source workspace.");
         }
 
-        if (!HasNativeDotNetFileName(canonicalExecutable)
+        if ((_operatorSha256 is null && !HasNativeDotNetFileName(canonicalExecutable))
             || !HasPlatformNativeExecutableHeader(canonicalExecutable)
             || !HasExecutableMode(canonicalExecutable))
         {
 
             return Failure(
                 "untrusted_executable",
-                "The pinned workspace-check executable is not a native executable dotnet host.");
+                _operatorSha256 is null
+                    ? "The pinned workspace-check executable is not a native executable dotnet host."
+                    : "The pinned operator check requires a native executable.");
         }
 
         if (!TryGetMatchingTrustedRoot(
@@ -122,7 +134,10 @@ internal sealed class WorkspaceCheckExecutableRuntimePolicy
             || (_requireImmutableOwnership
                 && !HasImmutableOwnership(
                     canonicalExecutable,
-                    trustedRoot)))
+                    _operatorSha256 is null ? trustedRoot : Path.GetPathRoot(trustedRoot)!))
+            || (_operatorSha256 is not null
+                && (PathComparer.Equals(trustedRoot, Path.GetPathRoot(trustedRoot))
+                    || WorkspaceRootPath.IsWithinOrEqual(canonicalWorkspace, trustedRoot))))
         {
 
             return Failure(
@@ -140,8 +155,13 @@ internal sealed class WorkspaceCheckExecutableRuntimePolicy
                 "The pinned workspace-check executable identity could not be captured.");
         }
 
+        if (_operatorSha256 is not null && !MatchesSha256(canonicalExecutable, _operatorSha256))
+        {
+            return Failure("executable_changed", "The pinned operator executable SHA-256 did not match.");
+        }
+
         FileInfo info = new(canonicalExecutable);
-        string dotnetRoot = FindDotNetRoot(info.DirectoryName!);
+        string dotnetRoot = _operatorSha256 is null ? FindDotNetRoot(info.DirectoryName!) : trustedRoot;
 
         return new WorkspaceCheckExecutableCapture(
             true,
@@ -342,7 +362,7 @@ internal sealed class WorkspaceCheckExecutableRuntimePolicy
         return executableDirectory;
     }
 
-    private static bool TryCanonicalizeExistingPath(
+    internal static bool TryCanonicalizeExistingPath(
         string path,
         bool expectDirectory,
         out string? canonicalPath) =>
@@ -463,6 +483,20 @@ internal sealed class WorkspaceCheckExecutableRuntimePolicy
                 or PathTooLongException)
         {
 
+            return false;
+        }
+    }
+
+    private static bool MatchesSha256(string path, string expected)
+    {
+        try
+        {
+            using FileStream stream = File.OpenRead(path);
+
+            return string.Equals(Convert.ToHexString(SHA256.HashData(stream)), expected, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
             return false;
         }
     }

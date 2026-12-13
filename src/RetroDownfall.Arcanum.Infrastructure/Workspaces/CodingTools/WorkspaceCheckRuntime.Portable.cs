@@ -183,6 +183,11 @@ internal sealed partial class WorkspaceCheckRuntime
     {
         configuration = framework = verbosity = null;
 
+        if (profile.Operator is not null)
+        {
+            return false;
+        }
+
         string? verb = profile.Kind switch { WorkspaceCheckKind.Build => "build", WorkspaceCheckKind.Test => "test", _ => null };
 
         string[] arguments = profile.Arguments;

@@ -78,6 +78,7 @@ namespace RetroDownfall.Arcanum.Core.Serialization;
 [JsonSerializable(typeof(McpIntegrationSettings))]
 [JsonSerializable(typeof(WebResearchIntegrationSettings))]
 [JsonSerializable(typeof(WorkspaceCheckIntegrationSettings))]
+[JsonSerializable(typeof(Dictionary<string, WorkspaceCheckOperatorSettings>))]
 [JsonSerializable(typeof(ExecutionSettings))]
 [JsonSerializable(typeof(CostSettings))]
 [JsonSerializable(typeof(Dictionary<string, string>))]

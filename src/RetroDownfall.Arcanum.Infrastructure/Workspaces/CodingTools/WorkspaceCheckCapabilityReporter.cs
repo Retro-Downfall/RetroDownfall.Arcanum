@@ -397,6 +397,11 @@ public sealed class WorkspaceCheckCapabilityReporter
         string containmentRoot = ResolveContainmentRoot(
             workspaceRoot,
             current.ResolveDefaultWorkspace());
+        if (WorkspaceCheckRuntime.HasEligibleOperatorCheck(WorkspaceCheckProfileCatalog.Create(check), containmentRoot))
+        {
+            return Map(platformStatus);
+        }
+
         WorkspaceCheckExecutableRuntimePolicy executablePolicy =
             WorkspaceCheckExecutableRuntimePolicy.ForCurrentPlatform();
         WorkspaceCheckExecutableCapture executable =

@@ -528,11 +528,13 @@ public sealed partial class WizardIntelligenceProviderTests
     }
 
     [SkippableTheory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task Strategy_recovery_allows_native_restoration_and_verification_once(bool streaming, bool oscillate)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    public async Task Strategy_recovery_allows_native_restoration_and_verification_once(bool streaming, bool oscillate, bool operatorProfile)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
@@ -563,8 +565,15 @@ public sealed partial class WizardIntelligenceProviderTests
             checkedContents.Add(contents);
             bool passes = contents == candidate;
 
-            return new TrustedStructuredToolResult(TrustedStructuredToolResultKind.WorkspaceCheck,
-                passes ? """{"status":"ok","exitCode":0}""" : """{"status":"failed","code":"check_failed","exitCode":1}""")
+            string json = (operatorProfile, passes) switch
+            {
+                (true, true) => """{"status":"ok","exitCode":1,"evidenceComplete":true}""",
+                (true, false) => """{"status":"failed","code":"check_failed","exitCode":0,"evidenceComplete":true}""",
+                (false, true) => """{"status":"ok","exitCode":0}""",
+                _ => """{"status":"failed","code":"check_failed","exitCode":1}""",
+            };
+
+            return new TrustedStructuredToolResult(TrustedStructuredToolResultKind.WorkspaceCheck, json)
             {
                 FailureEvidence = passes ? null : new(TurnFailurePhase.ToolExecution, TurnEffectState.Completed, TurnRecoveryAction.InspectWorkspace),
             };
@@ -654,7 +663,7 @@ public sealed partial class WizardIntelligenceProviderTests
         }
 
         Assert.Contains(calls.SelectMany(call => call).SelectMany(message => message.Contents).OfType<FunctionResultContent>(),
-            item => item.CallId == "restoration-check" && item.Result?.ToString()?.Contains("\"exitCode\":0", StringComparison.Ordinal) == true);
+            item => item.CallId == "restoration-check" && item.Result?.ToString()?.Contains(operatorProfile ? "\"exitCode\":1" : "\"exitCode\":0", StringComparison.Ordinal) == true);
     }
 
     [Theory]

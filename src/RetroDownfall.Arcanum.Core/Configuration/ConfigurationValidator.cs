@@ -1350,6 +1350,13 @@ public sealed class ConfigurationValidator(
             errors);
         ValidateWorkspaceCheckProfiles(check, errors);
 
+        foreach (string profileId in WorkspaceCheckOperatorConfigurationPolicy.InvalidProfileIds(check))
+        {
+            errors.Add(new ConfigurationValidationError(
+                $"integrations.workspaceChecks.operatorChecks[{profileId}]",
+                "Declare a unique profile ID, absolute executable and trusted root, SHA-256 pin, bounded argument tokens, workspace-relative working directory, and exit code from 0 through 255."));
+        }
+
         if (check.PortableDotNet is WorkspaceCheckPortableDotNetSettings portable)
         {
             WorkspaceCheckPortableDotNetPolicy.Validate(portable, errors);
@@ -1668,7 +1675,7 @@ public sealed class ConfigurationValidator(
         }
     }
 
-    private static bool IsValidProfileId(string value)
+    internal static bool IsValidProfileId(string value)
     {
         if (value.Length is < 1 or > 64
             || !char.IsAsciiLetterOrDigit(value[0]))

@@ -21,8 +21,11 @@ internal sealed record WorkspaceCheckRunDirectories(
     internal static WorkspaceCheckRunDirectories Create() =>
         Create(Path.GetTempPath());
 
+    internal static WorkspaceCheckRunDirectories CreateForOperator() =>
+        Create(Path.GetTempPath(), shareDotNetIpc: false);
+
     internal static WorkspaceCheckRunDirectories Create(
-        string temporaryDirectory)
+        string temporaryDirectory, bool shareDotNetIpc = true)
     {
 
         string root = Path.Combine(
@@ -35,7 +38,7 @@ internal sealed record WorkspaceCheckRunDirectories(
 
             WorkspaceCheckRunDirectories directories = CreateUnder(root);
 
-            if (!OperatingSystem.IsMacOS())
+            if (!shareDotNetIpc || !OperatingSystem.IsMacOS())
             {
 
                 return directories;

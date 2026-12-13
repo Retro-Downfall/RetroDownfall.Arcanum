@@ -8,7 +8,8 @@ internal sealed record WorkspaceCheckResolvedProfile(
     WorkspaceCheckKind Kind,
     WorkspaceCheckDiagnosticParserKind Parser,
     string[] Arguments,
-    string? TargetRelativePath = null);
+    string? TargetRelativePath = null,
+    WorkspaceCheckOperatorSettings? Operator = null);
 
 internal sealed record WorkspaceCheckProfileResolution(
     bool Success,
@@ -204,6 +205,24 @@ internal sealed class WorkspaceCheckProfileCatalog
                 targetRelativePath);
         }
 
+        HashSet<string> invalidOperatorIds = WorkspaceCheckOperatorConfigurationPolicy.InvalidProfileIds(settings);
+
+        foreach ((string id, WorkspaceCheckOperatorSettings declaration) in settings.OperatorChecks ?? [])
+        {
+            if (invalidOperatorIds.Contains(id))
+            {
+                continue;
+            }
+
+            WorkspaceCheckOperatorSettings snapshot = declaration with
+            {
+                FixedArguments = declaration.FixedArguments.ToArray(),
+            };
+
+            profiles.Add(id, new CatalogProfile(
+                id, id, default, default, snapshot.FixedArguments, [], null, snapshot));
+        }
+
         return new WorkspaceCheckProfileCatalog(
             profiles,
             rejectedProfileIds);
@@ -270,7 +289,8 @@ internal sealed class WorkspaceCheckProfileCatalog
                 profile.Kind,
                 profile.Parser,
                 rendered.ToArray(),
-                profile.TargetRelativePath));
+                profile.TargetRelativePath,
+                profile.Operator));
     }
 
     internal IReadOnlyCollection<string> ProfileIds => _profiles.Keys;
@@ -348,5 +368,6 @@ internal sealed class WorkspaceCheckProfileCatalog
         WorkspaceCheckDiagnosticParserKind Parser,
         string[] FixedArguments,
         Dictionary<string, Dictionary<string, string[]>> Options,
-        string? TargetRelativePath);
+        string? TargetRelativePath,
+        WorkspaceCheckOperatorSettings? Operator = null);
 }

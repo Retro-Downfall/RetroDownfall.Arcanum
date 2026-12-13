@@ -427,6 +427,62 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
         Assert.NotNull(McpJsonSerializerContext.Default.WorkspaceCheckParams);
     }
 
+    [SkippableFact]
+    public async Task Named_operator_workspace_check_runs_when_arbitrary_host_tools_are_disabled()
+    {
+        Skip.IfNot(OperatingSystem.IsMacOS() && WorkspaceCheckExecutionPolicy.IsMandatoryJailAvailableForCurrentHost(),
+            "Requires the macOS workspace-check filesystem jail.");
+
+        const string executable = "/usr/bin/printf";
+
+        CodingToolsSettings settings = new()
+        {
+            WorkspaceCheck = new WorkspaceCheckSettings
+            {
+                OperatorChecks = new()
+                {
+                    ["verify"] = new()
+                    {
+                        ExecutablePath = executable,
+                        TrustedRoot = "/usr/bin",
+                        Sha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(executable))),
+                        FixedArguments = ["%s", "operator-owned verifier"],
+                    },
+                },
+            },
+        };
+
+        await using TestMcpSession session = await CreateSessionAsync(codingToolsSettings: settings, allowHostProcessTools: false);
+
+        JsonRpcResponse response = await session.SendRequestAsync("tools/list", null);
+
+        McpToolsListResultWire tools = JsonSerializer.Deserialize(
+            response.Result!.Value, McpJsonSerializerContext.Default.McpToolsListResultWire)!;
+
+        Assert.DoesNotContain(tools.Tools, static tool => tool.Name == "execute_command");
+
+        McpToolDefinitionWire check = Assert.Single(tools.Tools, static tool => tool.Name == "workspace_check");
+
+        Assert.Contains("fixed executable", check.Description, StringComparison.Ordinal);
+
+        Assert.Contains(check.InputSchema.GetProperty("oneOf").EnumerateArray(), branch =>
+            branch.GetProperty("properties").GetProperty("profile").GetProperty("const").GetString() == "verify");
+
+        McpToolsCallResultWire result = await session.CallToolAsync(
+            "workspace_check", JsonSerializer.SerializeToElement(
+                new WorkspaceCheckParams { Profile = "verify" }, McpJsonSerializerContext.Default.WorkspaceCheckParams));
+
+        using JsonDocument document = JsonDocument.Parse(Assert.Single(result.Content).Text);
+
+        Assert.Equal("ok", document.RootElement.GetProperty("status").GetString());
+
+        Assert.Equal(0, document.RootElement.GetProperty("exitCode").GetInt32());
+
+        Assert.Equal("operator-owned verifier", document.RootElement.GetProperty("standardOutput").GetString());
+
+        Assert.True(document.RootElement.GetProperty("evidenceComplete").GetBoolean());
+    }
+
     [Fact]
     public async Task ToolsList_workspace_check_omits_unavailable_platform_capability()
     {

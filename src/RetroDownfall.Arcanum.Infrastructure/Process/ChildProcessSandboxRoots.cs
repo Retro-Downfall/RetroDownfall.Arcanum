@@ -23,7 +23,8 @@ internal static class ChildProcessSandboxRoots
         string workspaceRoot,
         IReadOnlyList<string> trustedReadOnlyRoots,
         IReadOnlyList<string> perRunWritableRoots,
-        string? perRunControlRoot = null)
+        string? perRunControlRoot = null,
+        bool operatorCheck = false)
     {
         List<string> readOnly = [];
         List<string> readExecute = SystemRuntimeRoots();
@@ -51,7 +52,7 @@ internal static class ChildProcessSandboxRoots
             string leaf = Path.GetFileName(
                 Path.TrimEndingDirectorySeparator(canonical));
 
-            if (leaf.Contains("dotnet", StringComparison.OrdinalIgnoreCase))
+            if (operatorCheck || leaf.Contains("dotnet", StringComparison.OrdinalIgnoreCase))
             {
                 AddRoot(readExecute, canonical);
             }
@@ -86,7 +87,7 @@ internal static class ChildProcessSandboxRoots
             ToolName = ToolRiskClassifier.WorkspaceCheckToolName,
             WorkspaceRootForLog = workspaceRoot,
             SourceReadOnlyRoot = workspace,
-            PackageReadOnlyRoot = trustedReadOnlyRoots.Count > 0
+            PackageReadOnlyRoot = !operatorCheck && trustedReadOnlyRoots.Count > 0
                 ? CanonicalRequiredDirectory(
                     trustedReadOnlyRoots[0],
                     "package read-only root")

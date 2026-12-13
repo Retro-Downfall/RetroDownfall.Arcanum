@@ -87,6 +87,39 @@ internal static class InternalCodingToolSettingsFingerprint
             value.ExecutableCatalog?.DotNet?.Path
             ?? string.Empty);
 
+        var operators = (value.OperatorChecks ?? [])
+            .OrderBy(static pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        fingerprint.Append(operators.Length);
+
+        foreach ((string id, WorkspaceCheckOperatorSettings declaration) in operators)
+        {
+            fingerprint.AppendCaseInsensitive(id);
+
+            fingerprint.Append(declaration is not null);
+
+            if (declaration is null)
+            {
+                continue;
+            }
+
+            fingerprint.Append(declaration.ExecutablePath);
+            fingerprint.Append(declaration.TrustedRoot);
+            fingerprint.AppendCaseInsensitive(declaration.Sha256);
+            fingerprint.Append(declaration.WorkingDirectory);
+            fingerprint.Append(declaration.ExpectedExitCode);
+
+            string[] arguments = declaration.FixedArguments ?? [];
+
+            fingerprint.Append(arguments.Length);
+
+            foreach (string argument in arguments)
+            {
+                fingerprint.Append(argument);
+            }
+        }
+
         WorkspaceCheckPortableDotNetSettings? portable = value.PortableDotNet;
 
         fingerprint.Append(portable is not null);

@@ -2810,6 +2810,168 @@ public sealed class WorkspaceCheckToolTests : IDisposable
             File.Exists(Path.Combine(workspace, "after-cancel.txt")));
     }
 
+    [SkippableFact]
+    public async Task Operator_check_runs_fixed_tokens_without_a_dotnet_project()
+    {
+        Skip.IfNot(OperatingSystem.IsMacOS() && WorkspaceCheckExecutionPolicy.IsMandatoryJailAvailableForCurrentHost(),
+            "Requires the macOS workspace-check filesystem jail.");
+
+        using TestTree tree = new();
+
+        string workspace = tree.CreateDirectory("workspace");
+
+        _ = Directory.CreateDirectory(Path.Combine(workspace, "nested"));
+
+        await using ServiceProvider services = CreateRuntimeServices();
+
+        WorkspaceCheckSettings settings = OperatorSettings("/usr/bin/printf", ["%s", "literal value; no shell"]);
+
+        settings.OperatorChecks["verify"].WorkingDirectory = "nested";
+
+        WorkspaceCheckRuntime runtime = new(settings, services.GetRequiredService<IServiceScopeFactory>());
+
+        Assert.Contains("verify", WorkspaceCheckProfileCatalog.Create(settings).ProfileIds);
+
+        Assert.True(runtime.GetStatus(workspace).IsEligible);
+
+        WorkspaceCheckToolResultEnvelope result = await runtime.RunAsync(RuntimeRequest(workspace, "verify"), CancellationToken.None);
+
+        Assert.Equal("ok", result.Status);
+
+        Assert.Equal(0, result.ExitCode);
+
+        Assert.Equal("literal value; no shell", result.StandardOutput);
+
+        Assert.False(result.Truncated);
+    }
+
+    [SkippableFact]
+    public async Task Operator_check_distinguishes_nonzero_exit_from_incomplete_evidence()
+    {
+        Skip.IfNot(OperatingSystem.IsMacOS() && WorkspaceCheckExecutionPolicy.IsMandatoryJailAvailableForCurrentHost(),
+            "Requires the macOS workspace-check filesystem jail.");
+
+        using TestTree tree = new();
+
+        string workspace = tree.CreateDirectory("workspace");
+
+        await using ServiceProvider services = CreateRuntimeServices();
+
+        WorkspaceCheckRuntime failed = new(
+            OperatorSettings("/usr/bin/false", []), services.GetRequiredService<IServiceScopeFactory>());
+
+        WorkspaceCheckRuntime incomplete = new(
+            OperatorSettings("/usr/bin/printf", ["%600000s", "x"]), services.GetRequiredService<IServiceScopeFactory>());
+
+        WorkspaceCheckToolResultEnvelope failure = await failed.RunAsync(RuntimeRequest(workspace, "verify"), CancellationToken.None);
+
+        WorkspaceCheckToolResultEnvelope partial = await incomplete.RunAsync(RuntimeRequest(workspace, "verify"), CancellationToken.None);
+
+        Assert.Equal("failed", failure.Status);
+
+        Assert.Equal(1, failure.ExitCode);
+
+        Assert.Equal("incomplete", partial.Status);
+
+        Assert.Equal(0, partial.ExitCode);
+
+        Assert.True(partial.Truncated);
+    }
+
+    [Fact]
+    public async Task Operator_check_never_runs_when_the_mandatory_jail_is_unavailable()
+    {
+        using TestTree tree = new();
+
+        string workspace = tree.CreateDirectory("workspace");
+
+        bool launchAttempted = false;
+
+        await using ServiceProvider services = CreateRuntimeServices(() => launchAttempted = true);
+
+        WorkspaceCheckRuntime runtime = new(
+            OperatorSettings("/usr/bin/printf", ["%s", "should not run"]),
+            services.GetRequiredService<IServiceScopeFactory>(),
+            mandatoryJailAvailability: static () => false);
+
+        WorkspaceCheckToolResultEnvelope result = await runtime.RunAsync(RuntimeRequest(workspace, "verify"), CancellationToken.None);
+
+        Assert.Equal("unavailable", result.Status);
+
+        Assert.Null(result.ExitCode);
+
+        Assert.False(launchAttempted);
+    }
+
+    [SkippableTheory]
+    [InlineData("relative")]
+    [InlineData("workspace")]
+    [InlineData("changed")]
+    public async Task Operator_check_refuses_an_untrusted_executable_before_launch(string scenario)
+    {
+        Skip.IfNot(OperatingSystem.IsMacOS() && WorkspaceCheckExecutionPolicy.IsMandatoryJailAvailableForCurrentHost(),
+            "Requires the macOS workspace-check filesystem jail.");
+
+        using TestTree tree = new();
+
+        string workspace = tree.CreateDirectory("workspace");
+
+        bool launchAttempted = false;
+
+        await using ServiceProvider services = CreateRuntimeServices(() => launchAttempted = true);
+
+        WorkspaceCheckSettings settings = OperatorSettings("/usr/bin/printf", ["%s", "must not run"]);
+
+        WorkspaceCheckOperatorSettings declaration = settings.OperatorChecks["verify"];
+
+        switch (scenario)
+        {
+            case "relative":
+                declaration.ExecutablePath = "printf";
+                break;
+            case "workspace":
+                declaration.ExecutablePath = Path.Combine(workspace, "owned-printf");
+                File.CreateSymbolicLink(declaration.ExecutablePath, "/usr/bin/printf");
+                break;
+            case "changed":
+                declaration.Sha256 = new string('0', 64);
+                break;
+        }
+
+        WorkspaceCheckRuntime runtime = new(settings, services.GetRequiredService<IServiceScopeFactory>());
+
+        WorkspaceCheckToolResultEnvelope result = await runtime.RunAsync(RuntimeRequest(workspace, "verify"), CancellationToken.None);
+
+        Assert.Equal(scenario == "relative" ? "invalid_request" : "unavailable", result.Status);
+
+        Assert.Null(result.ExitCode);
+
+        Assert.False(launchAttempted);
+    }
+
+    private static WorkspaceCheckSettings OperatorSettings(string executable, string[] arguments) =>
+        new()
+        {
+            Enabled = true,
+            MaxOutputBytes = 4096,
+            ExecutableCatalog = new WorkspaceCheckExecutableCatalogSettings
+            {
+                DotNet = new WorkspaceCheckExecutableSettings { Path = "/missing/dotnet" },
+            },
+            OperatorChecks = new()
+            {
+                ["verify"] = new()
+                {
+                    ExecutablePath = executable,
+                    TrustedRoot = "/usr/bin",
+                    Sha256 = File.Exists(executable)
+                        ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(executable)))
+                        : new string('0', 64),
+                    FixedArguments = arguments,
+                },
+            },
+        };
+
     private static WorkspaceCheckSettings EnabledRuntimeSettings(
         string dotnet) =>
         new()

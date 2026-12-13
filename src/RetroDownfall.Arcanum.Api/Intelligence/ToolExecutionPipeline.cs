@@ -2170,8 +2170,8 @@ public sealed class ToolExecutionPipeline(
         bool? completedWorkspaceCheckPassed = ownerResult is { Kind: TrustedStructuredToolResultKind.WorkspaceCheck }
             ? ReadWorkspaceCheckResult(ownerResult.Text) switch
             {
-                { Status: "ok", ExitCode: 0 } => true,
-                { Status: "failed", ExitCode: not null and not 0 } => false,
+                { Status: "ok", ExitCode: not null, EvidenceComplete: not false } => true,
+                { Status: "failed", ExitCode: not null, EvidenceComplete: not false } => false,
                 _ => null,
             }
             : null;
@@ -2206,7 +2206,7 @@ public sealed class ToolExecutionPipeline(
     {
         WorkspaceCheckToolResultEnvelope? result = ReadWorkspaceCheckResult(serializedResult);
 
-        return result is { Status: "failed", ExitCode: not null }
+        return result is { Status: "failed" or "incomplete", ExitCode: not null }
             or { Status: "canceled", Code: "workspace_check_canceled" }
             ? ArcanumInternalToolServer.ObserveWorkspaceCheckFailure(result)
             : null;
@@ -2216,7 +2216,7 @@ public sealed class ToolExecutionPipeline(
     {
         var check = ReadWorkspaceCheckResult(serializedResult);
 
-        if (check is not { Status: "failed", ExitCode: not null and not 0, Output: { } output }
+        if (check is not { Status: "failed", ExitCode: not null, Output: { } output }
             || output.ToolName != ownerOutput.ToolName || output.Handle != ownerOutput.Handle
             || !output.Streams.SequenceEqual(ownerOutput.Streams, StringComparer.Ordinal)
             || !check.Diagnostics.Any(static item => item.Severity == "error" && !string.IsNullOrWhiteSpace(item.Message)))

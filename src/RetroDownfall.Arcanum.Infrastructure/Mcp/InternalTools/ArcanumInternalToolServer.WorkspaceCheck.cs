@@ -113,7 +113,7 @@ internal sealed partial class ArcanumInternalToolServer
                 new(TurnFailurePhase.ToolExecution, TurnEffectState.NotDispatched, TurnRecoveryAction.InspectSession),
             "canceled" when result.Code == "workspace_check_canceled" =>
                 new(TurnFailurePhase.ToolExecution, TurnEffectState.Completed, TurnRecoveryAction.InspectSession),
-            "failed" when result.ExitCode is not null =>
+            "failed" or "incomplete" when result.ExitCode is not null =>
                 new(TurnFailurePhase.ToolExecution, TurnEffectState.Completed, TurnRecoveryAction.InspectWorkspace),
             _ => new(TurnFailurePhase.ToolExecution, TurnEffectState.Unknown, TurnRecoveryAction.InspectWorkspace),
         });
