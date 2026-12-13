@@ -2490,19 +2490,14 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
         Assert.Null(followUp.Error);
     }
 
-    // The read loop dispatches every inbound line on its own Task.Run (ArcanumInternalToolServer.cs),
-    // so line order does not imply handler order: this notification's task can reach
-    // HandleCancelledNotification before the matching tools/call's task reaches its own
-    // _inFlightToolCalls registration, even though the client always writes tools/call first. Before
-    // the fix that miss silently dropped the notification and the call ran to completion uncancelled.
     [Fact]
-    public async Task NotificationsCancelled_arriving_before_registration_still_cancels_the_call()
+    public async Task NotificationsCancelled_for_an_unknown_id_does_not_cancel_a_later_call()
     {
         await using TestMcpSession session = await CreateSessionAsync();
 
-        string sentinelPath = Path.Combine(_workspace.Root, "early-cancel-sentinel.txt");
+        string sentinelPath = Path.Combine(_workspace.Root, "unknown-cancel-sentinel.txt");
 
-        (string command, string[] argumentList) = ResolveDelayedWriteCommand(sentinelPath);
+        (string command, string[] argumentList) = ResolveQuickWriteCommand(sentinelPath);
 
         JsonElement arguments = JsonSerializer.SerializeToElement(
             new ExecuteCommandParams { Command = command, ArgumentList = argumentList },
@@ -2516,16 +2511,9 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
 
         await session.SendCancelNotificationAsync(fixedId);
 
-        // Lets the notification's own dispatched line handling fully complete (recording its
-        // tombstone) before the tools/call for the same id is even written, the same handshake style
-        // Duplicate_in_flight_request_id_is_rejected_with_json_rpc_error already uses to let one
-        // dispatched line finish before the next is sent.
-        await Task.Delay(300);
-
         await session.WriteRequestWithFixedIdAsync(fixedId, "tools/call", callParams);
 
-        JsonRpcResponse response = await session.ReadNextResponseAsync()
-            .WaitAsync(TimeSpan.FromSeconds(10));
+        JsonRpcResponse response = await session.ReadNextResponseAsync().WaitAsync(ChildCallResponseLimit);
 
         Assert.Null(response.Error);
 
@@ -2533,25 +2521,11 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
             response.Result!.Value,
             McpJsonSerializerContext.Default.McpToolsCallResultWire)!;
 
-        Assert.True(result.IsError);
+        Assert.False(result.IsError);
 
-        Assert.Equal("Tool call was cancelled.", result.Content[0].Text);
-
-        // The tombstone is consulted before the handler ever dispatches, so the child that would
-        // have written this sentinel after its own delay never starts (stronger proof than "was
-        // killed": here it never ran at all).
-        Assert.False(
-            File.Exists(sentinelPath),
-            "execute_command ran despite a cancellation that arrived before the call registered.");
+        Assert.True(File.Exists(sentinelPath));
     }
 
-    // The mirror image of the test above: a notifications/cancelled miss against _inFlightToolCalls can
-    // also mean the id's *previous* use already ran to completion and was removed, not that this id has
-    // never registered yet. Before the fix, HandleCancelledNotification tombstoned every miss
-    // unconditionally, so a late cancellation for an already-finished call poisoned that same id's next
-    // reuse -- refusing a brand new, unrelated tools/call within the tombstone's 5-second TTL without
-    // ever running it. Request ids repeat over a long-lived connection (§10.14), so this is not
-    // hypothetical.
     [Fact]
     public async Task NotificationsCancelled_arriving_after_completion_does_not_block_the_ids_next_reuse()
     {
@@ -2579,10 +2553,6 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
         // A cancel notification for that same id arrives only now -- late, well after the call it
         // actually named is already done and gone from _inFlightToolCalls.
         await session.SendCancelNotificationAsync(reusedId);
-
-        // Lets the notification's own dispatched line handling fully complete before the id is reused,
-        // the same handshake the early-arrival test above uses.
-        await Task.Delay(300);
 
         string sentinelPath = Path.Combine(_workspace.Root, "late-cancel-reuse-sentinel.txt");
 
@@ -5870,12 +5840,12 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
                 "_inFlightToolCalls",
                 BindingFlags.Instance | BindingFlags.NonPublic);
 
-            ConcurrentDictionary<string, CancellationTokenSource> inFlight =
-                Assert.IsType<ConcurrentDictionary<string, CancellationTokenSource>>(field?.GetValue(server));
+            ConcurrentDictionary<string, ArcanumInternalToolServer.InFlightToolCall> inFlight =
+                Assert.IsType<ConcurrentDictionary<string, ArcanumInternalToolServer.InFlightToolCall>>(field?.GetValue(server));
 
             Assert.True(inFlight.TryGetValue(
                 requestId.ToString(CultureInfo.InvariantCulture),
-                out CancellationTokenSource? toolScope));
+                out ArcanumInternalToolServer.InFlightToolCall? toolScope));
 
             Assert.NotNull(toolScope);
 

@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Text.Json;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Infrastructure.Mcp;
@@ -69,34 +68,55 @@ public sealed partial class ArcanumInternalToolServerTests
     }
 
     [Fact]
-    public async Task Guild_early_cancel_releases_only_the_registered_request_so_its_id_can_be_reused()
+    public async Task Guild_cancellation_reaches_a_queued_call_and_releases_its_request_id()
     {
         await using TestMcpSession session = await CreateSessionAsync();
 
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        TaskCompletionSource cancellationObserved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using ManualResetEventSlim release = new();
+
+        int paused = 0;
+
+        session.Server.LineHandlerFaultForTesting = _ =>
+        {
+            if (Interlocked.Exchange(ref paused, 1) == 0)
+            {
+                entered.TrySetResult();
+
+                Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
+            }
+
+            return null;
+        };
+
         const int requestId = 7712;
 
-        await session.SendCancelNotificationAsync(requestId);
-
-        FieldInfo tombstonesField = typeof(ArcanumInternalToolServer).GetField("_earlyCancelTombstones", BindingFlags.Instance | BindingFlags.NonPublic)!;
-
-        FieldInfo connectionField = typeof(ArcanumInternalToolServer).GetField("_ambientConnectionKey", BindingFlags.Instance | BindingFlags.NonPublic)!;
-
-        ExpiringRequestBindingStore<bool> tombstones = Assert.IsType<ExpiringRequestBindingStore<bool>>(tombstonesField.GetValue(session.Server));
-
-        string connection = Assert.IsType<string>(connectionField.GetValue(session.Server));
-
-        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
-
-        while (!tombstones.TryResolve(connection, requestId.ToString(System.Globalization.CultureInfo.InvariantCulture), out _))
-        {
-            await Task.Delay(1, deadline.Token);
-        }
-
-        using JsonDocument parameters = JsonDocument.Parse("{\"name\":\"read_file\",\"arguments\":{\"relativePath\":\"notes/alpha.txt\",\"startLine\":1,\"endLine\":2}}");
+        using JsonDocument parameters = JsonDocument.Parse("""
+            {"name":"read_file","arguments":{"relativePath":"notes/alpha.txt","startLine":1,"endLine":2}}
+            """);
 
         using IDisposable scope = GuildToolInvocationAmbient.Begin(GuildToolBoundaryTests.CreateContext());
 
         await session.WriteRequestWithFixedIdAsync(requestId, "tools/call", parameters.RootElement);
+
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            using CancellationTokenRegistration observation =
+                session.ObserveToolCancellation(requestId, cancellationObserved);
+
+            await session.SendCancelNotificationAsync(requestId);
+
+            await cancellationObserved.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            release.Set();
+        }
 
         JsonRpcResponse cancelled = await session.ReadNextResponseAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -118,6 +138,7 @@ public sealed partial class ArcanumInternalToolServerTests
 
         Assert.Contains(ErrorCodes.Guild.ToolBoundaryUnavailable, reusedResult.Content[0].Text);
     }
+
     [Fact]
     public async Task Guild_malformed_raw_call_releases_its_private_binding_before_request_id_reuse()
     {

@@ -152,42 +152,55 @@ internal sealed partial class ArcanumInternalToolServer
     /// written; the SDK client now dispatches <c>notifications/cancelled</c> itself, so this server reads it
     /// directly off the wire.
     /// </summary>
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _inFlightToolCalls = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, InFlightToolCall> _inFlightToolCalls =
+        new(StringComparer.Ordinal);
 
-    private static readonly TimeSpan EarlyCancelTombstoneTtl = TimeSpan.FromSeconds(5);
+    internal sealed class InFlightToolCall(CancellationToken connectionToken) : IAsyncDisposable
+    {
+        private readonly CancellationTokenSource _source =
+            CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
 
-    private static readonly TimeSpan EarlyCancelTombstoneSweepInterval = TimeSpan.FromSeconds(30);
+        private readonly Lock _gate = new();
 
-    /// <summary>
-    /// Tombstones a <c>notifications/cancelled</c> that names a request id not yet in
-    /// <see cref="_inFlightToolCalls"/> and was never seen completing either (see
-    /// <see cref="_recentlyCompletedToolCalls"/>), so the tools/call that is about to register under
-    /// that id can consult it instead of the cancellation being silently lost to the ordering race
-    /// described on <see cref="HandleCancelledNotification(JsonElement)"/>. The short TTL bounds how
-    /// long a tombstone can outlive the call it was actually meant for, so a genuinely early
-    /// notification whose call never registers at all (dropped request, client-side error) does not
-    /// poison that id's next reuse on this connection indefinitely (request ids repeat over a
-    /// long-lived connection, per §10.14).
-    /// </summary>
-    private readonly ExpiringRequestBindingStore<bool> _earlyCancelTombstones = new(
-        EarlyCancelTombstoneTtl.Ticks,
-        EarlyCancelTombstoneSweepInterval.Ticks,
-        static () => DateTime.UtcNow.Ticks);
+        private Task? _cancellation;
 
-    /// <summary>
-    /// Marks a <c>tools/call</c> request id as having just finished (success, error, or cancellation)
-    /// and been removed from <see cref="_inFlightToolCalls"/>, for the same short window
-    /// <see cref="_earlyCancelTombstones"/> uses. A <c>notifications/cancelled</c> that names an id not
-    /// in <see cref="_inFlightToolCalls"/> is ambiguous on its own: it can mean the matching call has
-    /// not registered yet (genuinely early -- tombstone it) or that the call already ran to completion
-    /// and this notification arrived late (do not tombstone; the id is free for reuse and this
-    /// notification has nothing to do with whatever reuses it next). This store disambiguates the two:
-    /// only a miss against both stores counts as genuinely early.
-    /// </summary>
-    private readonly ExpiringRequestBindingStore<bool> _recentlyCompletedToolCalls = new(
-        EarlyCancelTombstoneTtl.Ticks,
-        EarlyCancelTombstoneSweepInterval.Ticks,
-        static () => DateTime.UtcNow.Ticks);
+        private bool _disposing;
+
+        public CancellationToken Token => _source.Token;
+
+        public Task CancelAsync()
+        {
+            lock (_gate)
+            {
+                if (_disposing || _cancellation is not null)
+                {
+                    return Task.CompletedTask;
+                }
+
+                return _cancellation = _source.CancelAsync();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Task? cancellation;
+
+            lock (_gate)
+            {
+                _disposing = true;
+
+                cancellation = _cancellation;
+            }
+
+            if (cancellation is not null)
+            {
+                // The notification handler observes any callback failure.
+                await cancellation.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+
+            _source.Dispose();
+        }
+    }
 
     private readonly int _maxJsonRpcLineBytes;
 
@@ -412,13 +425,9 @@ internal sealed partial class ArcanumInternalToolServer
     }
 
     /// <summary>
-    /// In-flight per-line handler tasks, dispatched (not awaited) by <see cref="RunAsync"/> so a
-    /// long-running <c>tools/call</c> never blocks the read loop from consuming the next line —
-    /// critically, an inbound <c>notifications/cancelled</c> for that same in-flight call must be
-    /// read and processed while the call is still running, which a sequential await-per-line loop
-    /// could never do (the loop itself would be blocked awaiting the very call the notification is
-    /// meant to cancel). Self-removing on completion; awaited (briefly) on shutdown so responses
-    /// in flight get a chance to be written before the outbound channel is completed.
+    /// Tasks for admitted lines, tracked until asynchronous handling finishes. The read loop registers a
+    /// <c>tools/call</c> before advancing to the next line, then the handler runs separately so later
+    /// <c>notifications/cancelled</c> can reach it before or during dispatch.
     /// </summary>
     private readonly ConcurrentDictionary<Task, byte> _inFlightLineTasks = new();
 
@@ -444,11 +453,7 @@ internal sealed partial class ArcanumInternalToolServer
                     continue;
                 }
 
-                Task lineTask = Task.Run(
-                    () => HandleLineSafelyAsync(
-                        line,
-                        connectionToken),
-                    CancellationToken.None);
+                Task lineTask = HandleLineSafelyAsync(line, connectionToken);
 
                 _inFlightLineTasks[lineTask] = 0;
 
@@ -562,16 +567,6 @@ internal sealed partial class ArcanumInternalToolServer
             return;
         }
 
-        if (LineHandlerFaultForTesting is not null)
-        {
-            Exception? fault = LineHandlerFaultForTesting(line);
-
-            if (fault is not null)
-            {
-                throw fault;
-            }
-        }
-
         using JsonDocument doc = JsonDocument.Parse(line, McpSecurityLimits.JsonDocumentOptions);
 
         JsonElement root = doc.RootElement;
@@ -587,7 +582,14 @@ internal sealed partial class ArcanumInternalToolServer
             // SDK client's wire-level cancellation signal for an in-flight tools/call.
             if (string.Equals(methodProp.GetString(), "notifications/cancelled", StringComparison.Ordinal))
             {
-                HandleCancelledNotification(root);
+                await HandleCancelledNotificationAsync(root).ConfigureAwait(false);
+            }
+
+            if (LineHandlerFaultForTesting is not null)
+            {
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
+                ThrowLineHandlerFault(line);
             }
 
             return;
@@ -604,13 +606,26 @@ internal sealed partial class ArcanumInternalToolServer
 
         try
         {
-            JsonRpcResponse response = request.Method switch
+            JsonRpcResponse response;
+
+            if (request.Method == "tools/call")
             {
-                "initialize" => BuildInitializeResponse(request, rpcId),
-                "tools/list" => BuildToolsListResponse(rpcId),
-                "tools/call" => await BuildToolsCallResponseAsync(request, rpcId, cancellationToken).ConfigureAwait(false),
-                _ => BuildMethodNotFoundResponse(rpcId, request.Method),
-            };
+                response = await BuildToolsCallResponseAsync(request, rpcId, line, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
+                ThrowLineHandlerFault(line);
+
+                response = request.Method switch
+                {
+                    "initialize" => BuildInitializeResponse(request, rpcId),
+                    "tools/list" => BuildToolsListResponse(rpcId),
+                    _ => BuildMethodNotFoundResponse(rpcId, request.Method),
+                };
+            }
 
             await WriteResponseAsync(response, cancellationToken).ConfigureAwait(false);
         }
@@ -623,6 +638,14 @@ internal sealed partial class ArcanumInternalToolServer
             _logger?.LogError(ex, "Arcanum internal MCP error building response for method {Method}.", request.Method);
 
             await WriteSanitizedInternalErrorAsync(rpcId, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void ThrowLineHandlerFault(string line)
+    {
+        if (LineHandlerFaultForTesting?.Invoke(line) is { } fault)
+        {
+            throw fault;
         }
     }
 
@@ -780,47 +803,23 @@ internal sealed partial class ArcanumInternalToolServer
     }
 
     /// <summary>
-    /// Handles an inbound <c>notifications/cancelled</c> line: resolves <c>params.requestId</c> to the
-    /// matching in-flight <c>tools/call</c> and cancels its linked token. A notification whose id is not
-    /// yet in-flight is not necessarily malformed or stale: the read loop dispatches every inbound line
-    /// on its own <c>Task.Run</c> (no ordering guarantee across worker threads), so this notification's
-    /// task can reach here before the matching tools/call's task has reached its own registration. That
-    /// case tombstones the id instead of dropping the notification, so the call about to register can
-    /// consult it (<see cref="BuildToolsCallResponseAsync"/>) rather than running to completion uncancelled
-    /// -- unless <see cref="_recentlyCompletedToolCalls"/> shows this same miss is explained by the id's
-    /// *previous* use having already finished, in which case this notification arrived late for that
-    /// call and tombstoning it would instead wrongly refuse whatever reuses the id next.
+    /// Signals an exact in-flight request before the read loop advances. Cancellation callbacks run
+    /// asynchronously. Unknown or settled request ids do not affect a later request using the same id.
     /// </summary>
-    private void HandleCancelledNotification(JsonElement root)
+    private Task HandleCancelledNotificationAsync(JsonElement root)
     {
         if (!root.TryGetProperty("params", out JsonElement cancelParams)
             || cancelParams.ValueKind != JsonValueKind.Object
             || !cancelParams.TryGetProperty("requestId", out JsonElement requestIdEl))
         {
-            return;
+            return Task.CompletedTask;
         }
 
         string requestKey = NormalizeRequestId(requestIdEl);
 
-        if (!_inFlightToolCalls.TryGetValue(requestKey, out CancellationTokenSource? cts))
-        {
-            if (!_recentlyCompletedToolCalls.TryResolve(_ambientConnectionKey, requestKey, out _))
-            {
-                _earlyCancelTombstones.Bind(_ambientConnectionKey, requestKey, true);
-            }
-
-            return;
-        }
-
-        try
-        {
-            cts.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-            // The tool call already completed and disposed its CancellationTokenSource
-            // concurrently with this notification; nothing left to cancel.
-        }
+        return _inFlightToolCalls.TryGetValue(requestKey, out InFlightToolCall? toolCall)
+            ? toolCall.CancelAsync()
+            : Task.CompletedTask;
     }
 
     /// <summary>
@@ -1149,16 +1148,19 @@ internal sealed partial class ArcanumInternalToolServer
     private async Task<JsonRpcResponse> BuildToolsCallResponseAsync(
         JsonRpcRequest request,
         JsonElement rpcId,
+        string line,
         CancellationToken cancellationToken)
     {
         string requestKey = NormalizeRequestId(rpcId);
 
-        using CancellationTokenSource toolScope = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        InFlightToolCall toolScope = new(cancellationToken);
 
         // Reject duplicate in-flight ids rather than overwriting the CTS (which would orphan the
         // first call's cancellation registration and break notifications/cancelled correlation).
         if (!_inFlightToolCalls.TryAdd(requestKey, toolScope))
         {
+            await toolScope.DisposeAsync().ConfigureAwait(false);
+
             // The rejection touches no shared state. Every binding store is keyed by
             // (connectionKey, requestId) alone, so anything unbound here is exactly what the call
             // that won the id is still going to resolve — it does not read its bindings until after
@@ -1177,6 +1179,31 @@ internal sealed partial class ArcanumInternalToolServer
             };
         }
 
+        try
+        {
+            // Keep registration on the reader. Even a stalled worker must already have an exact
+            // cancellation target when the subsequent line arrives.
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
+            return await DispatchRegisteredToolCallAsync(request, rpcId, requestKey, line, toolScope, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            await toolScope.DisposeAsync().ConfigureAwait(false);
+
+            _inFlightToolCalls.TryRemove(requestKey, out _);
+        }
+    }
+
+    private async Task<JsonRpcResponse> DispatchRegisteredToolCallAsync(
+        JsonRpcRequest request,
+        JsonElement rpcId,
+        string requestKey,
+        string line,
+        InFlightToolCall toolScope,
+        CancellationToken cancellationToken)
+    {
         GuildToolInvocationBinding.Reservation? requestReservation = GuildToolInvocationBinding.CaptureRequest(
             _ambientConnectionKey, requestKey);
 
@@ -1194,14 +1221,9 @@ internal sealed partial class ArcanumInternalToolServer
         CovenantToolCapabilityGrant? takenCovenantCapability = null;
         try
         {
-            if (_earlyCancelTombstones.TryResolve(_ambientConnectionKey, requestKey, out _))
-            {
-                // This request won TryAdd. Its owner finally drains every host binding, marks
-                // completion before freeing the id, and preserves duplicate non-owners.
-                _earlyCancelTombstones.Unbind(_ambientConnectionKey, requestKey);
+            ThrowLineHandlerFault(line);
 
-                return BuildToolsCallResponse(rpcId, ToolError("Tool call was cancelled."));
-            }
+            toolScope.Token.ThrowIfCancellationRequested();
 
             if (request.Params is not { } paramsElement)
             {
@@ -1263,6 +1285,8 @@ internal sealed partial class ArcanumInternalToolServer
             {
                 if (boundGuildContext is not null && guildIdentityMatches && requestReservation?.Frame is { } frame)
                 {
+                    toolScope.Token.ThrowIfCancellationRequested();
+
                     object? dispatched = await guildContext.DispatchMcpAsync(frame, call.Name, call.Arguments,
                         toolScope.Token, ArcanumSettingClamps.EffectiveInProcessToolOutputCapBytes(_settings.ToolOutputCapBytes, _maxJsonRpcLineBytes)).ConfigureAwait(false);
 
@@ -1337,6 +1361,8 @@ internal sealed partial class ArcanumInternalToolServer
                 return BuildToolsCallResponse(rpcId, ToolError($"Unknown tool: {call.Name}"));
             }
 
+            toolScope.Token.ThrowIfCancellationRequested();
+
             using IDisposable? workspaceInvocation = PersistedToolInvocationAmbient.Current?.WorkspaceMutation
                 ?.TryEnter(call.Name, _workspaceRoot);
 
@@ -1347,7 +1373,7 @@ internal sealed partial class ArcanumInternalToolServer
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // toolScope was cancelled by an inbound notifications/cancelled for THIS request
-            // (HandleCancelledNotification), not by a server-wide shutdown (which is signaled by
+            // (HandleCancelledNotificationAsync), not by a server-wide shutdown (which is signaled by
             // cancellationToken itself, checked above). Return a normal tool-error response so
             // RunAsync's read loop keeps processing subsequent lines instead of this
             // OperationCanceledException propagating out and ending the whole in-process server.
@@ -1387,12 +1413,6 @@ internal sealed partial class ArcanumInternalToolServer
             ApprenticeToolInvocationBinding.UnbindRequest(
                 _ambientConnectionKey,
                 requestKey);
-
-            // Bound before the id leaves _inFlightToolCalls below, not after -- see the matching
-            // comment on the early-tombstone-shortcut path above.
-            _recentlyCompletedToolCalls.Bind(_ambientConnectionKey, requestKey, true);
-
-            _inFlightToolCalls.TryRemove(requestKey, out _);
 
             if (requestReservation is not null)
             {

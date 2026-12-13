@@ -252,11 +252,9 @@ internal sealed class InProcessMcpTransport : IMcpTransport
             SingleReader = true,
         });
 
-        // serverToClient: multiple writers. ArcanumInternalToolServer now dispatches each inbound
-        // line concurrently (see RunAsync) so a notifications/cancelled for an in-flight tools/call
-        // can be read and processed while that call is still running instead of being stuck behind
-        // it in a sequential read loop — so more than one handler can be writing its response here
-        // at the same time. Single reader (the client transport's pump).
+        // serverToClient: multiple writers. The server registers calls in wire order and dispatches
+        // work independently so cancellation can reach queued or running tools. More than one handler
+        // can write a response here. Single reader (the client transport's pump).
         Channel<string> serverToClient = Channel.CreateBounded<string>(new BoundedChannelOptions(ChannelCapacity)
         {
             FullMode = BoundedChannelFullMode.Wait,
