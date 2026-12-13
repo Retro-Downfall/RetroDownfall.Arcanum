@@ -387,11 +387,12 @@ public sealed class GrimoireStreamingRouteInventoryTests
             discovered,
             GrimoireStreamingRouteScanner.Catalog());
 
-        Assert.Empty(
-            failures.Select(static failure =>
-                $"{failure.Code}: {failure.Identity?.RelativePath} {failure.Identity?.RouteLiteral} — {failure.Detail}"));
+        Assert.True(
+            failures.Count == 0,
+            string.Join(global::System.Environment.NewLine, failures.Select(static failure =>
+                $"{failure.Code}: {failure.Identity} — {failure.Detail}")));
 
-        Assert.Equal(17, discovered.Count);
+        Assert.Equal(19, discovered.Count);
 
         Assert.Equal(discovered.Count, GrimoireStreamingRouteScanner.Catalog().Count);
 
@@ -421,7 +422,7 @@ public sealed class GrimoireStreamingRouteInventoryTests
     /// </summary>
     /// <remarks>
     /// The source inventory proves a construct was classified; this proves the classification names a
-    /// real route rather than a pattern that was accurate when it was written. The two shared writers
+    /// real route rather than a pattern that was accurate when it was written. The shared writer framing
     /// and the package-owned A2A surface are excluded because neither has a route pattern of ours —
     /// which is what their proofs already record.
     /// </remarks>
@@ -444,7 +445,7 @@ public sealed class GrimoireStreamingRouteInventoryTests
         [
             .. GrimoireStreamingRouteScanner.Catalog()
                 .Where(static entry => entry.Proof
-                    is not StreamingEntryProofKind.SharedWriterDeclaration
+                    is not StreamingEntryProofKind.SharedWriterFraming
                     and not StreamingEntryProofKind.ThirdPartyFraming)
                 .Select(static entry => entry.RoutePattern)
                 .Distinct(StringComparer.Ordinal),
@@ -491,7 +492,7 @@ public sealed class GrimoireStreamingRouteInventoryTests
             // A shared writer has no route of its own, and the A2A surface is mapped by its package
             // under an operator-configurable path this host leaves disabled. Both say so in their
             // proof, which is what makes the exclusion a recorded decision rather than a gap.
-            if (entry.Proof is StreamingEntryProofKind.SharedWriterDeclaration
+            if (entry.Proof is StreamingEntryProofKind.SharedWriterFraming
                 or StreamingEntryProofKind.ThirdPartyFraming)
             {
 

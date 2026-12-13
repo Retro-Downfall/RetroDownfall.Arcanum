@@ -14,16 +14,13 @@ namespace RetroDownfall.Arcanum.Tests.Support;
 /// The kind of authored construct that makes a response a stream.
 /// </summary>
 /// <remarks>
-/// Five kinds rather than one, because a route can frame itself in more than one way and two of them
-/// frame themselves through a shared writer. Without the two invocation kinds the three NDJSON routes
-/// would collapse into a single discovery at the writer's own declaration, and the catalog could not
-/// say which route was which — the same reason the acquisition inventory discovers a marked route's
-/// invocations as well as its declaration.
+/// Five kinds distinguish how a route frames its response. Discovering calls to a shared writer
+/// separately from its response framing lets the catalog classify each route that uses it.
 /// </remarks>
 internal enum StreamingConstructKind : byte
 {
-    /// <summary>A call to the shared SSE writer's response preparation — one per SSE route.</summary>
-    SseWriterInvocation = 1,
+    /// <summary>A call to a streaming writer's response preparation helper.</summary>
+    ResponsePreparationInvocation = 1,
 
     /// <summary>A call to the shared NDJSON writer — one per native inference route.</summary>
     NdjsonWriterInvocation = 2,
@@ -43,8 +40,8 @@ internal enum StreamingConstructKind : byte
 /// </summary>
 internal enum StreamingEntryProofKind : byte
 {
-    /// <summary>A shared writer, which serves whichever routes call it and has no route of its own.</summary>
-    SharedWriterDeclaration = 1,
+    /// <summary>Response framing in a shared writer, which has no route of its own.</summary>
+    SharedWriterFraming = 1,
 
     /// <summary>Ends on its own in bounded time, holding no producer to stop.</summary>
     EndsWithoutAProducer = 2,
@@ -192,7 +189,7 @@ internal static class GrimoireStreamingRouteScanner
             {
                 StreamingConstructKind? kind = TerminalName(invocation.Expression) switch
                 {
-                    "PrepareResponse" => StreamingConstructKind.SseWriterInvocation,
+                    "PrepareResponse" => StreamingConstructKind.ResponsePreparationInvocation,
 
                     "WriteStreamAsync" => StreamingConstructKind.NdjsonWriterInvocation,
 
@@ -329,17 +326,15 @@ internal static class GrimoireStreamingRouteScanner
     /// The catalog: every streaming construct this repository authors, and what it is.
     /// </summary>
     /// <remarks>
-    /// Seventeen entries — fifteen surfaces and the two shared writers' own declarations. A writer
-    /// serves whichever routes call it and carries no route pattern of its own, which is why its entry
-    /// names one rather than inventing a fictional route for it; it is classified <c>FiniteDrain</c>
-    /// because a declaration frames nothing on its own, and its proof records that it is a writer
-    /// rather than a route.
+    /// Nineteen entries cover fifteen surfaces and four constructs in shared writers. Shared response
+    /// framing carries no route pattern and opens no producer, so it is classified <c>FiniteDrain</c>.
+    /// Each route using the writer has its own entry and classification.
     /// </remarks>
     internal static IReadOnlyList<StreamingCatalogEntry> Catalog() =>
     [
         // ── The declared quiesceable SSE routes ────────────────────────────────────────────
         new(
-            new("src/RetroDownfall.Arcanum.Api/Streaming/EventEndpoints.cs", "EventEndpoints", "MapEventEndpoints(1)", StreamingConstructKind.SseWriterInvocation, "/events/daemon", "SseStreamWriter.PrepareResponse(httpContext)"),
+            new("src/RetroDownfall.Arcanum.Api/Streaming/EventEndpoints.cs", "EventEndpoints", "MapEventEndpoints(1)", StreamingConstructKind.ResponsePreparationInvocation, "/events/daemon", "SseStreamWriter.PrepareResponse(httpContext)"),
             "/api/events/daemon",
             "GetDaemonEvents",
             "SSE",
@@ -348,7 +343,7 @@ internal static class GrimoireStreamingRouteScanner
             null),
 
         new(
-            new("src/RetroDownfall.Arcanum.Api/Streaming/EventEndpoints.cs", "EventEndpoints", "MapEventEndpoints(1)", StreamingConstructKind.SseWriterInvocation, "/events/mcp", "SseStreamWriter.PrepareResponse(httpContext)"),
+            new("src/RetroDownfall.Arcanum.Api/Streaming/EventEndpoints.cs", "EventEndpoints", "MapEventEndpoints(1)", StreamingConstructKind.ResponsePreparationInvocation, "/events/mcp", "SseStreamWriter.PrepareResponse(httpContext)"),
             "/api/events/mcp",
             "GetMcpEvents",
             "SSE",
@@ -357,7 +352,7 @@ internal static class GrimoireStreamingRouteScanner
             null),
 
         new(
-            new("src/RetroDownfall.Arcanum.Api/Streaming/EventEndpoints.cs", "EventEndpoints", "MapEventEndpoints(1)", StreamingConstructKind.SseWriterInvocation, "/events/logs", "SseStreamWriter.PrepareResponse(httpContext)"),
+            new("src/RetroDownfall.Arcanum.Api/Streaming/EventEndpoints.cs", "EventEndpoints", "MapEventEndpoints(1)", StreamingConstructKind.ResponsePreparationInvocation, "/events/logs", "SseStreamWriter.PrepareResponse(httpContext)"),
             "/api/events/logs",
             "StreamLogs",
             "SSE",
@@ -366,7 +361,7 @@ internal static class GrimoireStreamingRouteScanner
             null),
 
         new(
-            new("src/RetroDownfall.Arcanum.Api/Tower/SessionEndpoints.cs", "SessionEndpoints", "MapSessionEndpoints(1)", StreamingConstructKind.SseWriterInvocation, "/sessions/{id:guid}/stream", "SseStreamWriter.PrepareResponse(httpContext)"),
+            new("src/RetroDownfall.Arcanum.Api/Tower/SessionEndpoints.cs", "SessionEndpoints", "MapSessionEndpoints(1)", StreamingConstructKind.ResponsePreparationInvocation, "/sessions/{id:guid}/stream", "SseStreamWriter.PrepareResponse(httpContext)"),
             "/api/sessions/{id:guid}/stream",
             "StreamSession",
             "SSE",
@@ -375,7 +370,7 @@ internal static class GrimoireStreamingRouteScanner
             null),
 
         new(
-            new("src/RetroDownfall.Arcanum.Api/Conclave/ApprenticeEndpoints.cs", "ApprenticeEndpoints", "MapApprenticeEndpoints(1)", StreamingConstructKind.SseWriterInvocation, "/apprentices/{id:guid}/chronicle", "SseStreamWriter.PrepareResponse(httpContext)"),
+            new("src/RetroDownfall.Arcanum.Api/Conclave/ApprenticeEndpoints.cs", "ApprenticeEndpoints", "MapApprenticeEndpoints(1)", StreamingConstructKind.ResponsePreparationInvocation, "/apprentices/{id:guid}/chronicle", "SseStreamWriter.PrepareResponse(httpContext)"),
             "/api/apprentices/{id:guid}/chronicle",
             "GetApprenticeChronicle",
             "SSE",
@@ -385,7 +380,7 @@ internal static class GrimoireStreamingRouteScanner
 
         // Guild subscriptions read the live durable index until cancellation or maintenance.
         new(
-            new("src/RetroDownfall.Arcanum.Api/Conclave/GuildStreamEndpoints.cs", "GuildEndpoints", "WatchGuildTreeAsync(7)", StreamingConstructKind.SseWriterInvocation, "<none>", "SseStreamWriter.PrepareResponse(context)"),
+            new("src/RetroDownfall.Arcanum.Api/Conclave/GuildStreamEndpoints.cs", "GuildEndpoints", "WatchGuildTreeAsync(7)", StreamingConstructKind.ResponsePreparationInvocation, "<none>", "SseStreamWriter.PrepareResponse(context)"),
             "/api/guild/quests/{questId:guid}/events",
             "GuildWatchTree",
             "SSE",
@@ -394,7 +389,7 @@ internal static class GrimoireStreamingRouteScanner
             null),
 
         new(
-            new("src/RetroDownfall.Arcanum.Api/Conclave/GuildStreamEndpoints.cs", "GuildEndpoints", "WatchGuildCohortAsync(8)", StreamingConstructKind.SseWriterInvocation, "<none>", "SseStreamWriter.PrepareResponse(context)"),
+            new("src/RetroDownfall.Arcanum.Api/Conclave/GuildStreamEndpoints.cs", "GuildEndpoints", "WatchGuildCohortAsync(8)", StreamingConstructKind.ResponsePreparationInvocation, "<none>", "SseStreamWriter.PrepareResponse(context)"),
             "/api/guild/cohorts/{cohortId:guid}/events",
             "GuildWatchCohort",
             "SSE",
@@ -477,7 +472,7 @@ internal static class GrimoireStreamingRouteScanner
             GrimoireStreamClass.BillableDrain,
             StreamingEntryProofKind.ThirdPartyFraming),
 
-        // ── The two shared writers' own declarations ────────────────────────────────────────────
+        // ── Response framing inside shared writers ──────────────────────────────────────────────
         new(
             new("src/RetroDownfall.Arcanum.Api/Streaming/SseStreamWriter.cs", "SseStreamWriter", "PrepareResponse(1)", StreamingConstructKind.StreamingContentTypeAssignment, "<none>", "httpContext.Response.ContentType=\"text/event-stream; charset=utf-8\""),
             "<shared writer>",
@@ -485,16 +480,36 @@ internal static class GrimoireStreamingRouteScanner
             "SSE",
             GrimoireStreamAuthority.NoGrimoireAuthority,
             GrimoireStreamClass.FiniteDrain,
-            StreamingEntryProofKind.SharedWriterDeclaration),
+            StreamingEntryProofKind.SharedWriterFraming),
 
         new(
-            new("src/RetroDownfall.Arcanum.Api/Tower/InferenceExecuteWriter.cs", "InferenceExecuteWriter", "WriteStreamAsync(7)", StreamingConstructKind.StreamingContentTypeAssignment, "<none>", "httpContext.Response.ContentType=\"application/x-ndjson; charset=utf-8\""),
+            new("src/RetroDownfall.Arcanum.Api/Tower/InferenceExecuteWriter.cs", "InferenceExecuteWriter", "PrepareResponse(1)", StreamingConstructKind.StreamingContentTypeAssignment, "<none>", "context.Response.ContentType=\"application/x-ndjson; charset=utf-8\""),
             "<shared writer>",
             "<shared writer>",
             "NDJSON",
             GrimoireStreamAuthority.NoGrimoireAuthority,
             GrimoireStreamClass.FiniteDrain,
-            StreamingEntryProofKind.SharedWriterDeclaration),
+            StreamingEntryProofKind.SharedWriterFraming),
+
+        // Both calls set headers only. The preflight writes an existing frame, and the routes
+        // using WriteStreamAsync already account for inference and Grimoire access.
+        new(
+            new("src/RetroDownfall.Arcanum.Api/Tower/InferenceExecuteWriter.cs", "InferenceExecuteWriter", "WritePreflightEventAsync(3)", StreamingConstructKind.ResponsePreparationInvocation, "<none>", "PrepareResponse(context)"),
+            "<shared writer>",
+            "<shared writer>",
+            "NDJSON",
+            GrimoireStreamAuthority.NoGrimoireAuthority,
+            GrimoireStreamClass.FiniteDrain,
+            StreamingEntryProofKind.SharedWriterFraming),
+
+        new(
+            new("src/RetroDownfall.Arcanum.Api/Tower/InferenceExecuteWriter.cs", "InferenceExecuteWriter", "WriteStreamAsync(7)", StreamingConstructKind.ResponsePreparationInvocation, "<none>", "PrepareResponse(httpContext)"),
+            "<shared writer>",
+            "<shared writer>",
+            "NDJSON",
+            GrimoireStreamAuthority.NoGrimoireAuthority,
+            GrimoireStreamClass.FiniteDrain,
+            StreamingEntryProofKind.SharedWriterFraming),
     ];
 
     private static bool HasWildcardIdentity(StreamingIdentity identity) =>
