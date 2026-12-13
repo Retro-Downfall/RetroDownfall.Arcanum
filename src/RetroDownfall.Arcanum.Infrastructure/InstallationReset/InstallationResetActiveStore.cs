@@ -1878,6 +1878,7 @@ internal sealed class InstallationResetActiveStore : IInstallationResetActiveSto
         left.Version == right.Version
         && SameRestartProof(left.RestartProof, right.RestartProof)
         && SameCampaignInventory(left.CampaignInventory, right.CampaignInventory)
+        && (left.AbsentCampaignMarkers ?? []).SequenceEqual(right.AbsentCampaignMarkers ?? [])
         && SameDigest(
             left.CampaignMarkerInventoryDigest,
             right.CampaignMarkerInventoryDigest)

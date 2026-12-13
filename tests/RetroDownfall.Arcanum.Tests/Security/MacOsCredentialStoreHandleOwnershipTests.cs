@@ -51,6 +51,15 @@ public sealed class MacOsCredentialStoreHandleOwnershipTests
     ];
 
     [Fact]
+    public void Native_add_targets_the_preflighted_default_keychain()
+    {
+        var receivingAdd = ReceivingCalls(Parse(MacOsCredentialStoreSource()))
+            .Single(static call => call.Function == "SecKeychainAddGenericPassword");
+
+        Assert.Equal("keychainRef", receivingAdd.Call.ArgumentList.Arguments[0].ToString());
+    }
+
+    [Fact]
     public void Every_keychain_item_ref_is_released_in_the_method_that_receives_it()
     {
         IReadOnlyList<string> violations = UnreleasedItemRefs(MacOsCredentialStoreSource());
@@ -75,7 +84,7 @@ public sealed class MacOsCredentialStoreHandleOwnershipTests
             [
                 "Delete -> TryGetItemRef",
                 "ProbePresence -> SecKeychainFindGenericPasswordMetadata",
-                "Set -> SecKeychainAddGenericPassword",
+                "SetInKeychain -> SecKeychainAddGenericPassword",
                 "TryGet -> SecKeychainFindGenericPassword",
                 "TryGetItemRef -> SecKeychainFindGenericPasswordMetadata",
                 "UpdateExisting -> TryGetItemRef",
@@ -200,7 +209,7 @@ public sealed class MacOsCredentialStoreHandleOwnershipTests
     }
 
     /// <summary>
-    /// <c>Set</c> releases the reference on its duplicate-item path and again in a <c>finally</c>; the
+    /// <c>SetInKeychain</c> releases the reference on its duplicate-item path and again in a <c>finally</c>; the
     /// first alone must not satisfy the scanner for the paths that reach the second.
     /// </summary>
     [Fact]
@@ -208,7 +217,7 @@ public sealed class MacOsCredentialStoreHandleOwnershipTests
     {
         string source = MacOsCredentialStoreSource();
 
-        MethodDeclarationSyntax set = MethodNamed(source, "Set");
+        MethodDeclarationSyntax set = MethodNamed(source, "SetInKeychain");
 
         ExpressionStatementSyntax inFinally = set.Body!
             .DescendantNodes()
@@ -223,7 +232,7 @@ public sealed class MacOsCredentialStoreHandleOwnershipTests
         // The duplicate-item path still releases it.
         Assert.Contains("CFRelease(addedRef)", mutated, StringComparison.Ordinal);
 
-        AssertSingleViolation(mutated, "Set");
+        AssertSingleViolation(mutated, "SetInKeychain");
     }
 
     [Fact]

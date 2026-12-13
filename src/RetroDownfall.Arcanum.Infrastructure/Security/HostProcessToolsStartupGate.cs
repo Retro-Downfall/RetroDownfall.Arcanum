@@ -31,20 +31,9 @@ internal sealed class HostProcessToolsStartupGate(
     IHostProcessToolsAuthorityStore authority,
     IHostProcessToolsEnvironmentProbe environment,
     IHostProcessToolsMarkerPairJoiner joiner,
-    HostProcessToolsRuntimePolicy policy)
+    HostProcessToolsRuntimePolicy policy,
+    bool allowUnrestrictedTools = false)
 {
-    /// <summary>What an operator whose host merely started with the escape hatch armed can do.</summary>
-    /// <remarks>
-    /// This used to name <c>arcanum security host-process-tools enable --yes</c>, the offline
-    /// transition command — which no verb registers, so an operator who ran it got an unknown-command
-    /// parse error and no second instruction. Clearing the variable is the remedy that exists today,
-    /// and it is an honest one: the process refuses these tools either way, so removing the opt-in
-    /// costs nothing and stops the host warning about a state it is not in.
-    /// </remarks>
-    internal const string EscapeHatchRemediation =
-        "Host process tools stay refused for this process. Clear the "
-        + "ARCANUM_ALLOW_HOST_PROCESS_TOOLS environment variable and start the host again.";
-
     /// <summary>What an operator whose operating-system marker could not be read can do.</summary>
     /// <remarks>
     /// This is the most reachable block in the gate and the one least like the others: no transition
@@ -176,30 +165,23 @@ internal sealed class HostProcessToolsStartupGate(
     }
 
     /// <summary>
-    /// A clean installation. It starts normally, and it refuses to run with the escape hatch armed.
+    /// A clean installation can open Covenant. It never receives the legacy host-tools authority.
     /// </summary>
     /// <remarks>
-    /// The environment opt-in on a clean installation is the case the offline transition exists for.
-    /// Honouring it here would enable arbitrary host execution without ever recording that it
-    /// happened, so it blocks and names the command that records it.
+    /// The supported read-only command capability is gated independently of the escape hatch.
     /// </remarks>
     private Result<HostProcessToolsStartupDecision> PublishClean()
     {
         HostProcessToolsTransitionEnvironment probe = environment.Read();
 
-        if (probe.Edition is ArcanumEdition.Development && probe.EscapeHatchOptIn)
-        {
-            return Block(
-                HostProcessToolsMarkerPairDisposition.MismatchBlocked,
-                HostProcessToolsStartupBlocker.EscapeHatchWithoutTransition,
-                "This host was started with the host-process-tools escape hatch but has no completed transition.",
-                EscapeHatchRemediation);
-        }
+        bool unrestricted = allowUnrestrictedTools && probe.Edition is ArcanumEdition.Development
+            && probe.EscapeHatchOptIn && probe.UnrestrictedToolsOptIn && !probe.CovenantOpenedInThisProcess;
 
         return Publish(new HostProcessToolsStartupDecision(
             HostProcessToolsMarkerPairDisposition.Clean,
-            CovenantPermitted: true,
-            HostProcessToolsPermitted: false));
+            CovenantPermitted: !unrestricted,
+            HostProcessToolsPermitted: false,
+            UnrestrictedToolsPermitted: unrestricted));
     }
 
     /// <summary>

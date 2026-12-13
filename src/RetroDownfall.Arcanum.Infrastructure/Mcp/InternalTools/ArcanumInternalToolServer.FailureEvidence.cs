@@ -17,6 +17,21 @@ internal sealed partial class ArcanumInternalToolServer
         || (ownerTool == ToolRiskClassifier.WorkspaceCheckToolName
             && _workspaceCheckRuntime.CanReadRetainedOutput(_workspaceRoot!));
 
+    internal bool HasReadableWorkspaceCheckOutput(string handle, Guid? sessionId)
+    {
+        try
+        {
+            return _commandOutputArtifacts.HasDiagnostic(handle, new(ToolRiskClassifier.WorkspaceCheckToolName, sessionId))
+                && CanReadDiagnostics(ToolRiskClassifier.WorkspaceCheckToolName);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ObjectDisposedException)
+        {
+            _logger?.LogWarning("Could not verify diagnostic output: {ExceptionType}", exception.GetType().Name);
+
+            return false;
+        }
+    }
+
     private async ValueTask<TurnFailureOutput?> RetainDiagnosticsAsync<T>(
         T diagnostics,
         JsonTypeInfo<T> json,

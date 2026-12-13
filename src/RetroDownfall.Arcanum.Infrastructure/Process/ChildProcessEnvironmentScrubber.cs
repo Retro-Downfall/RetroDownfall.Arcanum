@@ -80,6 +80,16 @@ internal static class ChildProcessEnvironmentScrubber
 
                 break;
 
+            case ChildProcessEnvironmentProfile.ReadOnlyToolExec:
+
+                ApplyDocumentWorkerEnvironment(startInfo.Environment, OperatingSystem.IsWindows(), Environment.GetEnvironmentVariable);
+
+                startInfo.Environment["PATH"] = OperatingSystem.IsWindows()
+                    ? Environment.SystemDirectory
+                    : "/usr/bin:/bin:/usr/sbin:/sbin";
+
+                break;
+
             default:
 
                 // A profile without its own case would otherwise apply no policy and hand the child every

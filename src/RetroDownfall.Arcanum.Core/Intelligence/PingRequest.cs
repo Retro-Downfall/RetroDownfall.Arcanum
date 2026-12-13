@@ -53,4 +53,6 @@ public sealed record PingRequest(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     Guid? RecoveryCheckpointId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    bool ConfirmRecoveryRouteChange = false);
+    bool ConfirmRecoveryRouteChange = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool VerifyCodingChanges = false);

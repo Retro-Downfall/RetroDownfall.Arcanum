@@ -89,7 +89,9 @@ public sealed partial class WizardIntelligenceProvider
 
             DisableAllTools: request.DisableAllTools,
 
-            UnattendedMode: request.UnattendedMode);
+            UnattendedMode: request.UnattendedMode,
+
+            VerifyCodingChanges: request.VerifyCodingChanges);
 
         Result preflight = PingRequestPreflightValidator.Validate(
             turn,
@@ -447,7 +449,7 @@ public sealed partial class WizardIntelligenceProvider
         // preview assembles the prompt without a single Covenant byte and re-renders below from the
         // admitted content. Rendering the plan first and measuring against it would charge the
         // Covenant for its own bytes.
-        SystemPromptDocument BuildPreviewDocument(CovenantPromptContent? covenant) =>
+        SystemPromptDocument BuildPreviewDocument(CovenantPromptContent? covenant, string? sessionSummary = null) =>
             SystemPromptBuilder.BuildDocument(
                 turn,
 
@@ -456,6 +458,8 @@ public sealed partial class WizardIntelligenceProvider
                 resolvedSpell?.Primary,
 
                 attachedFiles: turn.AttachedFiles,
+
+                sessionSummary: sessionSummary,
 
                 dependencySpells: resolvedSpell?.Resonants,
 
@@ -658,6 +662,15 @@ public sealed partial class WizardIntelligenceProvider
                     EnableCampaignRollups = settings.Value.ResolveIntelligence().EnableCampaignRollups,
                 });
 
+        SystemPromptBuildResult selectedBuild = (compressed
+            ? BuildPreviewDocument(previewCovenant, thread?.Summary)
+            : document).BuildResult();
+
+        if (compressed)
+        {
+            finalMessages[0] = new MeAiChatMessage(ChatRole.System, selectedBuild.Prompt);
+        }
+
         // The attribution map is the only producer of the two Covenant token lanes. Without it the
         // estimator emits a zero-token CovenantProposed row and inspection reports "no effective
         // content" for a prompt that is carrying the operator's standing agreement.
@@ -675,7 +688,7 @@ public sealed partial class WizardIntelligenceProvider
 
                 callContext.ReservedReasoningTokens,
 
-                document.BuildResult().Attribution));
+                selectedBuild.Attribution));
 
         ContextTokenBreakdown breakdown = Measure(finalMessages);
 
@@ -688,7 +701,8 @@ public sealed partial class WizardIntelligenceProvider
             ToolLoopProgressDetector progress = new();
 
             _ = TurnContextGuards.TryTrimOldestToolExchanges(
-                finalMessages, candidate => Measure(candidate).TotalTokens, contextLimit, progress);
+                finalMessages, candidate => TurnContextGuards.TrimMeasurement.FromBreakdown(Measure(candidate)),
+                contextLimit, progress, TurnContextGuards.TrimMeasurement.FromBreakdown(breakdown));
 
             breakdown = Measure(finalMessages) with { ToolEvidenceEviction = progress.Eviction };
         }

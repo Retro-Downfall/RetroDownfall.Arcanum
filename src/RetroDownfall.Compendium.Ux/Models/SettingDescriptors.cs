@@ -54,6 +54,7 @@ public static class SettingDescriptors
         new("providers.contextWindowLimit", ConfigSection.Providers, "Memory size", "How much text the AI can remember in a single conversation.", SettingKind.Int, 256, int.MaxValue, 128, ClampName: nameof(ArcanumSettingClamps.ContextWindowLimit), Placeholder: "128000"),
 
         // Security policy
+        new("security.unrestrictedMode", ConfigSection.Security, "Unrestricted mode", "Run foreground model tools with the host account’s permissions. Requires a Development host and host-process tool opt-in. Restart Arcanum to apply this setting.", SettingKind.Bool),
         new("security.allowUnsandboxedToolChildren", ConfigSection.Security, "Allow unrestricted file access", "Let AI tools access files outside the designated workspace. Use with caution.", SettingKind.Bool),
         new("security.metricsRequireApiKey", ConfigSection.Security, "Require API key for metrics", "Require authentication to view system metrics. Recommended for security.", SettingKind.Bool),
         new("security.ward.forbiddenArts", ConfigSection.Security, "Tools hidden by restricted policy", "Tool names hidden when a request uses the no-Forbidden-Arts policy. This list does not block execution.", SettingKind.StringArray, Group: "Safety checks", Placeholder: "write_file, execute_command"),

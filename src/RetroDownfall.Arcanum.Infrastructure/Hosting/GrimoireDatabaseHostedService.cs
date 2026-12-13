@@ -411,7 +411,8 @@ public sealed class GrimoireDatabaseHostedService(
                         heldInstallationLock,
                         token),
                     restoreDisclosureWriterAfterAuthenticatedTransition,
-                    cancellationToken)
+                    cancellationToken,
+                    allowUnrestrictedTools: activeRead.Value is null)
                 .ConfigureAwait(false);
 
             if (activeRead.Value is { } admittedRecovery)

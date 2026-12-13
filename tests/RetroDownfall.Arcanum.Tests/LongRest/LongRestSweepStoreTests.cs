@@ -283,7 +283,13 @@ public sealed partial class LongRestSweepStoreTests
 
             if (campaign)
             {
-                await h.ExecuteAsync("INSERT INTO campaign_path_identities VALUES ($id, 1, 1, '/campaign', 1, zeroblob(32), '2026-10-10T00:00:00.0000000Z');", ("$id", campaignId!.Value.ToString("D").ToUpperInvariant()));
+                await h.ExecuteAsync(
+                    """
+                    INSERT INTO campaign_path_identities
+                        (CampaignId, PolicyVersion, Revision, DisplayPath, Depth, PhysicalIdentityDigest, UpdatedAtUtc)
+                    VALUES ($id, 1, 1, '/campaign', 1, zeroblob(32), '2026-10-10T00:00:00.0000000Z');
+                    """,
+                    ("$id", campaignId!.Value.ToString("D").ToUpperInvariant()));
 
                 await h.ExecuteAsync("UPDATE campaign_registry_state SET RegistryEpoch = 1 WHERE StateKey = 1;");
             }

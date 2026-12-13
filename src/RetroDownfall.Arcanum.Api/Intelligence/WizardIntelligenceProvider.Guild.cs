@@ -85,7 +85,7 @@ public sealed partial class WizardIntelligenceProvider : IGuildLocalInferenceRun
 
         if (preflight.IsFailure) return preflight.Error;
 
-        Result guardrails = await FilterGuardrailsInputAsync(request, ct).ConfigureAwait(false);
+        Result guardrails = await FilterGuardrailsInputAsync(request, ct, applyInUnrestrictedMode: true).ConfigureAwait(false);
 
         if (guardrails.IsFailure) return guardrails.Error;
 
@@ -145,7 +145,8 @@ public sealed partial class WizardIntelligenceProvider : IGuildLocalInferenceRun
 
             if (incoming.Value is { } batch)
             {
-                Result inputGuardrails = await FilterGuardrailsInputAsync(request with { Prompt = batch.Prompt }, ct).ConfigureAwait(false);
+                Result inputGuardrails = await FilterGuardrailsInputAsync(
+                    request with { Prompt = batch.Prompt }, ct, applyInUnrestrictedMode: true).ConfigureAwait(false);
 
                 if (inputGuardrails.IsFailure) return inputGuardrails.Error;
 
@@ -187,7 +188,8 @@ public sealed partial class WizardIntelligenceProvider : IGuildLocalInferenceRun
             {
                 string text = called.Value.Response.Text;
 
-                Result output = await FilterGuardrailsOutputAsync(text, null, binding.Input.Model, ct).ConfigureAwait(false);
+                Result output = await FilterGuardrailsOutputAsync(
+                    text, null, binding.Input.Model, ct, applyInUnrestrictedMode: true).ConfigureAwait(false);
 
                 if (output.IsFailure) return output.Error;
 

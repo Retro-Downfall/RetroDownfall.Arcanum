@@ -84,6 +84,9 @@ internal sealed class ChildProcessSandboxRequest
     /// </summary>
     internal bool ConfineProcessInformation { get; init; }
 
+    /// <summary>Allow the system identity reads used by uname while keeping process information confined.</summary>
+    internal bool AllowUname { get; init; }
+
     /// <summary>Tool name for escape-hatch / denial diagnostics (no secrets).</summary>
     internal string? ToolName { get; init; }
 

@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Covenant;
+using RetroDownfall.Arcanum.Core.Guild;
 using RetroDownfall.Arcanum.Core.Memory;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Security;
@@ -14,9 +15,11 @@ using RetroDownfall.Arcanum.Infrastructure.Data;
 using RetroDownfall.Arcanum.Infrastructure.Data.Covenant;
 using RetroDownfall.Arcanum.Infrastructure.Data.Schema;
 using RetroDownfall.Arcanum.Infrastructure.GrimoireTransitions;
+using RetroDownfall.Arcanum.Infrastructure.Guild;
 using RetroDownfall.Arcanum.Infrastructure.Security;
 using RetroDownfall.Arcanum.Infrastructure.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Weave;
+using RetroDownfall.Arcanum.Infrastructure.Workspaces;
 using RetroDownfall.Arcanum.Secrets.Security;
 using Serilog;
 using System.Security.Cryptography;
@@ -113,7 +116,8 @@ public static class GrimoireDatabaseBootstrapper
         string grimoireDirectory,
         ArcanumMaintenanceLock heldInstallationLock,
         Guid? expectedInstallationId,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        bool allowUnrestrictedTools = false) =>
         EnsureInitializedAsync(
             secretStore,
             passphraseSource,
@@ -124,9 +128,10 @@ public static class GrimoireDatabaseBootstrapper
             expectedInstallationId,
             postRestoreTopology: null,
             restoreDisclosureWriterAfterAuthenticatedTransition: false,
-            cancellationToken);
+            cancellationToken,
+            allowUnrestrictedTools);
 
-    /// <inheritdoc cref="EnsureInitializedAsync(ISecretStore, IGrimoireDbPassphraseSource, IServiceScopeFactory, string, string, ArcanumMaintenanceLock, Guid?, CancellationToken)"/>
+    /// <inheritdoc cref="EnsureInitializedAsync(ISecretStore, IGrimoireDbPassphraseSource, IServiceScopeFactory, string, string, ArcanumMaintenanceLock, Guid?, CancellationToken, bool)"/>
     internal static Task EnsureInitializedAsync(
         ISecretStore secretStore,
         IGrimoireDbPassphraseSource passphraseSource,
@@ -209,7 +214,8 @@ public static class GrimoireDatabaseBootstrapper
         Func<CancellationToken, Task<MasterApiKeyBootstrapResult?>>?
             postRestoreTopology,
         bool restoreDisclosureWriterAfterAuthenticatedTransition,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowUnrestrictedTools = false)
     {
         ArgumentNullException.ThrowIfNull(heldInstallationLock);
 
@@ -223,7 +229,8 @@ public static class GrimoireDatabaseBootstrapper
             expectedInstallationId,
             postRestoreTopology,
             restoreDisclosureWriterAfterAuthenticatedTransition,
-            cancellationToken);
+            cancellationToken,
+            allowUnrestrictedTools);
     }
 
     /// <summary>
@@ -242,7 +249,8 @@ public static class GrimoireDatabaseBootstrapper
         Func<CancellationToken, Task<MasterApiKeyBootstrapResult?>>?
             postRestoreTopology,
         bool restoreDisclosureWriterAfterAuthenticatedTransition,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowUnrestrictedTools = false)
     {
         SqliteNativeRuntime.Instance.Initialize();
 
@@ -393,7 +401,9 @@ public static class GrimoireDatabaseBootstrapper
             await ClassifyHostProcessToolsAsync(
                 installConnection,
                 scopeFactory,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                allowUnrestrictedTools && heldInstallationLock is not null
+                    && expectedInstallationId is null).ConfigureAwait(false);
 
         // Before the schema installs and the row is written. The file existed when this start began, so
         // its presence proves nothing about its authority row; the row's own absence is what means the
@@ -792,7 +802,8 @@ public static class GrimoireDatabaseBootstrapper
     private static async Task<DeferredHostProcessToolsDecision?> ClassifyHostProcessToolsAsync(
         SqliteConnection installConnection,
         IServiceScopeFactory scopeFactory,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowUnrestrictedTools)
     {
         await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
 
@@ -817,7 +828,8 @@ public static class GrimoireDatabaseBootstrapper
             new HostProcessToolsAuthorityStore(installConnection),
             environment,
             new HostProcessToolsMarkerPairJoiner(),
-            provisionalPolicy);
+            provisionalPolicy,
+            allowUnrestrictedTools);
 
         Result<HostProcessToolsStartupDecision> decision = await gate
             .ClassifyAndPublishAsync(cancellationToken)
@@ -826,32 +838,6 @@ public static class GrimoireDatabaseBootstrapper
         if (decision.IsSuccess)
         {
             return new DeferredHostProcessToolsDecision(policy, decision.Value);
-        }
-
-        HostProcessToolsStartupDecision blocked = new(
-            provisionalPolicy.Disposition
-                ?? HostProcessToolsMarkerPairDisposition.MismatchBlocked,
-            provisionalPolicy.CovenantPermitted,
-            provisionalPolicy.HostProcessToolsPermitted,
-            provisionalPolicy.Blocker);
-
-        // One blocked case is not a hard stop yet. `EscapeHatchWithoutTransition` means the durable
-        // state is provably clean and this host merely started with the opt-in armed, which is what
-        // the offline transition exists to resolve. Hard-failing today would leave a Development host
-        // with no way to start and no way to complete that transition, so it degrades: the closed
-        // decision is held unpublished until installation identity verification, then becomes the
-        // process policy — and since that published decision is what admits host process tools, the
-        // degraded host advertises none of them. Every other blocked disposition means the durable
-        // evidence disagrees with itself, which cannot happen without a transition having been
-        // attempted, and those still stop startup (§10.15).
-        if (blocked.Blocker is HostProcessToolsStartupBlocker.EscapeHatchWithoutTransition)
-        {
-            Log.Warning(
-                "Arcanum started with the host-process-tools escape hatch armed and no completed "
-                + "transition. Covenant stays closed. {Remediation}",
-                HostProcessToolsStartupGate.EscapeHatchRemediation);
-
-            return new DeferredHostProcessToolsDecision(policy, blocked);
         }
 
         throw new GrimoireDatabaseUnavailableException(decision.Error.Message);
@@ -950,6 +936,19 @@ public static class GrimoireDatabaseBootstrapper
         // same installation. Keep this immediately before Covenant publication/reconciliation.
         if (hostProcessToolsDecision is not null)
         {
+            if (hostProcessToolsDecision.Decision.UnrestrictedToolsPermitted)
+            {
+                if (heldInstallationLock is null || WorkspaceMutationFence.IsInstalled || !result.GuildCanonical.IsHealthy)
+                {
+                    throw new GrimoireDatabaseUnavailableException(
+                        "Unrestricted mode requires exclusive installation ownership and verifiable Guild workspace protection state.");
+                }
+
+                heldInstallationLock.AssertHeldFor(grimoireDirectory);
+
+                await VerifyGuildWorkspaceEffectsSettledAsync(installConnection, cancellationToken).ConfigureAwait(false);
+            }
+
             Result publication = hostProcessToolsDecision.ProcessPolicy.Publish(
                 hostProcessToolsDecision.Decision);
 
@@ -1023,6 +1022,30 @@ public static class GrimoireDatabaseBootstrapper
     private sealed record DeferredHostProcessToolsDecision(
         HostProcessToolsRuntimePolicy ProcessPolicy,
         HostProcessToolsStartupDecision Decision);
+
+    private static async Task VerifyGuildWorkspaceEffectsSettledAsync(
+        SqliteConnection installConnection,
+        CancellationToken cancellationToken)
+    {
+        DateTimeOffset now = TimeProvider.System.GetUtcNow();
+
+        await using SqliteTransaction transaction = installConnection.BeginTransaction(deferred: true);
+
+        Result settled = await GuildWorkspaceLeaseStore.VisitProtectedWithinAsync(
+            installConnection,
+            transaction,
+            (lease, _) => Task.FromResult(lease.State is GuildWorkspaceLeaseState.Held
+                && lease.InFlightMutationCount == 0 && lease.ExpiresAt <= now
+                    ? Result.Success()
+                    : Result.Failure(new Error(ErrorCodes.Guild.LeaseConflict, "Guild workspace ownership or an effect still requires protection."))),
+            cancellationToken).ConfigureAwait(false);
+
+        if (settled.IsFailure)
+        {
+            throw new GrimoireDatabaseUnavailableException(
+                "Unrestricted mode requires settled Guild workspace work. Start with security.unrestrictedMode disabled to reconcile protected leases and effects.");
+        }
+    }
 
     /// <summary>
     /// Requires the converged database authority singleton to name the installation authenticated by

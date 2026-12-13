@@ -95,6 +95,12 @@ internal sealed record CampaignMarkerInventoryEntryV1(
     CovenantDigest CanonicalDisplayPathDigest,
     CovenantDigest SameHandleOwnershipEvidenceDigest);
 
+internal sealed record CampaignMarkerAbsenceEntryV1(
+    Guid CampaignId,
+    long PriorPathRevision,
+    CovenantDigest IndexedPhysicalIdentityDigest,
+    CovenantDigest CanonicalDisplayPathDigest);
+
 internal sealed record FullInstallationResetRestartProofV1(
     byte Version,
     FullInstallationResetSignedAttestationProjectionV1 SignedAttestation,
@@ -124,7 +130,9 @@ internal sealed record HostToolsMarkerPairResetCheckpointV1(
     // of every checkpoint sealed before it existed, and those records would then fail to authenticate
     // rather than being read and migrated forward.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    GrimoireOfflineTransitionFullResetTerminalProjectionV1? TransitionTerminal = null);
+    GrimoireOfflineTransitionFullResetTerminalProjectionV1? TransitionTerminal = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    ImmutableArray<CampaignMarkerAbsenceEntryV1>? AbsentCampaignMarkers = null);
 
 internal static class HostToolsMarkerPairResetCheckpointBounds
 {
@@ -135,6 +143,9 @@ internal static class HostToolsMarkerPairResetCheckpointBounds
         HostToolsMarkerPairResetCheckpointV1 checkpoint) =>
         !checkpoint.CampaignInventory.IsDefault
         && checkpoint.CampaignInventory.Length <= MaximumVectorCount
+        && (checkpoint.AbsentCampaignMarkers is not { } absent
+            || !absent.IsDefaultOrEmpty
+                && absent.Length <= MaximumVectorCount - checkpoint.CampaignInventory.Length)
         && (checkpoint.OrderedMarkerIntentIds is not { } intents
             || !intents.IsDefault
             && intents.Length <= MaximumVectorCount)

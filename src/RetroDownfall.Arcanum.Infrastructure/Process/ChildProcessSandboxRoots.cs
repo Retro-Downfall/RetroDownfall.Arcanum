@@ -1,6 +1,11 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Security;
+using RetroDownfall.Arcanum.Core.Storage;
+using RetroDownfall.Arcanum.Infrastructure.Security;
 using RetroDownfall.Arcanum.Infrastructure.Workspaces.CodingTools;
 
 namespace RetroDownfall.Arcanum.Infrastructure.ProcessExecution;
@@ -88,6 +93,116 @@ internal static class ChildProcessSandboxRoots
                 : null,
         };
     }
+
+    internal static bool TryForReadOnlyExecuteCommand(
+        string workspaceRoot,
+        [NotNullWhen(true)] out ChildProcessSandboxRequest? request)
+    {
+        request = null;
+
+        if (!TryResolveReadOnlyToolRoot(workspaceRoot, out string? workspace))
+        {
+            return false;
+        }
+
+        request = new ChildProcessSandboxRequest
+        {
+            ReadWriteRoots = [],
+            ReadOnlyRoots = [workspace],
+            ReadExecuteRoots = [],
+            RequireAppliedFilesystemJail = true,
+            DenyFileWrites = true,
+            DenyNetwork = true,
+            DenyProcessFork = true,
+            ConfineMetadataToRoots = true,
+            ConfineProcessInformation = true,
+            ToolName = ToolRiskClassifier.ExecuteCommandToolName,
+            WorkspaceRootForLog = workspaceRoot,
+        };
+
+        return true;
+    }
+
+    internal static bool TryResolveReadOnlyToolRoot(string path, [NotNullWhen(true)] out string? root)
+    {
+        root = null;
+
+        if (!TryResolveDirectoryPath(path, mustExist: true, out string? workspace))
+        {
+            return false;
+        }
+
+        workspace = NormalizeMacDataPath(workspace);
+
+        if (Directory.GetParent(workspace) is null
+            || !IsDisjointFrom(workspace, ArcanumPaths.GrimoireDirectory)
+            || !IsDisjointFrom(workspace, ArcanumPaths.SecretStoreDirectory)
+            || (OperatingSystem.IsMacOS() && !IsDisjointFrom(workspace, MacKeychainsDirectory())))
+        {
+            return false;
+        }
+
+        root = workspace;
+
+        return true;
+    }
+
+    private static bool IsDisjointFrom(string workspace, string installationPath)
+    {
+        if (!TryResolveDirectoryPath(installationPath, mustExist: false, out string? installation))
+        {
+            return false;
+        }
+
+        workspace = NormalizeMacDataPath(workspace);
+
+        installation = NormalizeMacDataPath(installation);
+
+        return !workspace.Equals(installation, StringComparison.OrdinalIgnoreCase)
+            && !installation.StartsWith(Path.TrimEndingDirectorySeparator(workspace) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            && !workspace.StartsWith(Path.TrimEndingDirectorySeparator(installation) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryResolveDirectoryPath(string path, bool mustExist, [NotNullWhen(true)] out string? resolved)
+    {
+        resolved = null;
+
+        if (!SymlinkPathResolver.TryResolveCanonicalPath(path, out string? canonical) || canonical is null)
+        {
+            return false;
+        }
+
+        if (!Directory.Exists(canonical) && !mustExist)
+        {
+            resolved = canonical;
+
+            return true;
+        }
+
+        if (!FileHandleIdentityInterop.TryOpenDirectoryMetadata(canonical, out SafeFileHandle handle, out _))
+        {
+            return false;
+        }
+
+        using (handle)
+        {
+            return FileHandleIdentityInterop.TryGetHandleKernelPath(handle, out resolved);
+        }
+    }
+
+    private static string NormalizeMacDataPath(string path)
+    {
+        const string dataPrefix = "/System/Volumes/Data";
+
+        return OperatingSystem.IsMacOS() && path.StartsWith(dataPrefix + "/", StringComparison.OrdinalIgnoreCase)
+            ? path[dataPrefix.Length..]
+            : OperatingSystem.IsMacOS() && string.Equals(path, dataPrefix, StringComparison.OrdinalIgnoreCase)
+                ? "/"
+                : path;
+    }
+
+    private static string MacKeychainsDirectory() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library", "Keychains");
 
     internal static ChildProcessSandboxRequest ForExecuteCommand(
         string workspaceRoot,

@@ -15,6 +15,9 @@ public sealed record SecuritySettings
     /// </summary>
     public bool AllowUnsandboxedToolChildren { get; set; } = false;
 
+    /// <summary>After restart, allow the primary Development model to use the host account's tool permissions.</summary>
+    public bool UnrestrictedMode { get; set; }
+
     public bool MetricsRequireApiKey { get; set; } = true;
 
     public WardPolicySettings Ward { get; set; } = new();

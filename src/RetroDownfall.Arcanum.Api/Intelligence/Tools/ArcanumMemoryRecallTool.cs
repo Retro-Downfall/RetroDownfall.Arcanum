@@ -93,6 +93,7 @@ internal sealed class ArcanumMemoryRecallTool : AIFunction
 
     internal static bool IsEligible(PingRequest request, ArcanumInvocationContext invocation, bool enabled) =>
         enabled
+        && !HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution
         && !GuildMemoryAccess.IsGuildInvocation
         && !SubagentExecutionAmbient.IsIsolated
         && !request.UnattendedMode

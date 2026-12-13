@@ -60,7 +60,9 @@ internal sealed partial class PhysicalCampaignRootOpener(ICampaignRootIdentityKe
     /// the path is absent, unreadable, not a directory, or the identity key is unavailable: none of
     /// those is an error in a request that simply supplied a directory Arcanum does not manage.
     /// </remarks>
-    internal IReadOnlyList<CampaignRootCandidate> EnumerateAncestorIdentities(string? workingDirectory)
+    internal IReadOnlyList<CampaignRootCandidate> EnumerateAncestorIdentities(
+        string? workingDirectory,
+        bool allowSymlinkedAncestors = false)
     {
 
         if (string.IsNullOrWhiteSpace(workingDirectory))
@@ -89,50 +91,32 @@ internal sealed partial class PhysicalCampaignRootOpener(ICampaignRootIdentityKe
                 return [];
             }
 
+            List<FileHandleIdentity> ancestors = [];
+
+            using SafeFileHandle? directory = OpenDirectory(full, out _, ancestors)
+                ?? (allowSymlinkedAncestors ? ReopenAliasedDirectory(full, ancestors) : null);
+
+            if (directory is null)
+            {
+                return [];
+            }
+
             List<CampaignRootCandidate> candidates = [];
 
-            string? cursor = full;
+            ulong volume = ancestors[^1].VolumeId;
 
-            ulong? volume = null;
-
-            int depth = 0;
-
-            while (cursor is not null && candidates.Count < CampaignPathIdentityPolicy.MaxAncestorCandidates)
+            for (int index = ancestors.Count - 1;
+                index >= 0 && candidates.Count < CampaignPathIdentityPolicy.MaxAncestorCandidates;
+                index--)
             {
+                FileHandleIdentity identity = ancestors[index];
 
-                if (!FileHandleIdentityInterop.TryGetPathMetadataNoFollow(cursor, out FileHandleMetadata metadata))
+                if (identity.VolumeId != volume)
                 {
                     break;
                 }
 
-                if (metadata.Kind is not FileSystemObjectKind.Directory)
-                {
-                    // A symlink resolves to its own object here rather than to its target, so a link
-                    // pointing at a registered root is simply not a directory and contributes nothing.
-                    break;
-                }
-
-                if (volume is { } expected && metadata.Identity.VolumeId != expected)
-                {
-                    // A mount point. The parent lives on a different filesystem, so it is not an
-                    // ancestor of this root in any sense that should carry authority.
-                    break;
-                }
-
-                volume ??= metadata.Identity.VolumeId;
-
-                candidates.Add(new CampaignRootCandidate(
-                    DeriveIdentity(key, metadata.Identity),
-                    depth));
-
-                depth++;
-
-                string? parent = Path.GetDirectoryName(cursor);
-
-                cursor = string.IsNullOrEmpty(parent) || string.Equals(parent, cursor, StringComparison.Ordinal)
-                    ? null
-                    : parent;
-
+                candidates.Add(new CampaignRootCandidate(DeriveIdentity(key, identity), candidates.Count));
             }
 
             return candidates;

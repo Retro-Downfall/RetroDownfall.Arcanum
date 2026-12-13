@@ -222,7 +222,7 @@ public sealed class HostProcessToolsRecoveryStartupClassifierTests(GrimoireFixtu
     }
 
     [SkippableFact]
-    public async Task An_escape_hatch_decision_refuses_recovery_without_publishing_the_real_policy()
+    public async Task Clean_recovery_with_command_opt_in_mints_only_a_Covenant_policy()
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
@@ -244,7 +244,15 @@ public sealed class HostProcessToolsRecoveryStartupClassifierTests(GrimoireFixtu
             classifier.CaptureMarker().Value,
             CancellationToken.None);
 
-        Assert.True(result.IsFailure);
+        Assert.True(result.IsSuccess, result.Error.Message);
+
+        Assert.True(result.Value.IsPublished);
+
+        Assert.Equal(HostProcessToolsMarkerPairDisposition.Clean, result.Value.Disposition);
+
+        Assert.True(result.Value.CovenantPermitted);
+
+        Assert.False(result.Value.HostProcessToolsPermitted);
     }
 
     /// <summary>An authority store whose every read throws one storage failure.</summary>

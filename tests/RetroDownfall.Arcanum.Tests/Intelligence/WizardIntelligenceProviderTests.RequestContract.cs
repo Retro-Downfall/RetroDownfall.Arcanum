@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 using RetroDownfall.Arcanum.Api.Intelligence;
+using RetroDownfall.Arcanum.Api.Serialization;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
@@ -10,6 +11,88 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
 public sealed partial class WizardIntelligenceProviderTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Coding_verification_is_opt_in_on_the_model_bound_turn_without_enabling_tools(bool stream, bool verify)
+    {
+        string json = verify
+            ? """{"prompt":"Fix the mismatch warning","disableAllTools":true,"skipSpellRouting":true,"verifyCodingChanges":true}"""
+            : """{"prompt":"Fix the mismatch warning","disableAllTools":true,"skipSpellRouting":true}""";
+
+        PingRequest request = JsonSerializer.Deserialize(json, ArcanumJsonContext.Default.PingRequest)! with
+        {
+            WorkingDirectory = _workspace.Root,
+            Model = ModelName,
+        };
+
+        ScriptingChatClient chat = new();
+
+        chat.EnqueueText("answer");
+
+        chat.EnqueueStreamTokens("answer");
+
+        WizardIntelligenceProvider wizard = CreateWizard(chat);
+
+        if (stream)
+        {
+            List<IntelligenceEvent> events = await CollectStreamAsync(wizard, request);
+
+            Assert.Single(events, e => e.Type == IntelligenceEventType.Result);
+        }
+        else
+        {
+            Result<PromptTurnResult> result = await wizard.ExecutePromptAsync(request, InvocationContexts.AttendedSession(), CancellationToken.None);
+
+            Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
+        }
+
+        Assert.Equal(1, chat.BufferedCallCount + chat.StreamingCallCount);
+
+        Assert.Empty(chat.LastChatOptions?.Tools ?? []);
+
+        string systemPrompt = chat.LastBufferedMessages[0].Text;
+
+        Assert.Equal(verify, systemPrompt.Contains("### Coding verification", StringComparison.Ordinal));
+
+        if (verify)
+        {
+            Assert.Contains("expected success", systemPrompt, StringComparison.Ordinal);
+
+            Assert.Contains("preserve", systemPrompt, StringComparison.Ordinal);
+
+            Assert.Contains("workspace_check", systemPrompt, StringComparison.Ordinal);
+
+            Assert.Contains("delegate_task", systemPrompt, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Coding_verification_appears_in_context_preview_without_inference()
+    {
+        var request = JsonSerializer.Deserialize(
+            """{"prompt":"Fix the mismatch warning","showContent":true,"noRetrieval":true,"disableAllTools":true,"verifyCodingChanges":true}""",
+            ArcanumJsonContext.Default.ContextPreviewRequest)! with
+        {
+            WorkingDirectory = _workspace.Root,
+            Model = ModelName,
+        };
+
+        ScriptingChatClient chat = new();
+
+        WizardIntelligenceProvider wizard = CreateWizard(chat);
+
+        Result<ContextPreviewResult> preview = await wizard.PreviewContextAsync(request, InvocationContexts.AttendedSession(), CancellationToken.None);
+
+        Assert.True(preview.IsSuccess, preview.IsFailure ? preview.Error.Message : null);
+
+        Assert.Equal(0, chat.BufferedCallCount + chat.StreamingCallCount);
+
+        Assert.Contains("### Coding verification", preview.Value.Content?.SystemPrompt, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

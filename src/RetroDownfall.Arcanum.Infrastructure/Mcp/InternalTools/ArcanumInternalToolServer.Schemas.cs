@@ -355,7 +355,9 @@ internal sealed partial class ArcanumInternalToolServer
         });
     }
 
-    private static JsonElement BuildExecuteCommandSchema()
+    private static readonly JsonElement UnrestrictedExecuteCommandSchema = BuildExecuteCommandSchema(unrestricted: true);
+
+    private static JsonElement BuildExecuteCommandSchema(bool unrestricted = false)
     {
         return BuildSchema(w =>
         {
@@ -390,7 +392,9 @@ internal sealed partial class ArcanumInternalToolServer
             WriteStringProperty(
                 w,
                 "workingDirectory",
-                "Optional working directory relative to the workspace root. When omitted, the process runs in the workspace root. Must not be an absolute path.");
+                unrestricted
+                    ? "Optional absolute or relative working directory. The base is the workspace root when set, otherwise the host process working directory."
+                    : "Optional working directory relative to the workspace root. When omitted, the process runs in the workspace root. Must not be an absolute path.");
 
             w.WriteEndObject();
 

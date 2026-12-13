@@ -4,17 +4,14 @@ namespace RetroDownfall.Arcanum.Core.Security;
 
 /// <summary>Why the startup gate refused to let this process open Covenant.</summary>
 /// <remarks>
-/// Separate from the marker disposition because two very different situations both classify as a
-/// mismatch. An installation whose durable evidence disagrees with itself has been through something
-/// — a restore, a partial transition, a replaced marker — and must not start. An installation that
-/// is provably clean and merely started with the escape hatch armed has done nothing yet, and the
-/// distinction is what lets the host give one of them a hard stop and the other an instruction.
+/// Separate from the marker disposition so pending, mismatched, and unreadable evidence can
+/// report the specific reason the installation cannot start.
 /// </remarks>
 public enum HostProcessToolsStartupBlocker : byte
 {
     None = 0,
 
-    /// <summary>Clean durable state, but this host was started with the escape hatch armed.</summary>
+    /// <summary>Reserved value for the former Development opt-in startup refusal.</summary>
     EscapeHatchWithoutTransition = 1,
 
     /// <summary>A transition was started and never proven complete.</summary>
@@ -38,7 +35,8 @@ public sealed record HostProcessToolsStartupDecision(
     HostProcessToolsMarkerPairDisposition Disposition,
     bool CovenantPermitted,
     bool HostProcessToolsPermitted,
-    HostProcessToolsStartupBlocker Blocker = HostProcessToolsStartupBlocker.None);
+    HostProcessToolsStartupBlocker Blocker = HostProcessToolsStartupBlocker.None,
+    bool UnrestrictedToolsPermitted = false);
 
 /// <summary>
 /// The process-wide answer to "may anything here open Covenant?".
@@ -56,6 +54,8 @@ public interface IHostProcessToolsRuntimePolicy
     bool CovenantPermitted { get; }
 
     bool HostProcessToolsPermitted { get; }
+
+    bool UnrestrictedToolsPermitted => false;
 
     HostProcessToolsMarkerPairDisposition? Disposition { get; }
 
@@ -108,6 +108,17 @@ public sealed class HostProcessToolsRuntimePolicy : IHostProcessToolsRuntimePoli
         }
     }
 
+    public bool UnrestrictedToolsPermitted
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _decision?.UnrestrictedToolsPermitted ?? false;
+            }
+        }
+    }
+
     public HostProcessToolsMarkerPairDisposition? Disposition
     {
         get
@@ -137,11 +148,22 @@ public sealed class HostProcessToolsRuntimePolicy : IHostProcessToolsRuntimePoli
 
         lock (_gate)
         {
+            if (decision.UnrestrictedToolsPermitted
+                && (decision.CovenantPermitted || decision.HostProcessToolsPermitted
+                    || decision.Blocker is not HostProcessToolsStartupBlocker.None
+                    || decision.Disposition is not HostProcessToolsMarkerPairDisposition.Clean
+                    || _decision is { UnrestrictedToolsPermitted: false }))
+            {
+                return new Error(
+                    ErrorCodes.Covenant.OperatorAuthorityUnavailable,
+                    "Unrestricted mode requires a clean startup decision before Covenant or ordinary execution starts.");
+            }
+
             if (_decision is { CovenantPermitted: false } && decision.CovenantPermitted)
             {
                 return new Error(
                     ErrorCodes.Covenant.OperatorAuthorityUnavailable,
-                    "A process told that this installation is host-process-tools tainted cannot re-open Covenant.");
+                    "A process that closed Covenant must restart before reopening it.");
             }
 
             // A published block is the gate's veto and stays one for the life of the process: a later

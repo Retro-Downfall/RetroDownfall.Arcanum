@@ -59,7 +59,9 @@ public sealed record RunCommandRequest(
 
     string? FrequencyPenalty,
 
-    int? SourceTarget);
+    int? SourceTarget,
+
+    bool VerifyCodingChanges = false);
 
 internal sealed class RunCommand(
     IRunInputReader inputReader,
@@ -117,6 +119,11 @@ internal sealed class RunCommand(
                 "An installation factory reset is active. Resume it with "
                 + $"'arcanum data factory-reset {scope} --apply'.",
                 CliExitCode.GenericError);
+        }
+
+        if (request.Research && request.VerifyCodingChanges)
+        {
+            return Fail("--research and --verify-coding-changes cannot be used together.");
         }
 
         Result<bool> fresh = startupProbe.IsFreshInstallation();

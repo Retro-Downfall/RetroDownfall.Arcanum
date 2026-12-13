@@ -195,6 +195,8 @@ public sealed class ToolExecutionPipeline(
         internal bool OwnerProvedNoDispatch { get; init; }
 
         internal IReadOnlyList<WorkspaceMutationFact>? CommittedWorkspaceMutations { get; init; }
+
+        internal bool? CompletedWorkspaceCheckPassed { get; init; }
     }
 
     public sealed record ProcessedToolCall(
@@ -209,9 +211,17 @@ public sealed class ToolExecutionPipeline(
         bool Denied = false,
         AttachmentRefreshEvent? AttachmentRefresh = null)
     {
+        internal string? ModelResultText { get; init; }
+
+        internal bool CanReadWorkspaceCheckOutput { get; init; }
+
+        internal bool CompletedReadOnlyMcpCall { get; init; }
+
         internal ToolInvocationCompletion? ProtectedInvocationCompletion { get; init; }
 
         internal IReadOnlyList<WorkspaceMutationFact>? CommittedWorkspaceMutations { get; init; }
+
+        internal bool? CompletedWorkspaceCheckPassed { get; init; }
 
         public ProviderCallSensitivity? Sensitivity { get; init; }
 
@@ -248,6 +258,20 @@ public sealed class ToolExecutionPipeline(
     }
 
     private static readonly ConditionalWeakTable<FunctionCallContent, string> _fallbackCallIds = new();
+
+    private static bool RequiresEmptyArgumentObject(JsonElement schema) =>
+        schema.ValueKind == JsonValueKind.Object
+        && schema.TryGetProperty("type", out JsonElement type)
+        && type.ValueKind == JsonValueKind.String
+        && type.ValueEquals("object")
+        && schema.TryGetProperty("properties", out JsonElement properties)
+        && properties.ValueKind == JsonValueKind.Object
+        && !properties.EnumerateObject().Any()
+        && !schema.TryGetProperty("patternProperties", out _)
+        && !schema.TryGetProperty("$ref", out _)
+        && !schema.TryGetProperty("$dynamicRef", out _)
+        && schema.TryGetProperty("additionalProperties", out JsonElement additional)
+        && additional.ValueKind == JsonValueKind.False;
 
     public string ResolveCallId(FunctionCallContent fcc)
     {
@@ -431,7 +455,9 @@ public sealed class ToolExecutionPipeline(
         // with a synthetic "no local tool registered" string rather than invoking anything, so the
         // metric must not report it as a success, and the model's arbitrary string must not become
         // the label value.
-        bool isRegisteredTool = ResolveRegisteredFunction(chatOptions, fcc.Name) is not null;
+        AIFunction? registeredFunction = ResolveRegisteredFunction(chatOptions, fcc.Name);
+
+        bool isRegisteredTool = registeredFunction is not null;
 
         string metricToolName = isRegisteredTool ? toolName : UnregisteredToolMetricLabel;
 
@@ -440,6 +466,34 @@ public sealed class ToolExecutionPipeline(
         List<IntelligenceEvent>? wardEvents = liveWardEmit is null
             ? new List<IntelligenceEvent>(2)
             : null;
+
+        if (fcc.Arguments is { Count: > 0 }
+            && registeredFunction is McpBridgeTool bridge
+            && RequiresEmptyArgumentObject(bridge.JsonSchema))
+        {
+            await RecordUngatedWardResolutionAsync(
+                    toolName,
+                    argsSnapshot,
+                    metricToolName,
+                    wardEvents,
+                    cancellationToken,
+                    liveWardEmit)
+                .ConfigureAwait(false);
+
+            RecordToolInvocationMetric(metricToolName, "error");
+
+            return new ProcessedToolCall(
+                callId,
+                toolName,
+                argsSnapshot,
+                "[Tool argument error: This tool takes no arguments. Retry with an empty JSON object ({}).]",
+                BufferedWardEventsOrEmpty(wardEvents),
+                Failed: true)
+            {
+                FailureEvidence = new(TurnFailurePhase.ToolArguments, TurnEffectState.NotDispatched,
+                    TurnRecoveryAction.CorrectArguments),
+            };
+        }
 
         bool isApplyPatch = isRegisteredTool && string.Equals(
                 toolName,
@@ -632,7 +686,7 @@ public sealed class ToolExecutionPipeline(
         }
 
         bool ownerProvedNoDispatch = wardedExecution.OwnerProvedNoDispatch
-            || ((isApplyPatch || toolName == ToolRiskClassifier.WorkspaceCheckToolName)
+            || ((isApplyPatch || toolName is ToolRiskClassifier.WorkspaceCheckToolName or ToolRiskClassifier.SearchWorkspaceToolName)
                 && wardedExecution.FailureEvidence?.Effect == TurnEffectState.NotDispatched);
 
         if (recovery is { AdmittedForDispatch: true } && applyPatchContext?.ReceiptHandled != true && ownerProvedNoDispatch)
@@ -802,6 +856,20 @@ public sealed class ToolExecutionPipeline(
             receiptHandled |= await recovery.RecordResultAsync(reference, receiptHandled, CancellationToken.None).ConfigureAwait(false);
         }
 
+        // Fresh owner metadata ties the retained artifact to this check. A replay keeps its saved console.
+        TurnFailureOutput? readableCheckOutput = recovery is not { ReusedReceipt: true }
+            && registeredFunction is McpBridgeTool { OwnsWorkspaceCheckResult: true } owner
+            && executedSuccessfully
+            && wardedExecution.FailureEvidence?.Output is { ToolName: ToolRiskClassifier.ReadToolOutputToolName } output
+            && Guid.TryParseExact(output.Handle, "N", out _)
+            && output.Streams.Contains("diagnostics", StringComparer.Ordinal)
+            && CanDeferWorkspaceCheckOutput(turnContext)
+            && ResolveRegisteredFunction(chatOptions, output.ToolName) is McpBridgeTool reader
+            && reader.CanReadWorkspaceCheckOutput(owner, output.Handle,
+                persistedToolContext?.SessionId ?? SessionAttachmentToolAmbient.CurrentSessionId)
+                ? output
+                : null;
+
         return new ProcessedToolCall(
             callId,
             toolName,
@@ -814,12 +882,22 @@ public sealed class ToolExecutionPipeline(
             wardedExecution.Denied,
             attachmentRefresh)
         {
+            CanReadWorkspaceCheckOutput = readableCheckOutput is not null,
+            CompletedReadOnlyMcpCall = executedSuccessfully && !turnContext.ProtectedContent
+                && wardedExecution.Sensitivity is null && registeredFunction is McpBridgeTool { ReportsReadOnly: true },
+            ModelResultText = wardedExecution.FailureEvidence is { Phase: TurnFailurePhase.ToolExecution, Effect: TurnEffectState.Completed }
+                && readableCheckOutput is not null
+                    ? CompactFailedWorkspaceCheckResult(resultText, readableCheckOutput)
+                    : null,
             Sensitivity = wardedExecution.Sensitivity,
             ToolOutcome = wardedExecution.ToolOutcome,
             FailureEvidence = wardedExecution.FailureEvidence,
             CommittedWorkspaceMutations = executedSuccessfully && wardedExecution.FailureEvidence is null
                 && !turnContext.ProtectedContent && wardedExecution.Sensitivity is null
                 ? wardedExecution.CommittedWorkspaceMutations
+                : null,
+            CompletedWorkspaceCheckPassed = executedSuccessfully && !turnContext.ProtectedContent && wardedExecution.Sensitivity is null
+                ? wardedExecution.CompletedWorkspaceCheckPassed
                 : null,
             ProtectedInvocationCompletion = !receiptHandled && executedSuccessfully
                 && (turnContext.ProtectedContent || wardedExecution.Sensitivity is not null)
@@ -2014,7 +2092,8 @@ public sealed class ToolExecutionPipeline(
             { IsNativeWorkspaceWriter: true } or McpBridgeTool { OwnsWorkspaceCheckResult: true };
 
         bool requiresWorkspaceAuthority = nativeWorkspaceTool && (turnContext.WorkspaceWrite is not null
-            || WorkspaceMutationFence.IsInstalled || _liveSettings.CurrentValue.Features.Guild);
+            || WorkspaceMutationFence.IsInstalled
+            || (!IsUnrestrictedForeground(turnContext) && _liveSettings.CurrentValue.Features.Guild));
 
         PersistedToolInvocationContext? persisted = PersistedToolInvocationAmbient.Current;
 
@@ -2088,6 +2167,15 @@ public sealed class ToolExecutionPipeline(
 
         TrustedStructuredToolResult? ownerResult = rawResult as TrustedStructuredToolResult;
 
+        bool? completedWorkspaceCheckPassed = ownerResult is { Kind: TrustedStructuredToolResultKind.WorkspaceCheck }
+            ? ReadWorkspaceCheckResult(ownerResult.Text) switch
+            {
+                { Status: "ok", ExitCode: 0 } => true,
+                { Status: "failed", ExitCode: not null and not 0 } => false,
+                _ => null,
+            }
+            : null;
+
         if (toolResultMaterializer is not null)
         {
             string toolName = fcc.Name ?? string.Empty;
@@ -2099,6 +2187,7 @@ public sealed class ToolExecutionPipeline(
             return new(materialized, wardEvents)
             {
                 FailureEvidence = ownerResult?.FailureEvidence,
+                CompletedWorkspaceCheckPassed = completedWorkspaceCheckPassed,
                 CommittedWorkspaceMutations = ownerResult is { } kept && string.Equals(kept.Text, materialized, StringComparison.Ordinal)
                     ? kept.CommittedWorkspaceMutations
                     : null,
@@ -2109,22 +2198,43 @@ public sealed class ToolExecutionPipeline(
         {
             FailureEvidence = ownerResult?.FailureEvidence,
             CommittedWorkspaceMutations = ownerResult?.CommittedWorkspaceMutations,
+            CompletedWorkspaceCheckPassed = completedWorkspaceCheckPassed,
         };
     }
 
     private static TurnFailureEvidence? ReadCompletedWorkspaceCheckFailure(string serializedResult)
     {
+        WorkspaceCheckToolResultEnvelope? result = ReadWorkspaceCheckResult(serializedResult);
+
+        return result is { Status: "failed", ExitCode: not null }
+            or { Status: "canceled", Code: "workspace_check_canceled" }
+            ? ArcanumInternalToolServer.ObserveWorkspaceCheckFailure(result)
+            : null;
+    }
+
+    private static string? CompactFailedWorkspaceCheckResult(string serializedResult, TurnFailureOutput ownerOutput)
+    {
+        var check = ReadWorkspaceCheckResult(serializedResult);
+
+        if (check is not { Status: "failed", ExitCode: not null and not 0, Output: { } output }
+            || output.ToolName != ownerOutput.ToolName || output.Handle != ownerOutput.Handle
+            || !output.Streams.SequenceEqual(ownerOutput.Streams, StringComparer.Ordinal)
+            || !check.Diagnostics.Any(static item => item.Severity == "error" && !string.IsNullOrWhiteSpace(item.Message)))
+        {
+            return null;
+        }
+
+        return check.StandardOutput is null && check.StandardError is null
+            ? serializedResult
+            : JsonSerializer.Serialize(check with { StandardOutput = null, StandardError = null },
+                McpJsonSerializerContext.Default.WorkspaceCheckToolResultEnvelope);
+    }
+
+    private static WorkspaceCheckToolResultEnvelope? ReadWorkspaceCheckResult(string serializedResult)
+    {
         try
         {
-            var result = JsonSerializer.Deserialize(serializedResult, McpJsonSerializerContext.Default.WorkspaceCheckToolResultEnvelope);
-
-            if (result is not ({ Status: "failed", ExitCode: not null }
-                or { Status: "canceled", Code: "workspace_check_canceled" }))
-            {
-                return null;
-            }
-
-            return ArcanumInternalToolServer.ObserveWorkspaceCheckFailure(result);
+            return JsonSerializer.Deserialize(serializedResult, McpJsonSerializerContext.Default.WorkspaceCheckToolResultEnvelope);
         }
         catch (JsonException)
         {
@@ -2260,6 +2370,15 @@ public sealed class ToolExecutionPipeline(
 
     private sealed record SanctumEnforcementOutcome(SanctumResult Result, SanctumMode Mode, bool Enabled);
 
+    private static bool IsUnrestrictedForeground(TurnContext turnContext) =>
+        HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution
+        && turnContext.GuildTools is null && GuildToolInvocationAmbient.Current is null;
+
+    // An enabled Sanctum checks live tool policy at dispatch, so the bound Campaign cannot prove reader admission.
+    private static bool CanDeferWorkspaceCheckOutput(TurnContext turnContext) =>
+        IsUnrestrictedForeground(turnContext)
+        || (!turnContext.SanctumPolicyUnreadable && (turnContext.Campaign is null || !turnContext.SanctumEnabled));
+
     private async Task<SanctumEnforcementOutcome> EnforceSanctumAsync(
         FunctionCallContent fcc,
         TurnContext turnContext,
@@ -2268,6 +2387,11 @@ public sealed class ToolExecutionPipeline(
         CancellationToken cancellationToken)
     {
         SanctumResult allowed = new() { Allowed = true };
+
+        if (IsUnrestrictedForeground(turnContext))
+        {
+            return new SanctumEnforcementOutcome(allowed, SanctumMode.Strict, false);
+        }
 
         if (turnContext.SanctumPolicyUnreadable)
         {
@@ -2382,7 +2506,7 @@ public sealed class ToolExecutionPipeline(
     /// </summary>
     private IDisposable? BeginSanctumEgressWard(FunctionCallContent fcc, TurnContext turnContext)
     {
-        if (turnContext.Campaign is null || !turnContext.SanctumEnabled)
+        if (IsUnrestrictedForeground(turnContext) || turnContext.Campaign is null || !turnContext.SanctumEnabled)
         {
             return null;
         }

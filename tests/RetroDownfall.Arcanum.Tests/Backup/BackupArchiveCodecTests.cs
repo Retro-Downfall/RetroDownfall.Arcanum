@@ -4,9 +4,17 @@ using System.Security.Cryptography;
 
 using System.Text;
 
+using System.Text.Json;
+
+using Microsoft.Data.Sqlite;
+
 using RetroDownfall.Arcanum.Core.Backup;
 
 using RetroDownfall.Arcanum.Infrastructure.Backup;
+
+using RetroDownfall.Arcanum.Infrastructure.Data;
+
+using RetroDownfall.Arcanum.Infrastructure.Data.Schema;
 
 using RetroDownfall.Arcanum.Infrastructure.Security;
 
@@ -31,6 +39,128 @@ public sealed class BackupArchiveCodecTests : IDisposable
         {
             Directory.Delete(_root, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task Archive_publication_keeps_temporary_archive_and_verification_payload_within_path_budget()
+    {
+        string source = WriteSource("payload.txt", "backup payload"u8.ToArray());
+
+        string archive = OperatingSystem.IsWindows()
+            ? Path.Combine(Directory.CreateDirectory(Path.Combine(_root, new string('p', 192 - _root.Length))).FullName,
+                "arcanum-pre-restore-20261209T174513655Z.arcbackup")
+            : Path.Combine(_root, new string('a', 200) + ".arcbackup");
+
+        const string entry = "content/payload.txt";
+
+        BackupArchiveCodec codec = new(new BackupArchiveCodecOptions { KdfIterations = 10_000 });
+
+        await codec.WriteAsync(
+            archive,
+            Manifest(Entry(entry, source, BackupComponent.Configuration)),
+            [new BackupArchiveSource(entry, source)],
+            GoldenPassphrase.AsMemory(),
+            overwrite: false,
+            CancellationToken.None);
+
+        BackupVerifyResult verified = await codec.VerifyAsync(archive, GoldenPassphrase.AsMemory(), CancellationToken.None);
+
+        Assert.True(verified.IsValid, string.Join(global::System.Environment.NewLine, verified.Issues));
+
+        Assert.Equal(archive, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(archive)!, "*.arcbackup")));
+
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(archive)!, ".*.tmp.*"));
+
+        Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(archive)!, ".verify-*"));
+
+        Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(archive)!, ".arcanum-cleanup-*"));
+    }
+
+    [SkippableFact]
+    public async Task Windows_verifies_an_encrypted_wal_archive_from_a_safety_backup_depth()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows());
+
+        SqliteNativeRuntime.Instance.Initialize();
+
+        const string secret = "synthetic Windows WAL verification secret";
+
+        string database = Path.Combine(_root, "source.db");
+
+        GrimoireKdfSidecar sidecar = GrimoireKdfSidecar.Create(GrimoireKeyDerivation.KdfVersion2);
+
+        GrimoireKdfSidecarFile.Write(database, sidecar);
+
+        string password = GrimoireKeyDerivation.DerivePassphraseFromEncryptionSecret(secret, sidecar.GetSaltBytes());
+
+        string connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = database,
+            Password = password,
+            Pooling = false,
+        }.ToString();
+
+        string schema;
+
+        await using (SqliteConnection connection = new(connectionString))
+        {
+            await connection.OpenAsync();
+
+            await using SqliteCommand setup = connection.CreateCommand();
+
+            setup.CommandText = "PRAGMA journal_mode=WAL;";
+
+            Assert.Equal("wal", await setup.ExecuteScalarAsync());
+
+            setup.CommandText = "CREATE TABLE Items (Id INTEGER PRIMARY KEY); INSERT INTO Items VALUES (42);";
+
+            _ = await setup.ExecuteNonQueryAsync();
+
+            schema = await GrimoireSchemaIdentity.ComputeAsync(connection, CancellationToken.None);
+        }
+
+        using PortableBackupRecoveryMaterial recovery = new()
+        {
+            Version = 1,
+            GrimoireEncryptionSecretUtf8 = Encoding.UTF8.GetBytes(secret),
+            ActiveFileEncryptionKeyId = null,
+            FileEncryptionKeys = [],
+        };
+
+        string recoveryPath = WriteSource("recovery.json", JsonSerializer.SerializeToUtf8Bytes(
+            recovery, BackupJsonContext.Default.PortableBackupRecoveryMaterial));
+
+        string kdfPath = GrimoireKdfSidecarFile.GetSidecarPath(database);
+
+        BackupManifest manifest = Manifest(
+            Entry(BackupArchivePaths.GrimoireDatabase, database, BackupComponent.GrimoireDatabase),
+            Entry(BackupArchivePaths.GrimoireKdf, kdfPath, BackupComponent.GrimoireKdfMetadata),
+            Entry(BackupArchivePaths.PortableRecoveryKeys, recoveryPath, BackupComponent.PortableRecoveryKeys))
+            with { DatabaseSchemaVersion = schema };
+
+        string archive = Path.Combine(_root, "wal.arcbackup");
+
+        BackupArchiveCodec codec = new(new BackupArchiveCodecOptions { KdfIterations = 10_000 });
+
+        await codec.WriteAsync(archive, manifest,
+            [
+                new BackupArchiveSource(BackupArchivePaths.GrimoireDatabase, database),
+                new BackupArchiveSource(BackupArchivePaths.GrimoireKdf, kdfPath),
+                new BackupArchiveSource(BackupArchivePaths.PortableRecoveryKeys, recoveryPath),
+            ],
+            GoldenPassphrase.AsMemory(), overwrite: false, CancellationToken.None);
+
+        // Match backup safety staging under the ordinary Windows package test profile.
+        string scratch = Path.Combine(_root, new string('p', 195 - _root.Length));
+
+        BackupVerifyResult verified = await codec.VerifyAsync(
+            archive, GoldenPassphrase.AsMemory(), scratch, CancellationToken.None);
+
+        Assert.True(verified.IsValid, string.Join(global::System.Environment.NewLine, verified.Issues));
+
+        Assert.True(verified.DatabaseReadable);
+
+        Assert.Empty(Directory.EnumerateFileSystemEntries(scratch));
     }
 
     [Fact]

@@ -283,6 +283,61 @@ internal static class FullInstallationResetMarkerPairResetDigests
         ImmutableArray<CampaignMarkerInventoryEntryV1> entries) =>
         Hash(CampaignInventoryPreimage(entries));
 
+    internal static Result<CovenantDigest> CampaignInventory(
+        ImmutableArray<CampaignMarkerInventoryEntryV1> entries,
+        ImmutableArray<CampaignMarkerAbsenceEntryV1>? absent)
+    {
+        Result<CovenantDigest> present = CampaignInventory(entries);
+
+        if (present.IsFailure || absent is null)
+        {
+            return present;
+        }
+
+        ImmutableArray<CampaignMarkerAbsenceEntryV1> roots = absent.Value;
+
+        if (roots.IsDefaultOrEmpty || roots.Length > 4096 - entries.Length)
+        {
+            return Invalid<CovenantDigest>();
+        }
+
+        HashSet<Guid> campaigns = entries.Select(static entry => entry.CampaignId).ToHashSet();
+
+        using MemoryStream preimage = FullInstallationResetCanonicalEvidenceV1.Start(
+            "Arcanum.FullInstallationReset.CampaignMarkerInventoryWithAbsence.v1");
+
+        preimage.Write(present.Value.Bytes.AsSpan());
+
+        FullInstallationResetCanonicalEvidenceV1.WriteUInt64(preimage, checked((ulong)roots.Length));
+
+        for (int index = 0; index < roots.Length; index++)
+        {
+            CampaignMarkerAbsenceEntryV1 root = roots[index];
+
+            if (root is null
+                || root.CampaignId == Guid.Empty
+                || !campaigns.Add(root.CampaignId)
+                || root.PriorPathRevision <= 0
+                || !root.IndexedPhysicalIdentityDigest.IsValid
+                || !root.CanonicalDisplayPathDigest.IsValid
+                || index > 0 && FullInstallationResetCanonicalEvidenceV1.CompareGuid(
+                    roots[index - 1].CampaignId, root.CampaignId) >= 0)
+            {
+                return Invalid<CovenantDigest>();
+            }
+
+            FullInstallationResetCanonicalEvidenceV1.WriteGuid(preimage, root.CampaignId);
+
+            FullInstallationResetCanonicalEvidenceV1.WriteUInt64(preimage, checked((ulong)root.PriorPathRevision));
+
+            preimage.Write(root.IndexedPhysicalIdentityDigest.Bytes.AsSpan());
+
+            preimage.Write(root.CanonicalDisplayPathDigest.Bytes.AsSpan());
+        }
+
+        return Hash(preimage.ToArray());
+    }
+
     internal static Result<byte[]> FullResetEffectPreimage(
         Guid operationId,
         Guid installationId,

@@ -6,6 +6,7 @@ using RetroDownfall.Arcanum.Api.Tower;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Primitives;
+using RetroDownfall.Arcanum.Core.Security;
 using RetroDownfall.Arcanum.Core.Tower;
 
 namespace RetroDownfall.Arcanum.Api.Intelligence;
@@ -99,7 +100,8 @@ internal static class ArcanumInvocationContexts
 
         bool campaignTurn = IsCampaignTurn(settings, request, campaign, ResolveContextPolicy(httpContext));
 
-        bool recallTurn = settings?.Features.AgentMemoryRecall is true
+        bool recallTurn = !HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution
+            && settings?.Features.AgentMemoryRecall is true
             && !request.UnattendedMode && !request.DisableAllTools && !request.ForwardClientTools
             && request.ToolPolicy is null or ToolPolicy.AllTools or ToolPolicy.ReadOnlyTools or ToolPolicy.NoForbiddenArts
             && campaign is { } recallCampaign && recallCampaign != default
@@ -140,7 +142,8 @@ internal static class ArcanumInvocationContexts
         PingRequest request,
         CanonicalCampaignContext? campaign,
         CovenantContextPolicy contextPolicy) =>
-        !InferenceContextBuilder.HasStatelessMessages(request)
+        !HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution
+        && !InferenceContextBuilder.HasStatelessMessages(request)
         && campaign is { } canonical && canonical != default
         && contextPolicy is CovenantContextPolicy.Default
         && (settings?.Features.LongRest is true
@@ -208,6 +211,11 @@ internal static class ArcanumInvocationContexts
 
     private static CovenantReadAuthorityEpoch? ResolveReadAuthorityEpoch(HttpContext httpContext)
     {
+        if (HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution)
+        {
+            return null;
+        }
+
         // Tolerate a partially composed context: unit tests drive these writers with a bare
         // DefaultHttpContext, and an absent issuer simply means this turn carries no Covenant
         // authority — the same answer a tainted installation gives.

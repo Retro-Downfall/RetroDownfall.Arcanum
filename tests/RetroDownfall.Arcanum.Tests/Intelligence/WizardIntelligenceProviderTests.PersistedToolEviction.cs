@@ -38,10 +38,10 @@ public sealed partial class WizardIntelligenceProviderTests
         var messages = InferenceContextBuilder.BuildInitialMeAiChatMessages(
             new PingRequest(Prompt: "next", SessionId: sessionId), session, "next", preserveToolHistory);
 
-        static int Count(IReadOnlyList<Microsoft.Extensions.AI.ChatMessage> value) =>
-            value.SelectMany(static message => message.Contents).OfType<TextContent>().Sum(static content => content.Text.Length);
+        static long Count(IReadOnlyList<Microsoft.Extensions.AI.ChatMessage> value) =>
+            value.SelectMany(static message => message.Contents).OfType<TextContent>().Sum(static content => (long)content.Text.Length);
 
-        bool fits = TurnContextGuards.TryTrimOldestToolExchanges(messages, Count, 100);
+        bool fits = TurnContextGuards.TryTrimOldestToolExchanges(messages, candidate => new(Count(candidate)), 100);
 
         Assert.Equal(!preserveToolHistory, fits);
 

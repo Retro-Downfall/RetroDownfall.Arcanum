@@ -26,6 +26,9 @@ public sealed class InferenceTokenizerResolver(ILogger<InferenceTokenizerResolve
     internal string? FindQualifiedOllamaManifestDigest(string model) =>
         _ollamaQwen.FindQualifiedManifestDigest(model);
 
+    internal static bool SupportsOllamaTokenizerVersion(string digest, string version) =>
+        OllamaQwenTokenizer.SupportsRuntimeVersion(digest, version);
+
     internal InferenceTextCounter? TryResolveInstalledOllama(ProviderSettings provider, string model) =>
         provider.LoadedOllamaModel is { } observed && observed.Model == model
             ? _ollamaQwen.TryResolve(model, observed.Digest)
@@ -99,6 +102,8 @@ internal sealed class InferenceTextCounter
 
     public InferenceTextCounter(string encodingName)
     {
+        TokenizerId = encodingName;
+
         TiktokenTokenizer tokenizer = TiktokenTokenizer.CreateForEncoding(encodingName);
 
         Tokenizer = tokenizer;
@@ -106,7 +111,14 @@ internal sealed class InferenceTextCounter
         _count = text => tokenizer.CountTokens(text, considerPreTokenization: true, considerNormalization: false);
     }
 
-    public InferenceTextCounter(Func<string, int> count) => _count = count;
+    public InferenceTextCounter(string tokenizerId, Func<string, int> count)
+    {
+        TokenizerId = tokenizerId;
+
+        _count = count;
+    }
+
+    public string TokenizerId { get; }
 
     public TiktokenTokenizer? Tokenizer { get; }
 

@@ -21,6 +21,13 @@ internal partial interface ICampaignPathMarkerLifecycle
         SqliteConnection liveCoreConnection,
         CancellationToken cancellationToken);
 
+    Task<Result> RevalidateFullInstallationResetMarkerlessRegistrationsAsync(
+        CampaignPathFullInstallationResetInventory inventory,
+        SqliteConnection liveCoreConnection,
+        CancellationToken cancellationToken) =>
+        Task.FromResult(Result.Failure(new Error(
+            ErrorCodes.Data.RecoveryRequired, "The Campaign marker absence inventory could not be revalidated.")));
+
     Task<Result<CampaignPathFullInstallationResetCleanupReceipt>>
         PrepareFullInstallationResetCleanupAsync(
             CampaignPathFullInstallationResetCleanupPreparation preparation,

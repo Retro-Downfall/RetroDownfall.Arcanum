@@ -1,4 +1,6 @@
+using System.Data;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Core.Backup;
@@ -10,6 +12,7 @@ using RetroDownfall.Arcanum.Core.Security;
 using RetroDownfall.Arcanum.Core.Storage;
 using RetroDownfall.Arcanum.Infrastructure.Backup;
 using RetroDownfall.Arcanum.Infrastructure.Coordination;
+using RetroDownfall.Arcanum.Infrastructure.Data;
 using RetroDownfall.Arcanum.Infrastructure.Data.Covenant;
 using RetroDownfall.Arcanum.Infrastructure.DependencyInjection;
 using RetroDownfall.Arcanum.Infrastructure.Hosting;
@@ -168,6 +171,55 @@ public sealed class BackupSnapshotGuardCompositionTests : IDisposable
         Assert.Equal(1L, await count.ExecuteScalarAsync());
     }
 
+    [Fact]
+    public async Task Composed_restore_completes_safety_backup_without_opening_the_restore_scope_database()
+    {
+        SyntheticSecrets secrets = new();
+
+        await using ServiceProvider provider = CreateServices(secrets);
+
+        await GrimoireDatabaseBootstrapper.EnsureInitializedWithoutInstallationLockForTestsAsync(
+            secrets, provider.GetRequiredService<IGrimoireDbPassphraseSource>(),
+            provider.GetRequiredService<IServiceScopeFactory>(), ArcanumPaths.GrimoireDatabaseFile,
+            ArcanumPaths.GrimoireDirectory, CancellationToken.None);
+
+        string archive = Path.Combine(_home.Root, "portable.arcbackup");
+
+        ReadOnlyMemory<char> recoveryPassphrase = "synthetic-recovery-passphrase-12345".AsMemory();
+
+        await using (AsyncServiceScope backupScope = provider.CreateAsyncScope())
+        {
+            BackupCreateResult created = await backupScope.ServiceProvider.GetRequiredService<IBackupService>()
+                .CreateAsync(
+                    new BackupCreateRequest(new BackupPlanRequest(BackupScope.Full, null, [], []), archive, false),
+                    recoveryPassphrase, CancellationToken.None);
+
+            Assert.True(created.Status == BackupCreateStatus.Complete, string.Join(", ", created.Issues.Select(issue => issue.Code)));
+        }
+
+        await using AsyncServiceScope restoreScope = provider.CreateAsyncScope();
+
+        ArcanumDbContext restoreDatabase = restoreScope.ServiceProvider.GetRequiredService<ArcanumDbContext>();
+
+        BackupRestoreResult restored = await restoreScope.ServiceProvider.GetRequiredService<IBackupRestoreService>()
+            .RestoreAsync(new BackupRestoreRequest(archive, Confirmed: true), recoveryPassphrase, CancellationToken.None);
+
+        Assert.Equal(ConnectionState.Closed, restoreDatabase.Database.GetDbConnection().State);
+
+        Assert.False(new SqliteConnectionStringBuilder(restoreDatabase.Database.GetDbConnection().ConnectionString).Pooling);
+
+        Assert.True(restored.Status == BackupRestoreStatus.Completed, string.Join(", ", restored.Issues.Select(issue => issue.Code)));
+
+        Assert.NotNull(restored.SafetyBackupPath);
+
+        BackupVerifyResult safety = await restoreScope.ServiceProvider.GetRequiredService<IBackupService>()
+            .VerifyAsync(restored.SafetyBackupPath, recoveryPassphrase, CancellationToken.None);
+
+        Assert.True(safety.IsValid, string.Join(", ", safety.Issues.Select(issue => issue.Code)));
+
+        Assert.True(safety.DatabaseReadable);
+    }
+
     private static ServiceProvider CreateServices(SyntheticSecrets secrets)
     {
         ServiceCollection services = new();
@@ -175,6 +227,8 @@ public sealed class BackupSnapshotGuardCompositionTests : IDisposable
         services.AddSingleton<ISecretStore>(secrets);
 
         services.AddSingleton<IBackupSecretSnapshotReader>(secrets);
+
+        services.AddSingleton(_ => new FileEncryptionKeyProvider(secrets));
 
         services.AddSingleton<IOsCredentialStore>(new InMemoryOsCredentialStore());
 
@@ -232,6 +286,8 @@ public sealed class BackupSnapshotGuardCompositionTests : IDisposable
     {
         private string? _secret;
 
+        private string _fileSecret = Convert.ToBase64String(new byte[32]);
+
         public Task<string?> GetApiKeyAsync() => Task.FromResult<string?>("synthetic-master-key");
 
         public Task<SecretStoreReadResult> GetApiKeyReadResultAsync() => Task.FromResult(SecretStoreReadResult.Ok("synthetic-master-key"));
@@ -249,8 +305,17 @@ public sealed class BackupSnapshotGuardCompositionTests : IDisposable
 
         public Task<SecretStoreReadResult> ReadGrimoireSecretAsync() => Task.FromResult(SecretStoreReadResult.Ok(_secret!));
 
-        public Task<SecretStoreReadResult> ReadFileEncryptionKeysAsync() =>
-            Task.FromResult(SecretStoreReadResult.Ok(Convert.ToBase64String(new byte[32])));
+        public Task<SecretStoreReadResult> GetFileEncryptionSecretReadResultAsync() =>
+            Task.FromResult(SecretStoreReadResult.Ok(_fileSecret));
+
+        public Task SaveFileEncryptionSecretAsync(string encryptionSecret)
+        {
+            _fileSecret = encryptionSecret;
+
+            return Task.CompletedTask;
+        }
+
+        public Task<SecretStoreReadResult> ReadFileEncryptionKeysAsync() => GetFileEncryptionSecretReadResultAsync();
 
         public Task<SecretStoreReadResult> ReadMasterApiKeyAsync() => GetApiKeyReadResultAsync();
     }

@@ -161,6 +161,54 @@ public sealed class CampaignRootIdentityKeyProviderTests
         Assert.Contains(ordinary, static value => value != 0);
     }
 
+    [Fact]
+    public void Recovery_miss_does_not_settle_the_ordinary_cache()
+    {
+        InMemoryOsCredentialStore credentials = new();
+
+        using CampaignRootIdentityKeyProvider provider = new(credentials);
+
+        Assert.False(provider.TryCopyExistingRootIdentityKey(new byte[32]));
+
+        credentials.StoredValue = Convert.ToBase64String(new byte[32]);
+
+        Assert.True(provider.TryCopyRootIdentityKey(new byte[32]));
+        Assert.Equal(2, credentials.GetCount);
+        Assert.Equal(0, credentials.SetCount);
+    }
+
+    [Fact]
+    public async Task Only_the_registration_that_claims_the_write_reports_creation()
+    {
+        TimeSpan watchdog = TimeSpan.FromSeconds(5);
+
+        BlockingCampaignKeyWriteStore credentials = new();
+
+        using CampaignRootIdentityKeyProvider provider = new(credentials);
+
+        Task<CampaignRootIdentityKeyState> first =
+            provider.OpenOrCreateRootIdentityKeyAsync(registeredRootsExist: false, CancellationToken.None);
+
+        Task<CampaignRootIdentityKeyState> second;
+
+        try
+        {
+            await credentials.WriteStarted.WaitAsync(watchdog);
+
+            second = provider.OpenOrCreateRootIdentityKeyAsync(registeredRootsExist: false, CancellationToken.None);
+
+            Assert.False(second.IsCompleted);
+        }
+        finally
+        {
+            credentials.ReleaseWrite();
+        }
+
+        Assert.Equal(CampaignRootIdentityKeyState.Created, await first.WaitAsync(watchdog));
+        Assert.Equal(CampaignRootIdentityKeyState.Present, await second.WaitAsync(watchdog));
+        Assert.Equal(1, credentials.SetCount);
+    }
+
     /// <summary>
     /// A key that is missing while a root is registered is a lost key, and a new one would orphan every
     /// registered root while the installation kept looking healthy.
@@ -407,6 +455,165 @@ public sealed class CampaignRootIdentityKeyProviderTests
         Assert.Equal(1, credentials.GetCount);
     }
 
+    [Fact]
+    public async Task Disposal_does_not_join_a_pending_native_read_or_publish_its_late_key()
+    {
+        TimeSpan watchdog = TimeSpan.FromSeconds(5);
+
+        BlockingOsCredentialStore credentials = new(
+            OsCredentialStoreResult.Ok(Convert.ToBase64String(new byte[32])));
+
+        CampaignRootIdentityKeyProvider provider = new(credentials);
+
+        byte[] destination = Enumerable.Repeat((byte)0xA5, 32).ToArray();
+
+        Task<bool> read = Task.Run(() => provider.TryCopyRootIdentityKey(destination));
+
+        Task? disposal = null;
+
+        try
+        {
+            await credentials.Entered.WaitAsync(watchdog);
+
+            disposal = Task.Run(provider.Dispose);
+
+            await disposal.WaitAsync(watchdog);
+
+            Assert.False(credentials.Released);
+        }
+        finally
+        {
+            credentials.Release();
+
+            await read.WaitAsync(watchdog);
+
+            if (disposal is not null)
+            {
+                await disposal.WaitAsync(watchdog);
+            }
+
+            provider.Dispose();
+        }
+
+        Assert.False(await read);
+        Assert.False(provider.TryCopyRootIdentityKey(new byte[32]));
+        Assert.All(destination, static value => Assert.Equal(0xA5, value));
+        Assert.Equal(1, credentials.GetCount);
+    }
+
+    [Fact]
+    public async Task Canceled_waiter_does_not_restart_or_own_the_native_read()
+    {
+        TimeSpan watchdog = TimeSpan.FromSeconds(5);
+
+        BlockingOsCredentialStore credentials = new(
+            OsCredentialStoreResult.Ok(Convert.ToBase64String(new byte[32])));
+
+        using CampaignRootIdentityKeyProvider provider = new(credentials);
+
+        using CancellationTokenSource cancellation = new();
+
+        TaskCompletionSource waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task<CampaignRootIdentityKeyAvailability> first = provider.PrepareRootIdentityKeyAsync(
+            cancellation.Token,
+            _ =>
+            {
+                waiting.TrySetResult();
+
+                return ValueTask.CompletedTask;
+            }).AsTask();
+
+        Task<CampaignRootIdentityKeyAvailability> second;
+
+        try
+        {
+            await waiting.Task.WaitAsync(watchdog);
+            await credentials.Entered.WaitAsync(watchdog);
+            await cancellation.CancelAsync();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(watchdog));
+
+            second = provider.PrepareRootIdentityKeyAsync(CancellationToken.None).AsTask();
+
+            Assert.False(second.IsCompleted);
+            Assert.Equal(1, credentials.GetCount);
+        }
+        finally
+        {
+            credentials.Release();
+        }
+
+        Assert.Equal(CampaignRootIdentityKeyAvailability.Present, await second.WaitAsync(watchdog));
+        Assert.Equal(1, credentials.GetCount);
+        Assert.True(provider.TryCopyRootIdentityKey(new byte[32]));
+    }
+
+    [Fact]
+    public async Task Stopping_releases_waiters_without_starting_a_new_native_read()
+    {
+        TimeSpan watchdog = TimeSpan.FromSeconds(5);
+
+        BlockingOsCredentialStore credentials = new(OsCredentialStoreResult.Failed("denied"));
+
+        using CancellationTokenSource stopping = new();
+
+        using CampaignRootIdentityKeyProvider provider = new(credentials, stopping.Token);
+
+        Task<CampaignRootIdentityKeyAvailability> pending =
+            provider.PrepareRootIdentityKeyAsync(CancellationToken.None).AsTask();
+
+        try
+        {
+            await credentials.Entered.WaitAsync(watchdog);
+            await stopping.CancelAsync();
+
+            Assert.Equal(CampaignRootIdentityKeyAvailability.Unavailable, await pending.WaitAsync(watchdog));
+            Assert.Equal(
+                CampaignRootIdentityKeyAvailability.Unavailable,
+                await provider.PrepareRootIdentityKeyAsync(CancellationToken.None));
+            Assert.Equal(1, credentials.GetCount);
+        }
+        finally
+        {
+            credentials.Release();
+        }
+    }
+
+    [Fact]
+    public async Task Canceled_registration_cannot_turn_late_absence_into_a_write()
+    {
+        TimeSpan watchdog = TimeSpan.FromSeconds(5);
+
+        BlockingOsCredentialStore credentials = new(OsCredentialStoreResult.NotFound());
+
+        using CampaignRootIdentityKeyProvider provider = new(credentials);
+
+        using CancellationTokenSource cancellation = new();
+
+        Task<CampaignRootIdentityKeyState> registration =
+            provider.OpenOrCreateRootIdentityKeyAsync(registeredRootsExist: false, cancellation.Token);
+
+        Task<CampaignRootIdentityKeyAvailability> read;
+
+        try
+        {
+            await credentials.Entered.WaitAsync(watchdog);
+            await cancellation.CancelAsync();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => registration.WaitAsync(watchdog));
+
+            read = provider.PrepareRootIdentityKeyAsync(CancellationToken.None).AsTask();
+        }
+        finally
+        {
+            credentials.Release();
+        }
+
+        Assert.Equal(CampaignRootIdentityKeyAvailability.Absent, await read.WaitAsync(watchdog));
+        Assert.Equal(1, credentials.GetCount);
+    }
+
     [Theory]
     [InlineData(OsCredentialStoreStatus.Failed)]
     [InlineData(OsCredentialStoreStatus.Unavailable)]
@@ -522,6 +729,75 @@ public sealed class CampaignRootIdentityKeyProviderTests
 
         public OsCredentialStoreResult Delete(string service, string account) =>
             OsCredentialStoreResult.Ok(string.Empty);
+    }
+
+    private sealed class BlockingOsCredentialStore(OsCredentialStoreResult readResult) : IOsCredentialStore
+    {
+        private readonly TaskCompletionSource _entered =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly TaskCompletionSource _released =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private int _getCount;
+
+        public Task Entered => _entered.Task;
+
+        public bool Released => _released.Task.IsCompleted;
+
+        public int GetCount => Volatile.Read(ref _getCount);
+
+        public bool IsAvailable => true;
+
+        public void Release() => _released.TrySetResult();
+
+        public OsCredentialStoreResult TryGet(string service, string account)
+        {
+            Interlocked.Increment(ref _getCount);
+
+            _entered.TrySetResult();
+
+            _released.Task.GetAwaiter().GetResult();
+
+            return readResult;
+        }
+
+        public OsCredentialStoreResult Set(string service, string account, string secret) =>
+            throw new InvalidOperationException("A key read must never save a credential.");
+
+        public OsCredentialStoreResult Delete(string service, string account) =>
+            throw new InvalidOperationException("A key read must never delete a credential.");
+    }
+
+    private sealed class BlockingCampaignKeyWriteStore : IOsCredentialStore
+    {
+        private readonly InMemoryOsCredentialStore _store = new();
+
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task WriteStarted => _entered.Task;
+
+        public int SetCount => _store.SetCount;
+
+        public bool IsAvailable => true;
+
+        public void ReleaseWrite() => _released.TrySetResult();
+
+        public OsCredentialStoreResult TryGet(string service, string account) => _store.TryGet(service, account);
+
+        public OsCredentialStoreResult Set(string service, string account, string secret)
+        {
+            _entered.TrySetResult();
+
+            _released.Task.GetAwaiter().GetResult();
+
+            return _store.Set(service, account, secret);
+        }
+
+        public OsCredentialStoreResult Delete(string service, string account) =>
+            _store.Delete(service, account);
     }
 
     private sealed class ThrowingOsCredentialStore(Exception exception) : IOsCredentialStore

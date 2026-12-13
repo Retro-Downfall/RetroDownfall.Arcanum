@@ -583,7 +583,8 @@ internal sealed partial class SpellRepository : ISpellRepository
             }
 
             if (detail.DeclaredTools.Contains(ArcanumBuiltInToolNames.RunSpellScript, StringComparer.OrdinalIgnoreCase)
-                && HostProcessToolPolicy.AreAllowed(ArcanumEnvironment.ResolveEdition(settings.Edition)))
+                && (HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution
+                    || HostProcessToolPolicy.AreAllowed(ArcanumEnvironment.ResolveEdition(settings.Edition))))
             {
                 IReadOnlyList<ParsedSpell> spells = await SpellScanner.ScanAsync(workingDirectory, ct,
                     GetMaxSpellFileSizeBytes(), GetMaxSpellDeclaredTools()).ConfigureAwait(false);

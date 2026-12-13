@@ -31,6 +31,8 @@ public sealed partial class PublishedArcanumOllamaQualificationTests
         string model = System.Environment.GetEnvironmentVariable(ProjectRepairOptIn)
             ?? throw new InvalidOperationException("The isolated project-repair fixture needs the exact resident Ollama model.");
 
+        bool useWorkspaceCheck = System.Environment.GetEnvironmentVariable("ARCANUM_TEST_LOCAL_PROJECT_REPAIR_FILE_TOOLS_ONLY") != "1";
+
         const string runtime = "project-repair-witness";
         const string management = "http://127.0.0.1:11434";
 
@@ -85,12 +87,16 @@ public sealed partial class PublishedArcanumOllamaQualificationTests
                 ContextWindowLimit = 262_144,
             };
             settings.Arcanum.LocalRuntimes = [new() { Id = runtime, Adapter = LocalRuntimeAdapterCatalog.Ollama, ManagementEndpoint = management }];
-            settings.Arcanum.Features.WorkspaceChecks = true;
+            settings.Arcanum.Features.WorkspaceChecks = useWorkspaceCheck;
             settings.Arcanum.Workspaces.EnableFileWrite = true;
             settings.Arcanum.Security.SpellWorkspaceRoots = [workspace];
             settings.Arcanum.Security.PerceptionWorkspaceRoots = [workspace];
             settings.Arcanum.Security.CampaignRoots = [workspace];
-            settings.Arcanum.Integrations.WorkspaceChecks.ExecutableCatalog.DotNet.Path = ProjectRepairDotNet;
+
+            if (useWorkspaceCheck)
+            {
+                settings.Arcanum.Integrations.WorkspaceChecks.ExecutableCatalog.DotNet.Path = ProjectRepairDotNet;
+            }
 
             await File.WriteAllTextAsync(configPath, JsonSerializer.Serialize(settings, ConfigurationJsonContext.Default.ArcanumConfigurationFile), ct);
 
@@ -110,11 +116,11 @@ public sealed partial class PublishedArcanumOllamaQualificationTests
 
             ProjectRepairPhase("published Native AOT host is ready");
 
-            await RequireProjectRepairWorkspaceCheckAsync(api, workspace, ct);
+            if (useWorkspaceCheck) await RequireProjectRepairWorkspaceCheckAsync(api, workspace, ct);
 
             Guid session = await CreateRecoverySessionAsync(api);
 
-            PingRequest original = ProjectRepairRequest(workspace, session, model);
+            PingRequest original = ProjectRepairRequest(workspace, session, model, useWorkspaceCheck);
 
             using var interrupted = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
@@ -126,7 +132,7 @@ public sealed partial class PublishedArcanumOllamaQualificationTests
 
             using StreamReader stream = new(await response.Content.ReadAsStreamAsync(ct));
 
-            await ReadVerifiedProjectRepairBeforeCancellationAsync(stream, workspace, ct);
+            await ReadVerifiedProjectRepairBeforeCancellationAsync(stream, workspace, ct, useWorkspaceCheck);
 
             ProjectRepairPhase("native project repaired and verified, awaiting human tool");
 

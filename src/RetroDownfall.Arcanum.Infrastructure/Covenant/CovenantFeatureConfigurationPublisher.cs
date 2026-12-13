@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using RetroDownfall.Arcanum.Core.Configuration;
+using RetroDownfall.Arcanum.Core.Security;
 using RetroDownfall.Arcanum.Infrastructure.Data.Covenant;
 
 namespace RetroDownfall.Arcanum.Infrastructure.Covenant;
@@ -128,7 +129,8 @@ internal sealed class CovenantFeatureConfigurationPublisher : IHostedService, ID
                 return;
             }
 
-            bool enabled = _options.CurrentValue.Features.Covenant;
+            bool enabled = _options.CurrentValue.Features.Covenant
+                && !HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution;
 
             bool changed = _availability.Current.FeatureEnabled != enabled;
 

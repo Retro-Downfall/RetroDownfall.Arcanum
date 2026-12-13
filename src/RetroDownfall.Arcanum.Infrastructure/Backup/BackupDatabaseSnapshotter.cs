@@ -67,9 +67,8 @@ public sealed class BackupDatabaseSnapshotter
 
         SecureFilePermissions.EnsureOwnerOnlyDirectoryExists(directory);
 
-        string tempPath = Path.Combine(
-            directory,
-            "." + Path.GetFileName(fullDestinationPath) + ".tmp." + Guid.NewGuid().ToString("N"));
+        // SQLite must also fit the journal suffix beside the snapshot's private temporary file.
+        string tempPath = Path.Combine(directory, ".db.tmp." + Guid.NewGuid().ToString("N"));
 
         OwnedTemporaryFile? temporarySnapshot = null;
 

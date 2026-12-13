@@ -134,6 +134,8 @@ internal sealed partial class ArcanumInternalToolServer
 
     private readonly bool _allowHostProcessTools;
 
+    private readonly bool _allowSandboxedExecuteCommand;
+
     /// <summary>
     /// The live Covenant availability publisher, or <see langword="null"/> on a host that composed no
     /// Covenant tier at all. Both Covenant handlers are registered either way and refuse on their own.
@@ -230,7 +232,8 @@ internal sealed partial class ArcanumInternalToolServer
         ILogger<ArcanumInternalToolServer>? logger = null,
         McpJsonSerializerContext? jsonContext = null,
         CodingToolsSettings? codingToolsSettings = null,
-        IWorkspaceCheckRuntime? workspaceCheckRuntime = null)
+        IWorkspaceCheckRuntime? workspaceCheckRuntime = null,
+        bool allowSandboxedExecuteCommand = false)
     {
         ArgumentNullException.ThrowIfNull(fromClient);
 
@@ -329,6 +332,8 @@ internal sealed partial class ArcanumInternalToolServer
         _a2aClientEnabled = a2aClientEnabled;
 
         _allowHostProcessTools = allowHostProcessTools;
+
+        _allowSandboxedExecuteCommand = allowSandboxedExecuteCommand;
 
         // Resolved once from a throwaway scope because both are host singletons. A host that composed
         // no Covenant tier resolves nothing and the two handlers stay inert.
@@ -960,15 +965,22 @@ internal sealed partial class ArcanumInternalToolServer
                 });
         }
 
-        if (_allowHostProcessTools && _workspaceRoot is not null)
+        bool unrestrictedCommand = UseUnrestrictedExecuteCommand;
+
+        if (CanUseExecuteCommand && (_workspaceRoot is not null || unrestrictedCommand))
         {
             tools.AddRange(
             [
                 new McpToolDefinitionWire
                 {
                     Name = "execute_command",
-                    Description = _executeCommandToolDescription,
-                    InputSchema = _executeCommandSchema,
+                    Description = unrestrictedCommand
+                        ? "Runs an executable with literal arguments and the host OS account's permissions. Accepts an absolute or relative working directory."
+                        : UseReadOnlyExecuteCommand
+                            ? "Runs one program in the workspace with literal arguments. The sandbox allows only read access "
+                                + "to the workspace and blocks network access and subprocesses. Use managed tools to change files."
+                            : _executeCommandToolDescription,
+                    InputSchema = unrestrictedCommand ? UnrestrictedExecuteCommandSchema : _executeCommandSchema,
                 },
                 new McpToolDefinitionWire
                 {

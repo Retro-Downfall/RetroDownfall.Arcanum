@@ -236,7 +236,8 @@ public sealed class CampaignRollupTurnPreparer(
 {
     internal static bool IsLiveEligible(ArcanumSettings configuration, PingRequest request, ArcanumInvocationContext invocation,
         bool requireProtectedToolPersistence = false) =>
-        (invocation.Surface is ArcanumExecutionSurface.SessionBackedOperatorTurn
+        !HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution
+        && (invocation.Surface is ArcanumExecutionSurface.SessionBackedOperatorTurn
             || (requireProtectedToolPersistence && request.SessionId is null
                 && invocation.Surface is ArcanumExecutionSurface.StatelessOperatorTurn))
         && invocation.ContextPolicy is CovenantContextPolicy.Default

@@ -380,11 +380,15 @@ public sealed partial class WizardIntelligenceProviderTests
         Assert.Contains("CS0029", rejected.Output, StringComparison.Ordinal);
     }
 
-    internal static PingRequest ProjectRepairRequest(string workspace, Guid session, string model) =>
+    internal static PingRequest ProjectRepairRequest(string workspace, Guid session, string model, bool useWorkspaceCheck = true) =>
         new(
-            "Repair this workspace's tiny .NET project so Answer returns integer 42. First call workspace_check with profile dotnet-build "
+            useWorkspaceCheck
+            ? "Repair this workspace's tiny .NET project so Answer returns integer 42. First call workspace_check with profile dotnet-build "
             + "to observe its current failure. Read the relative path Program.cs directly, use edit_file to replace only the incorrect expression, then rerun "
             + $"workspace_check with profile dotnet-build to verify success. Then call ask_human with the exact question '{ProjectRepairQuestion}' "
+            + "and wait. The tool paths are relative to this workspace. Do not inspect or edit anything other than Program.cs."
+            : "Repair this workspace's tiny .NET project so Answer returns integer 42. Call read_file on Program.cs, use edit_file to replace only "
+            + $"the incorrect expression, and call read_file on Program.cs again to verify the change. Then call ask_human with the exact question '{ProjectRepairQuestion}' "
             + "and wait. The tool paths are relative to this workspace. Do not inspect or edit anything other than Program.cs.",
             Model: model, WorkingDirectory: workspace, SessionId: session, SkipSpellRouting: true, Temperature: 0,
             ParallelToolCalls: false);
@@ -395,7 +399,7 @@ public sealed partial class WizardIntelligenceProviderTests
         RecoveryCheckpointId = checkpoint,
     };
 
-    internal static async Task ReadVerifiedProjectRepairBeforeCancellationAsync(StreamReader reader, string workspace, CancellationToken ct)
+    internal static async Task ReadVerifiedProjectRepairBeforeCancellationAsync(StreamReader reader, string workspace, CancellationToken ct, bool useWorkspaceCheck = true)
     {
         string sourcePath = Path.Combine(workspace, "Program.cs");
 
@@ -457,15 +461,28 @@ public sealed partial class WizardIntelligenceProviderTests
 
         Assert.False(string.IsNullOrWhiteSpace(arguments.RootElement.GetProperty("promptId").GetString()));
 
-        var checkResults = seen.Where(frame => frame is { Type: IntelligenceEventType.ToolResult, ToolCall.Name: "workspace_check" }).ToArray();
+        if (useWorkspaceCheck)
+        {
+            var checkResults = seen.Where(frame => frame is { Type: IntelligenceEventType.ToolResult, ToolCall.Name: "workspace_check" }).ToArray();
 
-        Assert.True(checkResults.Length >= 2);
+            Assert.True(checkResults.Length >= 2);
 
-        Assert.Contains("CS0029", checkResults[0].Data ?? checkResults[0].Message, StringComparison.Ordinal);
+            Assert.Contains("CS0029", checkResults[0].Data ?? checkResults[0].Message, StringComparison.Ordinal);
 
-        Assert.NotNull(checkResults[0].FailureEvidence);
+            Assert.NotNull(checkResults[0].FailureEvidence);
 
-        Assert.Null(checkResults[^1].FailureEvidence);
+            Assert.Null(checkResults[^1].FailureEvidence);
+        }
+        else
+        {
+            var reads = seen.Where(frame => frame is { Type: IntelligenceEventType.ToolResult, ToolCall.Name: "read_file" }).ToArray();
+
+            Assert.True(reads.Length >= 2);
+
+            Assert.Contains("obsolete", reads[0].Data ?? reads[0].Message, StringComparison.Ordinal);
+
+            Assert.Contains("Answer() => 42;", reads[^1].Data ?? reads[^1].Message, StringComparison.Ordinal);
+        }
 
         Assert.Contains(seen, static frame => frame is { Type: IntelligenceEventType.ToolResult, ToolCall.Name: "edit_file" });
 

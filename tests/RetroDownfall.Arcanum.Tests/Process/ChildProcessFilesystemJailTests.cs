@@ -53,6 +53,28 @@ public sealed class ChildProcessFilesystemJailTests : IDisposable
     }
 
     [Fact]
+    public void Confined_stdio_can_read_uname_without_access_to_other_processes()
+    {
+        string worker = MacOsSandboxExecProfileBuilder.Build([], [], _outsideDir, confineProcessInformation: true);
+
+        string server = MacOsSandboxExecProfileBuilder.Build([], [], _outsideDir,
+            confineProcessInformation: true, allowUname: true);
+
+        foreach (string name in new[] { "kern.ostype", "kern.hostname", "kern.osrelease", "kern.version", "hw.machine" })
+        {
+            Assert.DoesNotContain($"(sysctl-name \"{name}\")", worker);
+
+            Assert.Contains($"(sysctl-name \"{name}\")", server);
+        }
+
+        Assert.DoesNotContain("(allow sysctl*)", server);
+
+        Assert.DoesNotContain("(sysctl-name \"kern.procargs2\")", server);
+
+        Assert.Contains(MacOsSandboxExecProfileBuilder.OtherProcessInformationDenialRule, server);
+    }
+
+    [Fact]
     public void MacOsProfile_DoesNotGrantWholeVolumeRead()
     {
         const string workspace = "/Users/arcanum-test/workspace";
@@ -680,15 +702,81 @@ public sealed class ChildProcessFilesystemJailTests : IDisposable
     }
 
     [SkippableFact]
+    public void Windows_prepare_sets_only_required_variables_in_a_minimal_environment()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "The Windows broker prepare path only runs on Windows.");
+
+        string command = Path.Combine(global::System.Environment.SystemDirectory, "cmd.exe");
+
+        string localAppData = global::System.Environment.GetFolderPath(global::System.Environment.SpecialFolder.LocalApplicationData);
+
+        string explicitLocalAppData = Path.Combine(_outsideDir, "configured-local-app-data");
+
+        Assert.False(string.IsNullOrWhiteSpace(localAppData));
+
+        using IDisposable brokerOverride = ChildProcessFilesystemJail.UseWindowsBrokerExecutableForTests(command);
+
+        AssertPreparedEnvironment(configuredLocalAppData: null, localAppData);
+
+        AssertPreparedEnvironment(explicitLocalAppData, explicitLocalAppData);
+
+        void AssertPreparedEnvironment(string? configuredLocalAppData, string expectedLocalAppData)
+        {
+            ProcessStartInfo startInfo = new(command)
+            {
+                UseShellExecute = false,
+                WorkingDirectory = _workspace,
+            };
+
+            startInfo.Environment.Clear();
+
+            if (configuredLocalAppData is not null)
+            {
+                startInfo.Environment["LOCALAPPDATA"] = configuredLocalAppData;
+            }
+
+            ChildProcessSandboxRequest request = new()
+            {
+                ReadWriteRoots = [],
+                ReadOnlyRoots = [_workspace],
+                ReadExecuteRoots = [],
+                RequireAppliedFilesystemJail = true,
+                DenyFileWrites = true,
+            };
+
+            ChildProcessSandboxApplyResult apply = ChildProcessFilesystemJail.Apply(startInfo, request, NullLogger.Instance);
+
+            try
+            {
+                Assert.Equal(ChildProcessSandboxApplyStatus.Applied, apply.Status);
+
+                Assert.Equal(expectedLocalAppData, startInfo.Environment["LOCALAPPDATA"]);
+
+                Assert.Equal(startInfo.WorkingDirectory, startInfo.Environment["TEMP"]);
+
+                Assert.Equal(startInfo.WorkingDirectory, startInfo.Environment["TMP"]);
+
+                Assert.Equal(3, startInfo.Environment.Count);
+            }
+            finally
+            {
+                Assert.True(ChildProcessFilesystemJail.CleanupTempPaths(apply.OwnedArtifactsToCleanup));
+            }
+        }
+    }
+
+    [SkippableFact]
     public void Windows_prepare_failure_with_escape_hatch_leaves_environment_untouched()
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "The Windows broker prepare path only runs on Windows.");
 
         ProcessStartInfo startInfo = new()
         {
-            FileName = "cmd.exe",
+            FileName = Path.Combine(global::System.Environment.SystemDirectory, "cmd.exe"),
             UseShellExecute = false,
         };
+
+        startInfo.Environment.Remove("LOCALAPPDATA");
 
         startInfo.Environment["TMP"] = @"C:\operator\original-tmp";
 
@@ -731,6 +819,8 @@ public sealed class ChildProcessFilesystemJailTests : IDisposable
         Assert.Equal(@"C:\operator\original-tmp", startInfo.Environment["TMP"]);
 
         Assert.Equal(@"C:\operator\original-temp", startInfo.Environment["TEMP"]);
+
+        Assert.False(startInfo.Environment.ContainsKey("LOCALAPPDATA"));
     }
 
     [SkippableFact]

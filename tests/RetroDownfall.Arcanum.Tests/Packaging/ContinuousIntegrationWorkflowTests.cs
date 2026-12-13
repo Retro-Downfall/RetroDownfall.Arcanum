@@ -399,6 +399,9 @@ public sealed class ContinuousIntegrationWorkflowTests
             "Workspaces.PhysicalFileSystemWriterTests.Windows_lane_alias_spellings_of_protected_metadata_are_refused_and_plant_nothing",
             "Workspaces.WorkspaceProtectedPathsTests.Windows_lane_stream_suffix_and_numbered_short_name_aliases_are_protected_on_the_host_platform",
             "Workspaces.WorkspaceProtectedPathsTests.Windows_lane_trailing_dot_git_alias_is_protected_on_the_host_platform",
+            "Backup.BackupArchiveCodecTests.Windows_verifies_an_encrypted_wal_archive_from_a_safety_backup_depth",
+            "Security.IdentityOwnedFileSystemCleanupTests.Windows_cleanup_can_verify_a_quarantined_file_beyond_the_legacy_path_limit",
+            "Security.IdentityOwnedFileSystemCleanupTests.Windows_no_follow_metadata_preserves_an_already_extended_nt_path",
         ];
 
         string expected = string.Join('|', classes.Select(static name => "FullyQualifiedName~RetroDownfall.Arcanum.Tests." + name)

@@ -110,6 +110,60 @@ public sealed partial class InferenceContextBuilderTests
         Assert.Null(thread);
     }
 
+    [Fact]
+    public void TryApplyContextCompressionIfNeeded_WhenSummaryGrowsThePrompt_KeepsTheOriginalHistory()
+    {
+        InferenceContextBuilder builder = CreateBuilder(new NullGrimoireRepository());
+
+        DateTimeOffset coveredAt = new(2026, 12, 12, 0, 0, 0, TimeSpan.Zero);
+
+        Session thread = new()
+        {
+            Id = Guid.NewGuid(),
+            Summary = string.Concat(Enumerable.Repeat("An extensive session summary. ", 200)),
+            LastSummarizedMessageAt = coveredAt.UtcDateTime,
+            Entries =
+            [
+                new Entry { Role = MessageRole.User, Content = "Earlier question", CreatedAt = coveredAt },
+                new Entry
+                {
+                    Role = MessageRole.Assistant,
+                    Content = new string('w', 785),
+                    CreatedAt = coveredAt.AddMinutes(1),
+                },
+            ],
+        };
+
+        PingRequest request = new("Follow-up", SessionId: thread.Id);
+
+        List<MeAiChatMessage> messages = InferenceContextBuilder.BuildInitialMeAiChatMessages(request, thread, request.Prompt);
+
+        using ChatClientLease lease = CreateLease(contextWindowLimit: 1024);
+
+        ChatOptions options = new();
+
+        ModelTokenEstimator estimator = new(new InferenceTokenizerResolver(NullLogger<InferenceTokenizerResolver>.Instance));
+
+        int rawTokens = estimator.EstimateContext(new ModelTokenizationRequest(lease.Provider, lease.ResolvedModel, messages, options, 0, 0)).TotalTokens;
+
+        Assert.InRange(rawTokens, InferenceContextBuilder.ComputeEffectiveCompressionLimit(1024, 85) + 1, 1024);
+
+        (bool compressed, List<MeAiChatMessage> selected) = builder.TryApplyContextCompressionIfNeeded(
+            new ContextCompressionRequest
+            {
+                Request = request,
+                Messages = messages,
+                Thread = thread,
+                NewUserPrompt = request.Prompt,
+                Lease = lease,
+                ChatOptions = options,
+            });
+
+        Assert.False(compressed);
+
+        Assert.Same(messages, selected);
+    }
+
     /// <summary>
     /// Read-time compression rebuilds the transcript from Grimoire entries, which store text only.
     /// Scrying foci are ephemeral current-turn content threaded onto the last message, so a rebuild
@@ -175,7 +229,7 @@ public sealed partial class InferenceContextBuilderTests
 
             Summary = "The campaign so far.",
 
-            LastSummarizedMessageAt = start.UtcDateTime,
+            LastSummarizedMessageAt = start.AddMinutes(30).UtcDateTime,
         };
 
         for (int index = 0; index < 40; index++)
@@ -193,7 +247,7 @@ public sealed partial class InferenceContextBuilderTests
         return thread;
     }
 
-    private static ChatClientLease CreateLease() =>
+    private static ChatClientLease CreateLease(int contextWindowLimit = 256) =>
         new(
             new NullChatClient(),
             new ProviderSettings
@@ -204,7 +258,7 @@ public sealed partial class InferenceContextBuilderTests
 
                 Endpoint = "http://localhost",
 
-                ContextWindowLimit = 256,
+                ContextWindowLimit = contextWindowLimit,
             },
             "m",
             ownedHttpClient: null);

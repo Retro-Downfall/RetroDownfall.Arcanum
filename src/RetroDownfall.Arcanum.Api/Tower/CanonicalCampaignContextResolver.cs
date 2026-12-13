@@ -69,12 +69,39 @@ internal sealed class CanonicalCampaignContextResolver(
             generation = read.Value;
         }
 
-        return CanonicalCampaignResolutionPolicy.Resolve(
+        Result<CanonicalCampaignContext> resolved = CanonicalCampaignResolutionPolicy.Resolve(
             session.Value?.Binding,
             request.ExplicitCampaignId,
             workspace.Value,
             workingDirectorySupplied,
             generation);
+
+        if (resolved.IsFailure
+            && resolved.Error.Code == ErrorCodes.Covenant.CampaignBindingConflict
+            && workingDirectorySupplied
+            && workspace.Value is null
+            && generation is not null
+            && candidate is { } owner
+            && (request.ExplicitCampaignId is null || request.ExplicitCampaignId == owner))
+        {
+            Result<RegisteredCampaignIdentity?> registered = await paths
+                .FindByCampaignAsync(owner, cancellationToken).ConfigureAwait(false);
+
+            if (registered.IsFailure)
+            {
+                return registered.Error;
+            }
+
+            if (registered.Value is null)
+            {
+                return new Error(
+                    ErrorCodes.Campaign.PathIdentityRequired,
+                    "This Campaign has no registered physical root. Repeat 'arcanum workspace register' "
+                    + "with its recorded path, name and type to enroll the existing directory.");
+            }
+        }
+
+        return resolved;
     }
 
     /// <summary>

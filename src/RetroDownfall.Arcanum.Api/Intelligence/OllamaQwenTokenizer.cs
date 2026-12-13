@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -18,47 +20,62 @@ internal sealed partial class OllamaQwenTokenizer
 
     private const string PromptTemplateDigest = "b507b9c2f6ca642bffcd06665ea7c91f235fd32daeefdf875a0f938db05fb315";
 
+    private const string ManifestListMediaType = "application/vnd.ollama.manifest.list.v2+json";
+
+    private const string ManifestMediaType = "application/vnd.docker.distribution.manifest.v2+json";
+
     private const int ManifestMaxBytes = 1_048_576;
 
     private const int TokenizerLength = 12_809_320;
 
     private static readonly char[] ByteAlphabet = CreateByteAlphabet();
 
+    private static readonly JsonDocumentOptions ManifestJsonOptions = new() { AllowDuplicateProperties = false };
+
     private readonly object _loadLock = new();
 
-    private InferenceTextCounter? _counter;
+    private readonly Dictionary<string, InferenceTextCounter> _counters = new(StringComparer.Ordinal);
 
     private ManifestProfile? _lastManifest;
 
-    internal string? FindQualifiedManifestDigest(string model)
-    {
-        FileInfo? manifest = FindManifest(model);
+    internal string? FindQualifiedManifestDigest(string model) => FindQualifiedManifest(model)?.Digest;
 
-        return manifest is not null && IsQualifiedManifest(manifest) ? manifest.Name[7..] : null;
-    }
+    internal static bool SupportsRuntimeVersion(string digest, string version) =>
+        (digest is not (GgufManifestDigest or OrnithManifestDigest)) || version == "0.40.21";
 
     internal InferenceTextCounter? TryResolve(string model, string expectedDigest)
     {
-        FileInfo? manifest = FindManifest(model);
-
-        if (manifest is null || !manifest.Name.AsSpan(7).Equals(expectedDigest, StringComparison.Ordinal)
-            || !IsQualifiedManifest(manifest))
+        if (FindQualifiedManifest(model) is not { } manifest || manifest.Digest != expectedDigest)
         {
             return null;
         }
 
-        if (Volatile.Read(ref _counter) is { } loaded)
-        {
-            return loaded;
-        }
-
         lock (_loadLock)
         {
+            if (_counters.TryGetValue(manifest.TokenizerId, out InferenceTextCounter? loaded))
+            {
+                return loaded;
+            }
+
             try
             {
-                return _counter ??= Load(manifest.DirectoryName!);
+                string blobs = Path.GetDirectoryName(manifest.TagManifestPath)!;
+
+                InferenceTextCounter? counter = manifest.TokenizerId switch
+                {
+                    GgufEncodingId => LoadGguf(blobs),
+                    OrnithEncodingId => LoadOrnith(blobs),
+                    _ => Load(blobs),
+                };
+
+                if (counter is not null)
+                {
+                    _counters.Add(counter.TokenizerId, counter);
+                }
+
+                return counter;
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException
                 or ArgumentException or JsonException or InvalidOperationException or KeyNotFoundException)
             {
                 return null;
@@ -96,13 +113,22 @@ internal sealed partial class OllamaQwenTokenizer
         {
             string blobs = Path.GetFullPath(Path.Combine(root, "blobs"));
 
-            string name = Path.Combine(root, "manifests-v2", "ollama.com", modelNamespace, modelName, tag);
+            string registry = Path.Combine(root, "manifests-v2", "ollama.com");
+
+            string modelDirectory = Path.Combine(registry, modelNamespace, modelName);
+
+            string name = Path.Combine(modelDirectory, tag);
 
             if (File.ResolveLinkTarget(name, returnFinalTarget: false) is FileInfo manifest
                 && manifest.DirectoryName == blobs
-                && manifest.Name.Length == 71 && manifest.Name.StartsWith("sha256-", StringComparison.Ordinal)
-                && !manifest.Name.AsSpan(7).ContainsAnyExcept("0123456789abcdef")
-                && manifest.Exists)
+                && manifest.Name.StartsWith("sha256-", StringComparison.Ordinal)
+                && IsSha256Digest(manifest.Name.AsSpan(7))
+                && manifest.Exists
+                && (manifest.Name.AsSpan(7).Equals(GgufManifestDigest, StringComparison.Ordinal)
+                    ? HasExactEntry(registry, modelNamespace)
+                        && HasExactEntry(Path.Combine(registry, modelNamespace), modelName)
+                        && HasExactEntry(modelDirectory, tag)
+                    : model.All(static c => !char.IsAsciiLetterUpper(c))))
             {
                 return manifest;
             }
@@ -115,41 +141,139 @@ internal sealed partial class OllamaQwenTokenizer
         return null;
     }
 
-    private bool IsQualifiedManifest(FileInfo manifest)
+    private static bool HasExactEntry(string directory, string name) =>
+        Directory.EnumerateFileSystemEntries(directory, name)
+            .Any(path => string.Equals(Path.GetFileName(path), name, StringComparison.Ordinal));
+
+    private ManifestProfile? FindQualifiedManifest(string model)
     {
-        if (Volatile.Read(ref _lastManifest) is { } cached && cached.Path == manifest.FullName)
+        if (FindManifest(model) is not { } manifest)
         {
-            return cached.Qualified;
+            return null;
+        }
+
+        if (Volatile.Read(ref _lastManifest) is { } cached && cached.TagManifestPath == manifest.FullName)
+        {
+            return cached;
         }
 
         lock (_loadLock)
         {
-            if (_lastManifest is { } resolved && resolved.Path == manifest.FullName)
+            if (_lastManifest is { } resolved && resolved.TagManifestPath == manifest.FullName)
             {
-                return resolved.Qualified;
+                return resolved;
             }
 
             try
             {
-                // Authenticate the content-addressed manifest before using its layer declarations.
-                if (ReadPinned(manifest.FullName, ManifestMaxBytes, manifest.Name[7..]) is not { } manifestBytes)
+                string digest = manifest.Name[7..];
+
+                if (ReadPinned(manifest.FullName, ManifestMaxBytes, digest) is not { } manifestBytes)
                 {
-                    return false;
+                    return null;
                 }
 
-                bool qualified = UsesQualifiedTemplate(manifestBytes);
+                ManifestProfile? profile = digest == GgufManifestDigest
+                    ? UsesQualifiedGgufManifest(manifestBytes) ? new(manifest.FullName, digest, GgufEncodingId) : null
+                    : ReadMlxManifest(manifest, digest, manifestBytes);
 
-                Volatile.Write(ref _lastManifest, new(manifest.FullName, qualified));
+                if (profile is not null)
+                {
+                    Volatile.Write(ref _lastManifest, profile);
+                }
 
-                return qualified;
+                return profile;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
                 or ArgumentException or JsonException or InvalidOperationException or KeyNotFoundException)
             {
-                return false;
+                return null;
             }
         }
     }
+
+    private static ManifestProfile? ReadMlxManifest(FileInfo manifest, string digest, byte[] manifestBytes)
+    {
+        using JsonDocument document = JsonDocument.Parse(manifestBytes, ManifestJsonOptions);
+
+        JsonElement root = document.RootElement;
+
+        if (root.GetProperty("mediaType").GetString() != ManifestListMediaType)
+        {
+            return QualifyMlxManifest(manifest.FullName, digest, root);
+        }
+
+        if (!IsManifestVersionTwo(root)
+            || FindMlxDescriptor(root.GetProperty("manifests")) is not { } descriptor
+            || ReadPinned(Path.Combine(manifest.DirectoryName!, $"sha256-{descriptor.Digest}"),
+                descriptor.Length ?? ManifestMaxBytes, descriptor.Digest) is not { } childBytes
+            || descriptor.Length is int declaredLength && childBytes.Length != declaredLength)
+        {
+            return null;
+        }
+
+        using JsonDocument child = JsonDocument.Parse(childBytes, ManifestJsonOptions);
+
+        // The management API reports the digest of the selected child manifest.
+        return IsManifestVersionTwo(child.RootElement)
+            ? QualifyMlxManifest(manifest.FullName, descriptor.Digest, child.RootElement)
+            : null;
+    }
+
+    private static MlxDescriptor? FindMlxDescriptor(JsonElement manifests)
+    {
+        MlxDescriptor? match = null;
+
+        HashSet<string> digests = new(StringComparer.Ordinal);
+
+        foreach (JsonElement descriptor in manifests.EnumerateArray())
+        {
+            string? digest = descriptor.GetProperty("digest").GetString();
+
+            string? runner = descriptor.GetProperty("runner").GetString();
+
+            string? format = descriptor.GetProperty("format").GetString();
+
+            if (digest is null || !digest.StartsWith("sha256:", StringComparison.Ordinal) || !IsSha256Digest(digest.AsSpan(7))
+                || string.IsNullOrWhiteSpace(runner) || string.IsNullOrWhiteSpace(format)
+                || descriptor.GetProperty("mediaType").GetString() != ManifestMediaType || !digests.Add(digest))
+            {
+                return null;
+            }
+
+            int? length = null;
+
+            if (descriptor.TryGetProperty("size", out JsonElement size))
+            {
+                if (!size.TryGetInt32(out int value) || value <= 0)
+                {
+                    return null;
+                }
+
+                length = value;
+            }
+
+            if (runner != "mlx" || format != "safetensors")
+            {
+                continue;
+            }
+
+            if (match is not null || length is > ManifestMaxBytes)
+            {
+                return null;
+            }
+
+            match = new(digest[7..], length);
+        }
+
+        return match;
+    }
+
+    private static bool IsManifestVersionTwo(JsonElement root) =>
+        root.GetProperty("schemaVersion").TryGetInt32(out int version) && version == 2;
+
+    private static bool IsSha256Digest(ReadOnlySpan<char> digest) =>
+        digest.Length == 64 && !digest.ContainsAnyExcept("0123456789abcdef");
 
     private static bool TryParseTag(string model, out string modelNamespace, out string modelName, out string tag)
     {
@@ -170,21 +294,29 @@ internal sealed partial class OllamaQwenTokenizer
     private static bool IsModelSegment(string segment) =>
         segment.Length is > 0 and <= 128
         && char.IsAsciiLetterOrDigit(segment[0])
-        && segment.All(static c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-' or '_' or '.');
+        && segment.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
-    private static bool UsesQualifiedTemplate(byte[] manifest)
+    private static ManifestProfile? QualifyMlxManifest(string path, string digest, JsonElement root)
     {
-        using JsonDocument document = JsonDocument.Parse(manifest);
-
-        JsonElement root = document.RootElement;
-
-        if (root.GetProperty("mediaType").GetString() != "application/vnd.docker.distribution.manifest.v2+json"
+        if (root.GetProperty("mediaType").GetString() != ManifestMediaType
             || root.GetProperty("runner").GetString() != "mlx"
             || root.GetProperty("format").GetString() != "safetensors")
         {
-            return false;
+            return null;
         }
 
+        if (digest == OrnithManifestDigest)
+        {
+            return UsesQualifiedOrnithManifest(root) ? new(path, digest, OrnithEncodingId) : null;
+        }
+
+        return UsesQualifiedMlxLayers(root, TokenizerDigest, TokenizerConfigDigest, PromptTemplateDigest)
+            ? new(path, digest, EncodingId) : null;
+    }
+
+    private static bool UsesQualifiedMlxLayers(
+        JsonElement root, string tokenizerDigest, string tokenizerConfigDigest, string? promptTemplateDigest)
+    {
         bool tokenizer = false;
 
         bool tokenizerConfig = false;
@@ -201,7 +333,7 @@ internal sealed partial class OllamaQwenTokenizer
 
             if (name == "tokenizer.json")
             {
-                if (tokenizer || mediaType != "application/vnd.ollama.image.json" || digest != $"sha256:{TokenizerDigest}")
+                if (tokenizer || mediaType != "application/vnd.ollama.image.json" || digest != $"sha256:{tokenizerDigest}")
                 {
                     return false;
                 }
@@ -211,7 +343,7 @@ internal sealed partial class OllamaQwenTokenizer
 
             if (name == "tokenizer_config.json")
             {
-                if (tokenizerConfig || mediaType != "application/vnd.ollama.image.json" || digest != $"sha256:{TokenizerConfigDigest}")
+                if (tokenizerConfig || mediaType != "application/vnd.ollama.image.json" || digest != $"sha256:{tokenizerConfigDigest}")
                 {
                     return false;
                 }
@@ -221,7 +353,7 @@ internal sealed partial class OllamaQwenTokenizer
 
             if (mediaType == "application/vnd.ollama.image.template")
             {
-                if (promptTemplate || digest != $"sha256:{PromptTemplateDigest}")
+                if (promptTemplate || promptTemplateDigest is null || digest != $"sha256:{promptTemplateDigest}")
                 {
                     return false;
                 }
@@ -235,7 +367,7 @@ internal sealed partial class OllamaQwenTokenizer
             }
         }
 
-        return tokenizer && tokenizerConfig && promptTemplate;
+        return tokenizer && tokenizerConfig && (promptTemplateDigest is null || promptTemplate);
     }
 
     private static InferenceTextCounter? Load(string blobs)
@@ -248,6 +380,11 @@ internal sealed partial class OllamaQwenTokenizer
             return null;
         }
 
+        return LoadJsonTokenizer(EncodingId, bytes);
+    }
+
+    private static InferenceTextCounter LoadJsonTokenizer(string tokenizerId, byte[] bytes)
+    {
         using JsonDocument document = JsonDocument.Parse(bytes);
 
         JsonElement model = document.RootElement.GetProperty("model");
@@ -270,7 +407,7 @@ internal sealed partial class OllamaQwenTokenizer
 
         BpeTokenizer tokenizer = BpeTokenizer.Create(vocabulary, merges);
 
-        return new InferenceTextCounter(text => CountText(tokenizer, text));
+        return new InferenceTextCounter(tokenizerId, text => CountText(tokenizer, text));
     }
 
     private static byte[]? ReadPinned(string path, int maxBytes, string digest)
@@ -299,30 +436,45 @@ internal sealed partial class OllamaQwenTokenizer
         }
     }
 
-    private static int CountText(BpeTokenizer tokenizer, string text)
+    private static int CountText(BpeTokenizer tokenizer, string text, bool countNonAsciiByBytes = false)
     {
-        string normalized;
-
-        try
+        if (!countNonAsciiByBytes)
         {
-            normalized = text.Normalize(NormalizationForm.FormC);
-        }
-        catch (ArgumentException)
-        {
-            return Encoding.UTF8.GetByteCount(text);
+            try
+            {
+                text = text.Normalize(NormalizationForm.FormC);
+            }
+            catch (ArgumentException)
+            {
+                return Encoding.UTF8.GetByteCount(text);
+            }
         }
 
-        // .NET's regex Unicode categories operate on UTF-16. A supplementary scalar may split
-        // a Qwen regex match differently, so count that match by bytes for conservative admission.
+        string regexInput = text;
+
+        int[]? sourceOffsets = null;
+
+        if (!countNonAsciiByBytes && text.AsSpan().ContainsAnyInRange('\ud800', '\udfff'))
+        {
+            if (ProjectScalarCategories(text, out sourceOffsets) is not { } projected)
+            {
+                return Encoding.UTF8.GetByteCount(text);
+            }
+
+            regexInput = projected;
+        }
+
         int count = 0;
 
-        foreach (ValueMatch match in Pretokenizer().EnumerateMatches(normalized))
+        foreach (ValueMatch match in Pretokenizer().EnumerateMatches(regexInput))
         {
-            ReadOnlySpan<char> span = normalized.AsSpan(match.Index, match.Length);
+            ReadOnlySpan<char> span = sourceOffsets is null
+                ? text.AsSpan(match.Index, match.Length)
+                : text.AsSpan(sourceOffsets[match.Index]..sourceOffsets[match.Index + match.Length]);
 
             byte[] bytes = Encoding.UTF8.GetBytes(span.ToString());
 
-            if (span.ContainsAnyInRange('\ud800', '\udfff'))
+            if (countNonAsciiByBytes && span.ContainsAnyExceptInRange('\0', '\x7f'))
             {
                 count += bytes.Length;
 
@@ -343,6 +495,46 @@ internal sealed partial class OllamaQwenTokenizer
         return count;
     }
 
+    private static string? ProjectScalarCategories(string text, out int[] sourceOffsets)
+    {
+        char[] projection = GC.AllocateUninitializedArray<char>(text.Length);
+
+        sourceOffsets = GC.AllocateUninitializedArray<int>(text.Length + 1);
+
+        int source = 0;
+
+        int target = 0;
+
+        while (source < text.Length)
+        {
+            if (Rune.DecodeFromUtf16(text.AsSpan(source), out Rune rune, out int consumed) != OperationStatus.Done)
+            {
+                return null;
+            }
+
+            sourceOffsets[target] = source;
+
+            projection[target++] = rune.IsBmp ? (char)rune.Value : RegexCategoryRepresentative(rune);
+
+            source += consumed;
+        }
+
+        sourceOffsets[target] = source;
+
+        return new string(projection, 0, target);
+    }
+
+    // The pinned pretokenizer tests L, M, N, whitespace and ASCII literals. One BMP character per
+    // scalar preserves those boundaries, including the optional single-character word prefix.
+    private static char RegexCategoryRepresentative(Rune rune) => Rune.GetUnicodeCategory(rune) switch
+    {
+        UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter or UnicodeCategory.TitlecaseLetter
+            or UnicodeCategory.ModifierLetter or UnicodeCategory.OtherLetter => '\u4e00',
+        UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark => '\u0301',
+        UnicodeCategory.DecimalDigitNumber or UnicodeCategory.LetterNumber or UnicodeCategory.OtherNumber => '0',
+        _ => Rune.IsWhiteSpace(rune) ? '\u00a0' : '!',
+    };
+
     private static char[] CreateByteAlphabet()
     {
         char[] alphabet = new char[256];
@@ -361,5 +553,7 @@ internal sealed partial class OllamaQwenTokenizer
     [GeneratedRegex(@"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+", RegexOptions.CultureInvariant)]
     private static partial Regex Pretokenizer();
 
-    private sealed record ManifestProfile(string Path, bool Qualified);
+    private sealed record ManifestProfile(string TagManifestPath, string Digest, string TokenizerId);
+
+    private sealed record MlxDescriptor(string Digest, int? Length);
 }

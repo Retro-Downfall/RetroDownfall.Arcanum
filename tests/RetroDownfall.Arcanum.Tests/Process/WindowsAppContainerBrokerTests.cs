@@ -123,6 +123,76 @@ public sealed class WindowsAppContainerBrokerTests : IDisposable
         Assert.Contains("broker-one-slot", result.Stdout.Text, StringComparison.Ordinal);
     }
 
+    [SkippableFact]
+    [SupportedOSPlatform("windows")]
+    public async Task Read_only_command_can_read_the_workspace_but_cannot_write_or_spawn()
+    {
+        string executable = RequirePublishedExecutable();
+
+        File.WriteAllText(Path.Combine(_workspace, "source.txt"), "read-only-source");
+
+        Assert.True(ChildProcessSandboxRoots.TryForReadOnlyExecuteCommand(_workspace, out ChildProcessSandboxRequest? request));
+
+        Assert.NotNull(request);
+
+        using IDisposable broker = ChildProcessFilesystemJail.UseWindowsBrokerExecutableForTests(executable);
+
+        CappedChildProcessRunResult read = await RunAsync("type", "source.txt");
+
+        Assert.True(read.Outcome == CappedChildProcessOutcome.Completed && read.ExitCode == 0, Describe(read));
+
+        Assert.Contains("read-only-source", read.Stdout.Text, StringComparison.Ordinal);
+
+        CappedChildProcessRunResult write = await RunAsync("echo denied>forbidden.txt");
+
+        Assert.True(write.Outcome == CappedChildProcessOutcome.Completed && write.ExitCode != 0, Describe(write));
+
+        Assert.DoesNotContain("sandbox-exec:", write.Stderr.Text, StringComparison.Ordinal);
+
+        Assert.False(File.Exists(Path.Combine(_workspace, "forbidden.txt")));
+
+        CappedChildProcessRunResult fork = await RunAsync("cmd", "/d", "/c", "echo", "nested-child");
+
+        Assert.True(fork.Outcome == CappedChildProcessOutcome.Completed && fork.ExitCode != 0, Describe(fork));
+
+        Assert.DoesNotContain("sandbox-exec:", fork.Stderr.Text, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("nested-child", fork.Stdout.Text, StringComparison.Ordinal);
+
+        Task<CappedChildProcessRunResult> RunAsync(params string[] arguments)
+        {
+            ProcessStartInfo start = new()
+            {
+                FileName = Path.Combine(global::System.Environment.SystemDirectory, "cmd.exe"),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                WorkingDirectory = _workspace,
+            };
+
+            start.ArgumentList.Add("/d");
+
+            start.ArgumentList.Add("/c");
+
+            foreach (string argument in arguments)
+            {
+                start.ArgumentList.Add(argument);
+            }
+
+            return CappedChildProcessRunner.RunAsync(
+                start,
+                ChildProcessEnvironmentProfile.ReadOnlyToolExec,
+                16_384,
+                TimeSpan.FromSeconds(20),
+                new ResourceLimits(MaxProcessCount: 1),
+                new ProcessResourceLimiter(),
+                CancellationToken.None,
+                request,
+                NullLogger.Instance);
+        }
+    }
+
     /// <summary>
     /// Proves the target is confined, not merely started. The probe directory is granted to the current
     /// user alone and lies outside every granted root, so a medium-integrity child of the same user reads

@@ -27,6 +27,8 @@ public sealed class DciRegressionSuiteTests
 
         "ModelTokenEstimatorWireTests",
 
+        "OllamaQwenTokenizerManifestTests",
+
         "PromptCachePlannerTests",
 
         "SystemPromptBuilderResonanceTests",

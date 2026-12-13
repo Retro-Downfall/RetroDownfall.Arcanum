@@ -7,7 +7,7 @@ internal static class CoreSchemaVersionFortyFixture
     internal const string PublishedFingerprint = "FEEE1C2184FD0748760F91F4121FD675E2C977FFC406B609A6FD0E58FFE97E59";
 
     internal static IReadOnlyList<GrimoireSchemaObject> Objects { get; } =
-        [.. GrimoireSchemaCatalog.CoreObjects.Where(item => item.Name is not
+        [.. CoreSchemaVersionFortyTwoFixture.Objects.Where(item => item.Name is not
             ("session_tool_invocations" or "session_tool_invocations_guard_update" or "session_recovery_checkpoints"
                 or "session_recovery_checkpoints_guard_update" or "idx_session_recovery_checkpoints_pending"))];
 

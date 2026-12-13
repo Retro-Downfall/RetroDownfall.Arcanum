@@ -54,9 +54,17 @@ internal static class TestCredentialStorePolicy
         string? testHome = global::System.Environment.GetEnvironmentVariable(TestHomeVariable);
         string? optIn = global::System.Environment.GetEnvironmentVariable(InMemoryOptInVariable);
 
-        return IsEnabled(environmentName, testHome, optIn)
-            ? new InMemoryOsCredentialStore()
-            : new OsCredentialStore();
+        if (!string.Equals(optIn, "1", StringComparison.Ordinal))
+        {
+            return new OsCredentialStore();
+        }
+
+        if (!IsEnabled(environmentName, testHome, optIn))
+        {
+            throw new InvalidTestCredentialIsolationException();
+        }
+
+        return new InMemoryOsCredentialStore();
     }
 
     internal static bool IsEnabled(
@@ -131,3 +139,9 @@ internal static class TestCredentialStorePolicy
         }
     }
 }
+
+internal sealed class InvalidTestCredentialIsolationException()
+    : InvalidOperationException(
+        "ARCANUM_TEST_IN_MEMORY_CREDENTIALS=1 requires the Testing host environment and an existing "
+        + "absolute, non-linked ARCANUM_TEST_HOME beneath the process temporary directory's "
+        + "arcanum-tests folder. For CLI launches set DOTNET_ENVIRONMENT and ASPNETCORE_ENVIRONMENT to Testing.");

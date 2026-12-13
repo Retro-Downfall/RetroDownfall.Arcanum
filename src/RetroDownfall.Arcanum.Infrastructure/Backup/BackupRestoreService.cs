@@ -44,7 +44,8 @@ internal sealed partial class BackupRestoreService : IBackupRestoreService
 
     private readonly ISecretStore _secretStore;
 
-    private readonly Func<IBackupService>? _safetyBackupFactory;
+    private readonly Func<BackupCreateRequest, ReadOnlyMemory<char>, CancellationToken, Task<BackupCreateResult>>?
+        _createSafetyBackup;
 
     private readonly TimeProvider _timeProvider;
 
@@ -70,7 +71,7 @@ internal sealed partial class BackupRestoreService : IBackupRestoreService
         BackupStatePaths paths,
         BackupArchiveCodec codec,
         ISecretStore secretStore,
-        Func<IBackupService>? safetyBackupFactory,
+        Func<BackupCreateRequest, ReadOnlyMemory<char>, CancellationToken, Task<BackupCreateResult>>? createSafetyBackup,
         TimeProvider timeProvider,
         GrimoireSchemaInstaller schemaInstaller,
         IMemoryErasureKeyProvider erasureKeys,
@@ -83,7 +84,7 @@ internal sealed partial class BackupRestoreService : IBackupRestoreService
 
         _secretStore = secretStore;
 
-        _safetyBackupFactory = safetyBackupFactory;
+        _createSafetyBackup = createSafetyBackup;
 
         _timeProvider = timeProvider;
 
@@ -640,7 +641,7 @@ internal sealed partial class BackupRestoreService : IBackupRestoreService
         bool safetyBackupPlanned =
             request.ConflictMode == BackupRestoreConflictMode.ReplaceInstallation
             && request.CreateSafetyBackup
-            && _safetyBackupFactory is not null
+            && _createSafetyBackup is not null
             && File.Exists(_paths.DatabasePath);
 
         if (request.ConflictMode == BackupRestoreConflictMode.ReplaceInstallation
@@ -1178,7 +1179,7 @@ internal sealed partial class BackupRestoreService : IBackupRestoreService
                         covenantTopology)
                     is { IsFailure: true } advanced)
             {
-                return Rejected(operationId, effectivePlan, phases, [Issue(advanced.Error)]);
+                return Rejected(operationId, effectivePlan, phases, [Issue(advanced.Error)], safetyBackupPath);
             }
 
             // Displaced until the commit's own outcome proves otherwise. The commit catches only I/O and
@@ -1580,7 +1581,8 @@ internal sealed partial class BackupRestoreService : IBackupRestoreService
                         "backup.restore_failed",
                         "The restore failed before any destructive step; the current installation is "
                         + "unchanged. Diagnostics: " + exception.GetType().Name),
-                ]);
+                ],
+                safetyBackupPath);
         }
         finally
         {
@@ -2741,7 +2743,7 @@ internal sealed partial class BackupRestoreService : IBackupRestoreService
         ReadOnlyMemory<char> recoveryPassphrase,
         CancellationToken cancellationToken)
     {
-        if (_safetyBackupFactory is null)
+        if (_createSafetyBackup is null)
         {
             return null;
         }
@@ -2755,15 +2757,7 @@ internal sealed partial class BackupRestoreService : IBackupRestoreService
             path,
             Overwrite: false);
 
-        IBackupService safetyBackups = _safetyBackupFactory();
-
-        // The passphrase is the restored archive's own, chosen before any creation floor and not the
-        // operator's to change now, so the physical service takes it through its internal safety path.
-        // Any other IBackupService is a stand-in and takes the ordinary, floor-enforcing one.
-        return await (safetyBackups is BackupService physical
-                ? physical.CreateSafetyBackupAsync(request, recoveryPassphrase, cancellationToken)
-                : safetyBackups.CreateAsync(request, recoveryPassphrase, cancellationToken))
-            .ConfigureAwait(false);
+        return await _createSafetyBackup(request, recoveryPassphrase, cancellationToken).ConfigureAwait(false);
     }
 
     private string ResolveDestinationRoot(
@@ -3080,14 +3074,15 @@ internal sealed partial class BackupRestoreService : IBackupRestoreService
         Guid operationId,
         BackupRestorePlan plan,
         List<BackupRestorePhaseRecord> phases,
-        IReadOnlyList<BackupVerifyIssue> issues) =>
+        IReadOnlyList<BackupVerifyIssue> issues,
+        string? safetyBackupPath = null) =>
         new(
             BackupRestoreStatus.Rejected,
             plan.ArchivePath,
             operationId,
             plan.ConflictMode,
             plan.DestinationRoot,
-            SafetyBackupPath: null,
+            safetyBackupPath,
             plan,
             Manifest: null,
             Reconciliation: null,

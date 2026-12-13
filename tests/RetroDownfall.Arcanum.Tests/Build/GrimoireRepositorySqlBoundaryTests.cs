@@ -14,10 +14,10 @@ public sealed class GrimoireRepositorySqlBoundaryTests
             // transaction. The connection lifecycle and busy-timeout PRAGMAs belong to it.
             ["CampaignRepository.cs"] =
             [
-                new("AddAsync", "GetDbConnection", 1),
-                new("AddAsync", "OpenConnectionAsync", 1),
-                new("AddAsync", "CloseAsync", 1),
-                new("AddAsync", "CloseConnectionAsync", 1),
+                new("WriteRegistrationAsync", "GetDbConnection", 1),
+                new("WriteRegistrationAsync", "OpenConnectionAsync", 1),
+                new("WriteRegistrationAsync", "CloseAsync", 1),
+                new("WriteRegistrationAsync", "CloseConnectionAsync", 1),
                 new("AddWithinImmediateTransactionAsync", "BeginTransaction", 1),
                 new("ReadBusyTimeout", "CreateCommand", 1),
                 new("SetBusyTimeout", "CreateCommand", 1),

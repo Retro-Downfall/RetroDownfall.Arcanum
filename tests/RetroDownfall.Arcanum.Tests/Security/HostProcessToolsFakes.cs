@@ -294,8 +294,10 @@ internal sealed class FakeHostProcessToolsEnvironmentProbe : IHostProcessToolsEn
 
     internal bool CovenantOpenedInThisProcess { get; set; }
 
+    internal bool UnrestrictedToolsOptIn { get; set; }
+
     public HostProcessToolsTransitionEnvironment Read() =>
-        new(Edition, EscapeHatchOptIn, CovenantOpenedInThisProcess);
+        new(Edition, EscapeHatchOptIn, CovenantOpenedInThisProcess, UnrestrictedToolsOptIn);
 }
 
 /// <summary>An installation lock that is either free or held by somebody else.</summary>

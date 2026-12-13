@@ -2,6 +2,8 @@ using System.Buffers;
 
 using System.Buffers.Binary;
 
+using System.Buffers.Text;
+
 using System.Security.Cryptography;
 
 using System.Text;
@@ -205,9 +207,9 @@ public sealed class BackupArchiveCodec
 
         byte[] key = DeriveKey(passphrase.Span, salt, _options.KdfIterations);
 
-        string tempPath = Path.Combine(
-            temporaryDirectory,
-            "." + Path.GetFileName(fullDestinationPath) + ".tmp." + Guid.NewGuid().ToString("N"));
+        // Self-verification stages more files beside this archive, so keep each private name
+        // independent of the operator's destination basename.
+        string tempPath = Path.Combine(temporaryDirectory, ".archive.tmp." + Guid.NewGuid().ToString("N"));
 
         OwnedTemporaryFile? temporaryArchive = null;
 
@@ -474,7 +476,7 @@ public sealed class BackupArchiveCodec
 
             extraction = CreateProtectedTemporaryDirectory(
                 scratchDirectory,
-                ".arcanum-backup-verify-");
+                ".verify-");
 
             ExtractedPayload extracted = await ExtractPayloadAsync(
                 payload.Path,
@@ -1452,7 +1454,7 @@ public sealed class BackupArchiveCodec
 
         string payloadPath = Path.Combine(
             scratchDirectory,
-            "." + Path.GetFileName(archivePath) + ".payload.tmp." + Guid.NewGuid().ToString("N"));
+            ".archive.payload.tmp." + Guid.NewGuid().ToString("N"));
 
         OwnedTemporaryFile? payload = null;
 
@@ -2157,7 +2159,8 @@ public sealed class BackupArchiveCodec
         string parent,
         string prefix)
     {
-        string path = Path.Combine(parent, prefix + Guid.NewGuid().ToString("N"));
+        // Leave room for the extracted database's KDF and SQLite sidecars beneath a safety backup.
+        string path = Path.Combine(parent, prefix + Base64Url.EncodeToString(Guid.NewGuid().ToByteArray()));
 
         return OwnedTemporaryDirectory.Create(path);
     }

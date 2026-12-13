@@ -213,7 +213,9 @@ public sealed class ArcanumSpellScriptTool : AIFunction
             return await refusal.ConfigureAwait(false);
         }
 
-        if (!HostProcessToolPolicy.AreAllowed(ArcanumEnvironment.ResolveEdition(_configuredEdition)))
+        bool unrestricted = HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution;
+
+        if (!unrestricted && !HostProcessToolPolicy.AreAllowed(ArcanumEnvironment.ResolveEdition(_configuredEdition)))
         {
             return HostProcessToolPolicy.DeniedMessage;
         }
@@ -346,24 +348,26 @@ public sealed class ArcanumSpellScriptTool : AIFunction
             return "run_script: resolved path leaves the spell scripts directory; request rejected.";
         }
 
-        ResourceLimits? resourceLimits = _sanctumGuard is null
+        ResourceLimits? resourceLimits = unrestricted || _sanctumGuard is null
             ? null
             : await _sanctumGuard
                 .GetEffectiveResourceLimitsForWorkspaceAsync(SanctumLookupRoot, cancellationToken)
                 .ConfigureAwait(false);
 
-        SanctumChildProcessBoundary? boundary = _sanctumGuard is null
+        SanctumChildProcessBoundary? boundary = unrestricted || _sanctumGuard is null
             ? null
             : await _sanctumGuard
                 .GetChildProcessBoundaryForWorkspaceAsync(SanctumLookupRoot, cancellationToken)
                 .ConfigureAwait(false);
 
-        ChildProcessSandboxRequest sandboxRequest = ChildProcessSandboxRoots.ForSpellScript(
-            _scriptsRootsFull,
-            _campaignWorkspaceRoot,
-            boundary?.AllowedPaths,
-            _allowUnsandboxedToolChildren,
-            windowsPathBoundaryRequired: boundary?.PathBoundaryRequired == true);
+        ChildProcessSandboxRequest? sandboxRequest = unrestricted
+            ? null
+            : ChildProcessSandboxRoots.ForSpellScript(
+                _scriptsRootsFull,
+                _campaignWorkspaceRoot,
+                boundary?.AllowedPaths,
+                _allowUnsandboxedToolChildren,
+                windowsPathBoundaryRequired: boundary?.PathBoundaryRequired == true);
 
         // No Sanctum context (resourceLimits null) leaves resource-limit enforcement skipped for
         // this invocation rather than applying an unconfigured default, so the wall-clock ceiling is
@@ -379,7 +383,7 @@ public sealed class ArcanumSpellScriptTool : AIFunction
             _toolOutputCapBytes,
             processTimeout,
             resourceLimits,
-            _resourceLimiter,
+            unrestricted ? null : _resourceLimiter,
             cancellationToken,
             sandboxRequest,
             _logger,

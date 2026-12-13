@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 using RetroDownfall.Arcanum.Api.Intelligence;
 using RetroDownfall.Arcanum.Api.Intelligence.TurnEngine;
 using RetroDownfall.Arcanum.Api.Serialization;
@@ -329,6 +331,105 @@ public sealed partial class WizardIntelligenceProviderTests
         Assert.Equal("notDispatched", evidence.GetProperty("effect").GetString());
 
         Assert.Equal(0, evidence.GetProperty("toolIndex").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Closed_empty_mcp_schema_rejects_extra_arguments_and_allows_a_corrected_call(bool streaming)
+    {
+        using ArcanumTestHomeScope home = new("closed-mcp-arguments");
+
+        const string name = "python_test";
+
+        using JsonDocument schema = JsonDocument.Parse("""{"type":"object","properties":{},"additionalProperties":false}""");
+
+        await using NoArgumentCheckClient client = new();
+
+        FakeMcpConnectionManager mcp = new();
+
+        mcp.Tools.Add(new McpBridgeTool(name, "Run the public tests.", schema.RootElement, client, 4096, reportsReadOnly: true));
+
+        ScriptingChatClient chat = new();
+
+        Dictionary<string, object?> invalid = new() { ["raw"] = string.Empty };
+
+        var wizard = CreateWizard(chat, mcp: mcp);
+
+        var request = WorkspaceOutcomeRequest(_workspace.Root);
+
+        TurnFailureEvidence failure;
+
+        if (streaming)
+        {
+            chat.EnqueueStreamToolCall(name, "invalid-check", invalid);
+
+            chat.EnqueueStreamToolCall(name, "corrected-check");
+
+            chat.EnqueueStreamTokens("finished");
+
+            var frames = await CollectStreamAsync(wizard, request);
+
+            var invalidResult = Assert.Single(frames, frame => frame.Type == IntelligenceEventType.ToolResult
+                && frame.ToolCall?.CallId == "invalid-check");
+
+            failure = Assert.IsType<TurnFailureEvidence>(invalidResult.FailureEvidence);
+
+            var correctedResult = Assert.Single(frames, frame => frame.Type == IntelligenceEventType.ToolResult
+                && frame.ToolCall?.CallId == "corrected-check");
+
+            Assert.Contains("Public checks passed.", correctedResult.Data!, StringComparison.Ordinal);
+
+            Assert.Equal("finished", Assert.Single(frames, frame => frame.Type == IntelligenceEventType.Result).Message);
+        }
+        else
+        {
+            chat.EnqueueToolCall(name, "invalid-check", invalid);
+
+            chat.EnqueueToolCall(name, "corrected-check");
+
+            chat.EnqueueText("finished");
+
+            var result = await wizard.ExecutePromptAsync(request, InvocationContexts.AttendedSession(), CancellationToken.None);
+
+            Assert.True(result.IsSuccess);
+
+            Assert.Equal("finished", result.Value.Text);
+
+            failure = Assert.Single(result.Value.ToolFailures ?? []);
+        }
+
+        Assert.Equal(TurnFailurePhase.ToolArguments, failure.Phase);
+
+        Assert.Equal(TurnEffectState.NotDispatched, failure.Effect);
+
+        Assert.Equal(TurnRecoveryAction.CorrectArguments, failure.NextAction);
+
+        Assert.Equal(name, failure.ToolName);
+
+        Assert.Equal(0, Assert.Single(client.DispatchedArgumentCounts));
+    }
+
+    private sealed class NoArgumentCheckClient : IMcpClient
+    {
+        public List<int> DispatchedArgumentCounts { get; } = [];
+
+        public Task InitializeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<IReadOnlyList<McpBridgeTool>> GetToolsAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<CallToolResult> CallToolAsync(string toolName, IReadOnlyDictionary<string, object?> arguments,
+            TimeSpan? requestTimeout = null, CancellationToken cancellationToken = default)
+        {
+            DispatchedArgumentCounts.Add(arguments.Count);
+
+            return arguments.Count != 0
+                ? Task.FromException<CallToolResult>(new McpProtocolException("The tool takes no arguments.", McpErrorCode.InvalidParams))
+                : Task.FromResult(new CallToolResult { Content = [new TextContentBlock { Text = "Public checks passed." }] });
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class NativePatchObservationFunction(TrustedStructuredToolResult result) : AIFunction

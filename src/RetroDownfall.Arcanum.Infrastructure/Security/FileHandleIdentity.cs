@@ -1193,6 +1193,21 @@ internal static partial class FileHandleIdentityInterop
 
         try
         {
+            // The managed move into a private quarantine can succeed even when the raw Win32
+            // metadata call needs an extended path to open the relocated file. Preserve the
+            // no-follow flags and use the normalized DOS or UNC spelling for that native call.
+            string fullPath = Path.GetFullPath(path);
+
+            if (fullPath.Length >= 260
+                && !fullPath.StartsWith(WindowsExtendedPathPrefix, StringComparison.Ordinal)
+                && !fullPath.StartsWith(@"\\.\", StringComparison.Ordinal)
+                && !fullPath.StartsWith(@"\??\", StringComparison.Ordinal))
+            {
+                path = fullPath.StartsWith(@"\\", StringComparison.Ordinal)
+                    ? WindowsExtendedUncPrefix + fullPath[2..]
+                    : WindowsExtendedPathPrefix + fullPath;
+            }
+
             using SafeFileHandle handle = CreateFile(
                 path,
                 FileReadAttributes,

@@ -151,6 +151,8 @@ public sealed class ContextCommands(
 
             preparedContext: null,
 
+            verifyCodingChanges: false,
+
             cancellationToken);
 
     internal Task<int> PreviewRun(
@@ -189,6 +191,8 @@ public sealed class ContextCommands(
         InferenceFlagBinder.Parsed? inferenceFlags,
 
         CliEffectiveContext preparedContext,
+
+        bool verifyCodingChanges,
 
         CancellationToken cancellationToken)
 
@@ -229,6 +233,8 @@ public sealed class ContextCommands(
 
             preparedContext,
 
+            verifyCodingChanges,
+
             cancellationToken);
 
     private async Task<int> PreviewCore(
@@ -267,6 +273,8 @@ public sealed class ContextCommands(
         InferenceFlagBinder.Parsed? inferenceFlags,
 
         CliEffectiveContext? preparedContext,
+
+        bool verifyCodingChanges,
 
         CancellationToken cancellationToken)
 
@@ -380,7 +388,9 @@ public sealed class ContextCommands(
 
             PresencePenalty: inferenceFlags?.PresencePenalty,
 
-            FrequencyPenalty: inferenceFlags?.FrequencyPenalty);
+            FrequencyPenalty: inferenceFlags?.FrequencyPenalty,
+
+            VerifyCodingChanges: verifyCodingChanges);
 
         Result<ContextPreviewResult> response = await apiClient
 

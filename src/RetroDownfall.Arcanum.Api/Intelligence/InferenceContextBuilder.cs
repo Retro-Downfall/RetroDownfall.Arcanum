@@ -336,6 +336,11 @@ public sealed class InferenceContextBuilder(
             context.ReservedAnswerTokens,
             context.ReservedReasoningTokens);
 
+        if (afterTokens >= totalTokens)
+        {
+            return (false, chatMessages);
+        }
+
         if (afterTokens > effectiveLimit)
         {
 

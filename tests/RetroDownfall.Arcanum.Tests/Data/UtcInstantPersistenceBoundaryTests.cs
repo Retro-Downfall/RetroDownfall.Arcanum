@@ -911,6 +911,7 @@ public sealed class UtcInstantPersistenceBoundaryTests(ITestOutputHelper output)
             "src/RetroDownfall.Arcanum.Infrastructure/Lexicon/LexiconService.cs",
             "src/RetroDownfall.Arcanum.Infrastructure/Memory/MemoryErasureExposure.cs",
             "src/RetroDownfall.Arcanum.Infrastructure/Memory/SagaMemoryReviewService.cs",
+            "src/RetroDownfall.Arcanum.Infrastructure/Repositories/CampaignRootRegistration.cs",
             "src/RetroDownfall.Arcanum.Infrastructure/Repositories/GrimoireRepository.ProtectedTools.cs",
             "src/RetroDownfall.Arcanum.Infrastructure/Repositories/GrimoireRepository.SessionTurnBegin.cs",
             "src/RetroDownfall.Arcanum.Infrastructure/Repositories/GrimoireRepository.SessionTurnClaimBegin.cs",

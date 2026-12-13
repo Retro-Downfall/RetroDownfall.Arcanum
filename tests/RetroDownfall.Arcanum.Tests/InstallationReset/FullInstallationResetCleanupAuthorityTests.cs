@@ -111,6 +111,40 @@ public sealed class FullInstallationResetCleanupAuthorityTests
                 [second, first],
                 inventory.InventoryDigest)));
 
+        CampaignMarkerAbsenceEntryV1 absent = new(
+            Guid.Parse("60000000-0000-4000-8000-000000000025"),
+            1,
+            Digest(0x85),
+            Digest(0x86));
+
+        ImmutableArray<CampaignMarkerInventoryEntryV1> entries = [first, second];
+
+        CovenantDigest absenceDigest = Value(FullInstallationResetMarkerPairResetDigests.CampaignInventory(entries, [absent]));
+
+        CampaignPathFullInstallationResetInventory withAbsence = Value(
+            CampaignPathFullInstallationResetInventory.Create(owner, entries, absenceDigest, [absent]));
+
+        Assert.True(CampaignPathFullInstallationResetContractComparer.InventoryEquals(
+            withAbsence,
+            ForgeInventory(owner, entries, absenceDigest, [absent])));
+
+        Assert.False(CampaignPathFullInstallationResetContractComparer.InventoryEquals(
+            withAbsence,
+            ForgeInventory(owner, entries, absenceDigest)));
+
+        foreach (CampaignMarkerAbsenceEntryV1 substituted in new CampaignMarkerAbsenceEntryV1[]
+                 {
+                     absent with { CampaignId = Guid.NewGuid() },
+                     absent with { PriorPathRevision = 2 },
+                     absent with { IndexedPhysicalIdentityDigest = Digest(0x87) },
+                     absent with { CanonicalDisplayPathDigest = Digest(0x88) },
+                 })
+        {
+            Assert.False(CampaignPathFullInstallationResetContractComparer.InventoryEquals(
+                withAbsence,
+                ForgeInventory(owner, entries, absenceDigest, [substituted])));
+        }
+
         CampaignPathFullInstallationResetCleanupPreparation preparation = Value(
             CampaignPathFullInstallationResetCleanupPreparation.Create(
                 owner,
@@ -985,12 +1019,22 @@ public sealed class FullInstallationResetCleanupAuthorityTests
             .FullInstallationResetMarkerCleanupAuthority);
 
         Assert.Equal(
-            ["RevalidatePreparationAsync", "RevalidateReceiptAsync"],
+            ["RevalidatePreparationAsync", "RevalidateReceiptAsync", "get_Inventory"],
             authority.GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
                 .Where(method => method.IsAssembly)
                 .Select(method => method.Name)
                 .Order(StringComparer.Ordinal)
                 .ToArray());
+
+        PropertyInfo inventoryProperty = Assert.Single(authority.GetProperties(BindingFlags.Instance | BindingFlags.NonPublic));
+
+        Assert.Equal("Inventory", inventoryProperty.Name);
+
+        Assert.Equal(typeof(CampaignPathFullInstallationResetInventory), inventoryProperty.PropertyType);
+
+        Assert.True(inventoryProperty.GetGetMethod(nonPublic: true)!.IsAssembly);
+
+        Assert.Null(inventoryProperty.GetSetMethod(nonPublic: true));
 
         MethodInfo bridge = Assert.Single(
             authority.GetMethods(BindingFlags.Static | BindingFlags.NonPublic),
@@ -1055,14 +1099,15 @@ public sealed class FullInstallationResetCleanupAuthorityTests
     private static CampaignPathFullInstallationResetInventory ForgeInventory(
         Guid owner,
         ImmutableArray<CampaignMarkerInventoryEntryV1> entries,
-        CovenantDigest digest)
+        CovenantDigest digest,
+        ImmutableArray<CampaignMarkerAbsenceEntryV1>? absentCampaignMarkers = null)
     {
         ConstructorInfo constructor = Assert.Single(
             typeof(CampaignPathFullInstallationResetInventory).GetConstructors(
                 BindingFlags.Instance | BindingFlags.NonPublic));
 
         return Assert.IsType<CampaignPathFullInstallationResetInventory>(
-            constructor.Invoke([owner, entries, digest]));
+            constructor.Invoke([owner, entries, digest, absentCampaignMarkers]));
     }
 
     private static CampaignPathFullInstallationResetCleanupReceipt PreparedReceipt(

@@ -24,7 +24,7 @@ public static class McpServerRegistrationComparer
 
         string? cmdB = b.Command?.Trim();
 
-        if (!string.Equals(cmdA, cmdB, StringComparison.Ordinal))
+        if (!string.Equals(cmdA, cmdB, StringComparison.Ordinal) || a.ReadOnlySandbox != b.ReadOnlySandbox)
         {
             return false;
         }

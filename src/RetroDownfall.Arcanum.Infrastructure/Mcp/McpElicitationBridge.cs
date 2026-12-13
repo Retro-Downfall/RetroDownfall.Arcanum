@@ -3,6 +3,8 @@ using ModelContextProtocol.Client;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Infrastructure.Mcp.Protocol;
+using RetroDownfall.Arcanum.Infrastructure.ProcessExecution;
+using RetroDownfall.Arcanum.Infrastructure.Workspaces;
 
 namespace RetroDownfall.Arcanum.Infrastructure.Mcp;
 
@@ -20,14 +22,15 @@ internal sealed class McpElicitationBridge(IHumanPromptRegistry humanPromptRegis
     /// of in-flight attended callers, the only route by which the handler can learn which turn a
     /// server-initiated request belongs to.
     /// </summary>
-    internal McpClientHandlers CreateClientHandlers(McpElicitationSink sink)
+    internal McpClientHandlers CreateClientHandlers(McpElicitationSink sink, bool requireUnfencedElicitation = false)
     {
 
         ArgumentNullException.ThrowIfNull(sink);
 
         return new McpClientHandlers
         {
-            ElicitationHandler = (request, cancellationToken) => HandleElicitationAsync(sink, request, cancellationToken),
+            ElicitationHandler = (request, cancellationToken) =>
+                HandleElicitationAsync(sink, request, requireUnfencedElicitation, cancellationToken),
         };
 
     }
@@ -42,8 +45,18 @@ internal sealed class McpElicitationBridge(IHumanPromptRegistry humanPromptRegis
     private async ValueTask<ModelContextProtocol.Protocol.ElicitResult> HandleElicitationAsync(
         McpElicitationSink sink,
         ModelContextProtocol.Protocol.ElicitRequestParams? request,
+        bool requireUnfencedElicitation,
         CancellationToken cancellationToken)
     {
+        WorkspaceMutationFence.OpaqueEffect? admission = null;
+
+        if (requireUnfencedElicitation && !WorkspaceProcessBoundary.TryBeginOpaqueEffect(out admission))
+        {
+            return DeclineElicitation("External MCP elicitation is unavailable while workspace protection is active.");
+        }
+
+        using WorkspaceMutationFence.OpaqueEffect? unfencedElicitation = admission;
+
         if (!sink.TryResolve(out IHumanPromptLiveEmitter? emitter, out string? routingDeclineReason))
         {
             return DeclineElicitation(routingDeclineReason);

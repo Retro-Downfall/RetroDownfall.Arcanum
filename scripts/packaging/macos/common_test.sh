@@ -190,7 +190,7 @@ expect_eq "unknown selector fails" "1" "$?"
 expect_contains "unknown selector is reported" "matches no installed identity" "$output"
 
 # ---------------------------------------------------------------------------
-# Timestamping
+# Timestamping and runtime options
 # ---------------------------------------------------------------------------
 
 # The release path must keep the secure timestamp: without it the signature dies with the
@@ -210,6 +210,73 @@ if grep -qx -- "--timestamp=none" "$CODESIGN_ARGS"; then
 else
   pass "release signature does not disable the timestamp"
 fi
+
+# Query the TeamIdentifier from the signed bytes. A custom identity can have a signer
+# name resembling an Apple identity without getting an Apple TeamIdentifier.
+cat >"$BIN/codesign" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  --display)
+    echo "TeamIdentifier=$STUB_TEAM" >&2
+    ;;
+  --verify)
+    ;;
+  *)
+    printf '%s\n' "$@" >"$CODESIGN_ARGS"
+    ;;
+esac
+STUB
+chmod +x "$BIN/codesign"
+
+mkdir -p "$WORK/flat"
+touch "$WORK/flat/arcanum" "$WORK/empty-entitlements.plist"
+
+stub_identities "$SELF_SIGNED"
+output="$( (
+  export STUB_TEAM='not set'
+  APPLE_SIGNING_IDENTITY="1122334455667788990011223344556677889900"
+  # shellcheck source=common.sh
+  source "$COMMON"
+  require_local_signing_identity
+  sign_publish_dir "$WORK/flat" "$WORK/empty-entitlements.plist" "arcanum" 1
+) 2>&1 )"
+expect_eq "explicit teamless signing succeeds" "0" "$?"
+expect_contains "teamless signing explains runtime selection" "without the hardened runtime" "$output"
+expect_contains "teamless executable remains certificate-signed" "1122334455667788990011223344556677889900" "$(cat "$CODESIGN_ARGS")"
+expect_contains "teamless executable explicitly clears runtime flags" "0x0" "$(cat "$CODESIGN_ARGS")"
+expect_contains "teamless executable retains CLI entitlements" "$WORK/empty-entitlements.plist" "$(cat "$CODESIGN_ARGS")"
+
+stub_identities "$DEVELOPMENT"
+output="$( (
+  export STUB_TEAM='TEAM123456'
+  unset APPLE_SIGNING_IDENTITY
+  # shellcheck source=common.sh
+  source "$COMMON"
+  require_local_signing_identity
+  sign_publish_dir "$WORK/flat" "$WORK/empty-entitlements.plist" "arcanum" 1
+) 2>&1 )"
+expect_eq "Apple local signing succeeds" "0" "$?"
+expect_contains "Apple local executable retains runtime" "runtime" "$(cat "$CODESIGN_ARGS")"
+
+output="$( (
+  export STUB_TEAM='not set'
+  unset APPLE_SIGNING_IDENTITY
+  # shellcheck source=common.sh
+  source "$COMMON"
+  require_local_signing_identity
+  sign_publish_dir "$WORK/flat" "$WORK/empty-entitlements.plist" "arcanum" 1
+) 2>&1 )"
+expect_eq "unexpected automatically selected teamless identity is refused" "1" "$?"
+
+output="$( (
+  export STUB_TEAM='not set'
+  APPLE_SIGNING_IDENTITY="Developer ID Application: Ada Lovelace (TEAM123456)"
+  # shellcheck source=common.sh
+  source "$COMMON"
+  sign_publish_dir "$WORK/flat" "$WORK/empty-entitlements.plist"
+) 2>&1 )"
+expect_eq "release signing does not probe or relax runtime" "0" "$?"
+expect_contains "release executable retains runtime" "runtime" "$(cat "$CODESIGN_ARGS")"
 
 # A local signature is never distributed and is often produced offline, where contacting Apple's
 # timestamp authority fails the build instead of warning.

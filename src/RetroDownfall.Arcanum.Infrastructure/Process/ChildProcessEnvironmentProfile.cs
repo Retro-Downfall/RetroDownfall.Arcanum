@@ -48,4 +48,7 @@ public enum ChildProcessEnvironmentProfile
     /// run's private temp directory, which the document worker's jail leaves only readable.
     /// </summary>
     DocumentWorker,
+
+    /// <summary>Read-only commands get a fresh environment and a system-only executable search path.</summary>
+    ReadOnlyToolExec,
 }

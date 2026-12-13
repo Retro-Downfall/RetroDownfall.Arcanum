@@ -17,7 +17,8 @@ internal sealed class NoOpSessionAttachmentStore(
     Func<Guid, IReadOnlyList<Guid>, CancellationToken, Task>? clearEntryIds = null,
     Func<Exception>? lookupFailure = null,
     Func<Guid, string, int?, SessionAttachmentRecord?>? logicalLookup = null,
-    Func<Exception>? validationFailure = null) : ISessionAttachmentStore
+    Func<Exception>? validationFailure = null,
+    SessionAttachmentRecord? persistedRecord = null) : ISessionAttachmentStore
 {
     public SessionAttachmentForkScope BeginForkCopyScope(Guid forkSessionId) => new NoOpForkScope();
 
@@ -47,7 +48,7 @@ internal sealed class NoOpSessionAttachmentStore(
     {
         PersistNewCallCount++;
 
-        return Task.FromResult(new SessionAttachmentRecord(
+        return Task.FromResult(persistedRecord ?? new SessionAttachmentRecord(
             Guid.NewGuid(),
 
             sessionId,

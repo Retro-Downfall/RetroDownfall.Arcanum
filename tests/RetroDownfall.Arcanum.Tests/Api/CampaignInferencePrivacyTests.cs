@@ -1,13 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
-using Microsoft.Extensions.DependencyInjection;
 using RetroDownfall.Arcanum.Api.Serialization;
 using RetroDownfall.Arcanum.Api.Security;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Primitives;
-using RetroDownfall.Arcanum.Core.Storage.Entities;
 using RetroDownfall.Arcanum.Core.Tower;
-using RetroDownfall.Arcanum.Infrastructure.Data;
+using RetroDownfall.Arcanum.Core.Workspaces;
 using RetroDownfall.Arcanum.Tests.Fixtures;
 
 namespace RetroDownfall.Arcanum.Tests.Api;
@@ -32,26 +30,19 @@ public sealed class CampaignInferencePrivacyTests
 
         using HttpClient client = factory.CreateAuthenticatedClient();
 
-        Guid campaignId = Guid.NewGuid();
+        using HttpResponseMessage registration = await client.PostAsJsonAsync(
+            "/api/campaigns",
+            new RegisterCampaignRequest("Private Campaign", factory.TempHome, WorkspaceType.Campaign, null),
+            ArcanumJsonContext.Default.RegisterCampaignRequest);
 
-        await using (AsyncServiceScope scope = factory.Services.CreateAsyncScope())
-        {
-            string name = campaignId.ToString("N");
+        Assert.Equal(HttpStatusCode.Created, registration.StatusCode);
 
-            ArcanumDbContext db = scope.ServiceProvider.GetRequiredService<ArcanumDbContext>();
-
-            db.Campaigns.Add(new Campaign
-            {
-                Id = campaignId, Name = name, NameLower = name, Path = factory.TempHome,
-                Settings = "{}", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow,
-            });
-
-            _ = await db.SaveChangesAsync();
-        }
+        CampaignDto campaign = (await registration.Content.ReadFromJsonAsync(
+            ArcanumJsonContext.Default.ApiResponseCampaignDto))!.Data!;
 
         string route = streaming ? "/api/intelligence/ping-stream" : "/api/intelligence/ping";
 
-        PingRequest request = new("continue", CampaignId: campaignId);
+        PingRequest request = new("continue", CampaignId: campaign.Id);
 
         string key = Guid.NewGuid().ToString("N");
 

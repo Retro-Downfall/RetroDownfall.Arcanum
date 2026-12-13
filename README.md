@@ -238,7 +238,7 @@ arcanum key list               # what credentials Arcanum holds (presence and st
 
 ## Status
 
-`0.1.0-beta` — see [`Directory.Build.props`](Directory.Build.props). The API and CLI surfaces are still moving.
+Arcanum is at version `0.1.0`. The source declares the version in [`Directory.Build.props`](Directory.Build.props).
 
 **Current operator limitations** — an honest list of what does not work yet, in [`Arcanum.Engineering.md`](docs/Arcanum.Engineering.md#current-operator-limitations). Worth reading before you rely on anything here.
 

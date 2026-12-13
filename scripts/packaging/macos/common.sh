@@ -89,6 +89,7 @@ LOCAL_SIGNING_IDENTITY_PREFIXES=(
 # Common name of the identity local signing resolved, for logging only. codesign is handed the
 # certificate's SHA-1 instead, which stays unambiguous when two certificates share a common name.
 LOCAL_SIGNING_IDENTITY_NAME=""
+LOCAL_SIGNING_IDENTITY_EXPLICIT=0
 
 # Emits "<sha1> <common name>" for every usable codesigning identity in the keychain search list.
 # `find-identity -v` already filters to currently valid certificates that have their private key,
@@ -105,6 +106,10 @@ keychain_codesigning_identities() {
 require_local_signing_identity() {
   require_cmd security
   require_cmd codesign
+
+  if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+    LOCAL_SIGNING_IDENTITY_EXPLICIT=1
+  fi
 
   local -a identities=()
   local line
@@ -178,9 +183,10 @@ CODESIGN_TIMESTAMP_ARG="--timestamp"
 codesign_item() {
   local target="$1"
   local entitlements="${2:-}"
+  local options="${3:-runtime}"
   local -a args=(
     --force
-    --options runtime
+    --options "$options"
     "$CODESIGN_TIMESTAMP_ARG"
     --sign "$APPLE_SIGNING_IDENTITY"
   )
@@ -298,6 +304,7 @@ sign_publish_dir() {
   local dir="$1"
   local entitlements="${2:-}"
   local main_name="${3:-arcanum}"
+  local local_sign="${4:-0}"
   local main_path="$dir/$main_name"
 
   if [[ ! -d "$dir" ]]; then
@@ -335,6 +342,25 @@ sign_publish_dir() {
 
   echo "==> Signing main executable: $main_path"
   codesign_item "$main_path" "$entitlements"
+
+  if [[ "$local_sign" -eq 1 ]]; then
+    local signature team
+    if ! signature="$(codesign --display --verbose=4 "$main_path" 2>&1)"; then
+      echo "error: could not inspect the locally signed executable's TeamIdentifier" >&2
+      exit 1
+    fi
+    team="$(sed -n 's/^TeamIdentifier=//p' <<<"$signature")"
+    if [[ "$team" == "not set" && "$LOCAL_SIGNING_IDENTITY_EXPLICIT" -eq 1 ]]; then
+      # Hardened library validation requires an Apple TeamIdentifier for third-party
+      # dylibs. An explicitly selected custom certificate still binds the local signature.
+      echo "==> Signing teamless local executable without the hardened runtime"
+      codesign_item "$main_path" "$entitlements" 0x0
+    elif [[ ! "$team" =~ ^[A-Z0-9]{10}$ ]]; then
+      echo "error: locally signed executable has no valid TeamIdentifier; explicitly select a custom local identity with APPLE_SIGNING_IDENTITY" >&2
+      exit 1
+    fi
+  fi
+
   codesign --verify --strict --verbose=2 "$main_path"
 }
 

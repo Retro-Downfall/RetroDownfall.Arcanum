@@ -1070,7 +1070,7 @@ internal static class InstallationResetActiveRecordAuthenticator
 
         Result<CovenantDigest> inventoryDigest =
             FullInstallationResetMarkerPairResetDigests.CampaignInventory(
-                checkpoint.CampaignInventory);
+                checkpoint.CampaignInventory, checkpoint.AbsentCampaignMarkers);
 
         Result<CovenantDigest> ownerEffect =
             FullInstallationResetMarkerPairResetDigests.FullResetEffect(

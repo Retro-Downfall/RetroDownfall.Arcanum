@@ -240,6 +240,10 @@ internal sealed class CommandOutputArtifactStore : IAsyncDisposable
 
     }
 
+    internal bool HasDiagnostic(string handle, CommandDiagnosticScope scope) =>
+        !_disposed && _artifacts.TryGetValue(handle, out CommandOutputArtifact? artifact)
+        && artifact.Diagnostics == scope && artifact.Stdout is not null;
+
     internal async Task<CommandOutputArtifactPage> ReadPageAsync(
         string handle,
         string streamName,

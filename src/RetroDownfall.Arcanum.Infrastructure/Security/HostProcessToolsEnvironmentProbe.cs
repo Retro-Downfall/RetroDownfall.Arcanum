@@ -30,5 +30,6 @@ internal sealed class HostProcessToolsEnvironmentProbe(IOptions<ArcanumSettings>
         new(
             ArcanumEnvironment.ResolveEdition(settings?.Value.Edition ?? ArcanumEdition.Local),
             ArcanumEnvironment.IsAllowHostProcessToolsEnabled(),
-            CovenantProcessResidence.HasOpened);
+            CovenantProcessResidence.HasOpened,
+            settings?.Value.Security?.UnrestrictedMode == true);
 }

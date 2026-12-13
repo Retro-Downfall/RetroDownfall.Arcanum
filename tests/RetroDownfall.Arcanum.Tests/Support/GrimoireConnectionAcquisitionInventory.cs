@@ -2218,7 +2218,7 @@ internal static class GrimoireConnectionAcquisitionScanner
             null),
 
         new(
-            new("src/RetroDownfall.Arcanum.Infrastructure/Repositories/CampaignRepository.cs", "CampaignRepository", "AddAsync(2)", AcquisitionConstructKind.ProviderOpen, "_db.Database.OpenConnectionAsync", 1, "_db.Database.OpenConnectionAsync(cancellationToken)"),
+            new("src/RetroDownfall.Arcanum.Infrastructure/Repositories/CampaignRepository.cs", "CampaignRepository", "WriteRegistrationAsync(3)", AcquisitionConstructKind.ProviderOpen, "_db.Database.OpenConnectionAsync", 1, "_db.Database.OpenConnectionAsync(cancellationToken)"),
             GrimoirePathAuthority.LiveGrimoire,
             GrimoireAcquisitionKind.ServingRawOrdinary,
             GrimoireRuntimeAdmissionRoute.OrdinaryConnectionFactory,
@@ -2376,32 +2376,32 @@ internal static class GrimoireConnectionAcquisitionScanner
             new(ExactNonServingProofKind.ShutdownHeldLock, "GrimoireDatabaseBootstrapper.CheckpointOnShutdownAsync(3)", 0)),
 
         new(
-            new("src/RetroDownfall.Arcanum.Infrastructure/Hosting/GrimoireDatabaseBootstrapper.cs", "GrimoireDatabaseBootstrapper", "EnsureInitializedCoreAsync(10)", AcquisitionConstructKind.ProviderObjectCreation, "SqliteConnection", 1, "probe=newSqliteConnection(connectionString)"),
+            new("src/RetroDownfall.Arcanum.Infrastructure/Hosting/GrimoireDatabaseBootstrapper.cs", "GrimoireDatabaseBootstrapper", "EnsureInitializedCoreAsync(11)", AcquisitionConstructKind.ProviderObjectCreation, "SqliteConnection", 1, "probe=newSqliteConnection(connectionString)"),
             GrimoirePathAuthority.PreReadinessGrimoire,
             GrimoireAcquisitionKind.BootstrapOrShutdown,
             GrimoireRuntimeAdmissionRoute.ExactNonServingProof,
-            new(ExactNonServingProofKind.PreReadinessHeldLock, "GrimoireDatabaseBootstrapper.EnsureInitializedCoreAsync(10)", 0)),
+            new(ExactNonServingProofKind.PreReadinessHeldLock, "GrimoireDatabaseBootstrapper.EnsureInitializedCoreAsync(11)", 0)),
 
         new(
-            new("src/RetroDownfall.Arcanum.Infrastructure/Hosting/GrimoireDatabaseBootstrapper.cs", "GrimoireDatabaseBootstrapper", "EnsureInitializedCoreAsync(10)", AcquisitionConstructKind.ProviderOpen, "probe.OpenAsync", 1, "probe.OpenAsync(cancellationToken)"),
+            new("src/RetroDownfall.Arcanum.Infrastructure/Hosting/GrimoireDatabaseBootstrapper.cs", "GrimoireDatabaseBootstrapper", "EnsureInitializedCoreAsync(11)", AcquisitionConstructKind.ProviderOpen, "probe.OpenAsync", 1, "probe.OpenAsync(cancellationToken)"),
             GrimoirePathAuthority.PreReadinessGrimoire,
             GrimoireAcquisitionKind.BootstrapOrShutdown,
             GrimoireRuntimeAdmissionRoute.ExactNonServingProof,
-            new(ExactNonServingProofKind.PreReadinessHeldLock, "GrimoireDatabaseBootstrapper.EnsureInitializedCoreAsync(10)", 0)),
+            new(ExactNonServingProofKind.PreReadinessHeldLock, "GrimoireDatabaseBootstrapper.EnsureInitializedCoreAsync(11)", 0)),
 
         new(
-            new("src/RetroDownfall.Arcanum.Infrastructure/Hosting/GrimoireDatabaseBootstrapper.cs", "GrimoireDatabaseBootstrapper", "EnsureInitializedCoreAsync(10)", AcquisitionConstructKind.ProviderObjectCreation, "SqliteConnection", 1, "installConnection=newSqliteConnection(connectionString)"),
+            new("src/RetroDownfall.Arcanum.Infrastructure/Hosting/GrimoireDatabaseBootstrapper.cs", "GrimoireDatabaseBootstrapper", "EnsureInitializedCoreAsync(11)", AcquisitionConstructKind.ProviderObjectCreation, "SqliteConnection", 1, "installConnection=newSqliteConnection(connectionString)"),
             GrimoirePathAuthority.PreReadinessGrimoire,
             GrimoireAcquisitionKind.BootstrapOrShutdown,
             GrimoireRuntimeAdmissionRoute.ExactNonServingProof,
-            new(ExactNonServingProofKind.PreReadinessHeldLock, "GrimoireDatabaseBootstrapper.EnsureInitializedCoreAsync(10)", 0)),
+            new(ExactNonServingProofKind.PreReadinessHeldLock, "GrimoireDatabaseBootstrapper.EnsureInitializedCoreAsync(11)", 0)),
 
         new(
-            new("src/RetroDownfall.Arcanum.Infrastructure/Hosting/GrimoireDatabaseBootstrapper.cs", "GrimoireDatabaseBootstrapper", "EnsureInitializedCoreAsync(10)", AcquisitionConstructKind.ProviderOpen, "installConnection.OpenAsync", 1, "installConnection.OpenAsync(cancellationToken)"),
+            new("src/RetroDownfall.Arcanum.Infrastructure/Hosting/GrimoireDatabaseBootstrapper.cs", "GrimoireDatabaseBootstrapper", "EnsureInitializedCoreAsync(11)", AcquisitionConstructKind.ProviderOpen, "installConnection.OpenAsync", 1, "installConnection.OpenAsync(cancellationToken)"),
             GrimoirePathAuthority.PreReadinessGrimoire,
             GrimoireAcquisitionKind.BootstrapOrShutdown,
             GrimoireRuntimeAdmissionRoute.ExactNonServingProof,
-            new(ExactNonServingProofKind.PreReadinessHeldLock, "GrimoireDatabaseBootstrapper.EnsureInitializedCoreAsync(10)", 0)),
+            new(ExactNonServingProofKind.PreReadinessHeldLock, "GrimoireDatabaseBootstrapper.EnsureInitializedCoreAsync(11)", 0)),
 
         new(
             new("src/RetroDownfall.Arcanum.Infrastructure/Hosting/GrimoireDatabaseBootstrapper.cs", "GrimoireDatabaseBootstrapper", "RekeyToPbkdf2Async(5)", AcquisitionConstructKind.ProviderObjectCreation, "SqliteConnection", 1, "rekeyConnection=newSqliteConnection(newSqliteConnectionStringBuilder{DataSource=dbPath,Password=oldPassphrase,}.ToString())"),
@@ -2978,7 +2978,7 @@ internal static class GrimoireConnectionAcquisitionScanner
             null),
 
         new(
-            new("src/RetroDownfall.Arcanum.Infrastructure/Data/ArcanumDbContextOptionsConfigurator.cs", "ArcanumDbContextOptionsConfigurator", "ConfigureProvider(2)", AcquisitionConstructKind.UseSqlite, "optionsBuilder.UseSqlite", 1, "optionsBuilder.UseSqlite(connectionString)"),
+            new("src/RetroDownfall.Arcanum.Infrastructure/Data/ArcanumDbContextOptionsConfigurator.cs", "ArcanumDbContextOptionsConfigurator", "ConfigureProvider(3)", AcquisitionConstructKind.UseSqlite, "optionsBuilder.UseSqlite", 1, "optionsBuilder.UseSqlite(connectionString.ToString())"),
             GrimoirePathAuthority.LiveGrimoire,
             GrimoireAcquisitionKind.ServingRawOrdinary,
             GrimoireRuntimeAdmissionRoute.OrdinaryConnectionFactory,
@@ -4233,7 +4233,7 @@ internal static class GrimoireConnectionAcquisitionScanner
             null),
 
         new(
-            new("src/RetroDownfall.Arcanum.Infrastructure/DependencyInjection/ServiceCollectionExtensions.cs", "ServiceCollectionExtensions", "AddArcanumGrimoireForCli(1)", AcquisitionConstructKind.AddDbContext, "services.AddDbContext<ArcanumDbContext>", 1, "services.AddDbContext<ArcanumDbContext>((sp,options)=>ArcanumDbContextOptionsConfigurator.Configure(options,sp.GetRequiredService<IGrimoireDbPassphraseSource>(),sp.GetRequiredService<IGrimoireOrdinaryConnectionLifecycle>(),sp.GetRequiredService<ICovenantConnectionDrain>(),sp.GetRequiredService<ICovenantSqliteConnectionInitializer>()))"),
+            new("src/RetroDownfall.Arcanum.Infrastructure/DependencyInjection/ServiceCollectionExtensions.cs", "ServiceCollectionExtensions", "AddArcanumGrimoireForCli(1)", AcquisitionConstructKind.AddDbContext, "services.AddDbContext<ArcanumDbContext>", 1, "services.AddDbContext<ArcanumDbContext>((sp,options)=>ArcanumDbContextOptionsConfigurator.Configure(options,sp.GetRequiredService<IGrimoireDbPassphraseSource>(),sp.GetRequiredService<IGrimoireOrdinaryConnectionLifecycle>(),sp.GetRequiredService<ICovenantConnectionDrain>(),sp.GetRequiredService<ICovenantSqliteConnectionInitializer>(),poolConnections:false))"),
             GrimoirePathAuthority.LiveGrimoire,
             GrimoireAcquisitionKind.ServingEfOrdinary,
             GrimoireRuntimeAdmissionRoute.SharedEfInterceptor,

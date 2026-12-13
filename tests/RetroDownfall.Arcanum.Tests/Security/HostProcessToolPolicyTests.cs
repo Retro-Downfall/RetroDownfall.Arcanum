@@ -37,6 +37,8 @@ public sealed class HostProcessToolPolicyTests
                 SysEnv.SetEnvironmentVariable(ArcanumEnvironment.EditionEnvVar, null);
 
                 Assert.False(HostProcessToolPolicy.AreAllowed(ArcanumEdition.Local));
+
+                Assert.False(HostProcessToolPolicy.AllowsSandboxedExecuteCommand(ArcanumEdition.Local));
             }
             finally
             {
@@ -64,6 +66,8 @@ public sealed class HostProcessToolPolicyTests
                 SysEnv.SetEnvironmentVariable(HostProcessToolPolicy.AllowHostProcessToolsEnvVar, null);
 
                 Assert.False(HostProcessToolPolicy.AreAllowed(ArcanumEdition.Development));
+
+                Assert.False(HostProcessToolPolicy.AllowsSandboxedExecuteCommand(ArcanumEdition.Development));
             }
             finally
             {
@@ -86,6 +90,8 @@ public sealed class HostProcessToolPolicyTests
         HostProcessToolPolicy.SetStartupDecisionForTests(null);
 
         Assert.False(HostProcessToolPolicy.AreAllowed(ArcanumEdition.Development));
+
+        Assert.False(HostProcessToolPolicy.AllowsSandboxedExecuteCommand(ArcanumEdition.Development));
 
         Assert.False(HostProcessToolPolicy.Resolve(ArcanumEdition.Development).Allowed);
     }
@@ -126,21 +132,8 @@ public sealed class HostProcessToolPolicyTests
         }
     }
 
-    /// <summary>
-    /// The arm where the two inputs say yes and the gate has already said no.
-    /// </summary>
-    /// <remarks>
-    /// Development plus <c>ARCANUM_ALLOW_HOST_PROCESS_TOOLS</c> is what every other Resolve arm turns
-    /// on, and on an installation with no completed host-process-tools transition it is also exactly
-    /// what the startup gate blocks - so this state is the common one for an operator who read the
-    /// old denial and did what it said. Health has to report it as the gate's refusal: the tools are
-    /// not running, so the process is not Degraded for having them, and an operator told otherwise
-    /// goes looking for a hatch that is shut. The decision comes from a real
-    /// <c>ClassifyAndPublishAsync</c> run rather than a hand-built policy, so a gate that stopped
-    /// blocking this state fails here instead of quietly agreeing with the status.
-    /// </remarks>
     [Fact]
-    public async Task Resolve_DevelopmentWithEnvButRefusedByTheStartupGate_ReportsTheRefusal()
+    public async Task Resolve_CleanDevelopmentWithOptIn_AdvertisesTheSandboxedCommandWithoutTheLegacyEscapeHatch()
     {
         using HostProcessToolsEscapeHatchScope scope = new();
 
@@ -162,13 +155,9 @@ public sealed class HostProcessToolPolicyTests
         Result<HostProcessToolsStartupDecision> classified =
             await gate.ClassifyAndPublishAsync(CancellationToken.None);
 
-        // The premise, measured: a clean installation started with the hatch armed is refused, and
-        // the refusal is published rather than left for each call site to re-derive.
-        Assert.True(classified.IsFailure);
+        Assert.True(classified.IsSuccess);
 
-        Assert.True(published.IsPublished);
-
-        Assert.Equal(HostProcessToolsStartupBlocker.EscapeHatchWithoutTransition, published.Blocker);
+        Assert.True(published.CovenantPermitted);
 
         try
         {
@@ -183,7 +172,16 @@ public sealed class HostProcessToolPolicyTests
 
             Assert.False(status.IsHealthDegraded);
 
-            Assert.Contains("startup gate refused", status.PublicMessage, StringComparison.Ordinal);
+            if (OperatingSystem.IsMacOS() || OperatingSystem.IsWindows())
+            {
+                Assert.True(status.SandboxedExecuteCommandAllowed);
+
+                Assert.Contains("read-only execute_command", status.PublicMessage, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.False(status.SandboxedExecuteCommandAllowed);
+            }
 
             Assert.False(HostProcessToolPolicy.AreAllowed(ArcanumEdition.Development));
         }

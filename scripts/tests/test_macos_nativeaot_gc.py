@@ -14,6 +14,9 @@ PACK_ROOT = Path(os.environ.get("NUGET_PACKAGES", str(Path.home() / ".nuget/pack
 ARCHIVE = PACK_ROOT / "microsoft.netcore.app.runtime.nativeaot.osx-arm64/11.0.0/runtimes/osx-arm64/native/libRuntime.WorkstationGC.a"
 SOURCE_SHA256 = "c570ce37acd42e93d9eca3ec724470abf9e27d96a4d7215f9f0afad3e22db14f"
 OUTPUT_SHA256 = "6cecb3c68eb4f98c1cbee073cbf7346e0e7b8033b2100e2f61b5690af13813fa"
+SERVICED_ARCHIVE = PACK_ROOT / "microsoft.netcore.app.runtime.nativeaot.osx-arm64/11.0.1/runtimes/osx-arm64/native/libRuntime.WorkstationGC.a"
+SERVICED_SOURCE_SHA256 = "4617760876fcf2a549529005a83d4aea95605f1ad30643c81cc0b90af52b80fe"
+SERVICED_OUTPUT_SHA256 = "2cad49968251348e57d76283a66189d411c5a82c0f88f5165a4cc7e1db9a5654"
 
 
 class MacOsNativeAotGcTests(unittest.TestCase):
@@ -70,6 +73,28 @@ class MacOsNativeAotGcTests(unittest.TestCase):
             self.assertEqual(len(original), len(outputs[0]))
             self.assertEqual(outputs[0][2951688:2951700], b"1793326189  ")
             self.assertEqual(ARCHIVE.read_bytes(), original)
+
+    @unittest.skipUnless(SERVICED_ARCHIVE.is_file(), "Requires the official portable 11.0.1 macOS pack")
+    def test_serviced_archive_rewrites_only_the_two_audited_member_timestamps(self):
+        original = SERVICED_ARCHIVE.read_bytes()
+        self.assertEqual(hashlib.sha256(original).hexdigest(), SERVICED_SOURCE_SHA256)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "staged.a"
+            result = self.run_helper(SERVICED_ARCHIVE, output, "11.0.1")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            staged = output.read_bytes()
+            self.assertEqual(len(staged), len(original))
+            self.assertEqual([i for i, (a, b) in enumerate(zip(original, staged)) if a != b], [2946185, 2951697])
+            self.assertEqual(staged[2946176:2946188], b"1795085929  ")
+            self.assertEqual(staged[2951688:2951700], b"1795085929  ")
+            self.assertEqual(hashlib.sha256(staged).hexdigest(), SERVICED_OUTPUT_SHA256)
+            self.assertEqual(SERVICED_ARCHIVE.read_bytes(), original)
+
+    @unittest.skipUnless(SERVICED_ARCHIVE.is_file(), "Requires the official portable 11.0.1 macOS pack")
+    def test_serviced_archive_refuses_changed_payload_atomically(self):
+        tampered = bytearray(SERVICED_ARCHIVE.read_bytes())
+        tampered[100] ^= 1
+        self.assert_refused_preserving_output(tampered, "11.0.1")
 
     @unittest.skipUnless(ARCHIVE.is_file(), "Requires the official portable 11.0.0 macOS pack")
     def test_in_place_mutation_is_refused(self):

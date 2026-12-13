@@ -137,7 +137,8 @@ internal static class HealthEndpoints
                 ConclaveA2AState: conclave.StateName,
                 A2AServerPath: conclave.ServerPath,
                 A2AAgentCardPath: conclave.AgentCardPath,
-                A2AAllowedRemoteAgentCount: conclave.AllowedRemoteAgentCount);
+                A2AAllowedRemoteAgentCount: conclave.AllowedRemoteAgentCount,
+                UnrestrictedMode: HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution);
 
             Result<InstanceMetadataDto> metadataResult = metadata;
 

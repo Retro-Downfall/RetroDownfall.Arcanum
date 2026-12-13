@@ -205,7 +205,8 @@ public sealed class ChatClientFactory(
 
             deadline.Token.ThrowIfCancellationRequested();
 
-            if (inspection.IsFailure)
+            if (inspection.IsFailure
+                || !InferenceTokenizerResolver.SupportsOllamaTokenizerVersion(manifestDigest, inspection.Value.RuntimeVersion))
             {
                 return null;
             }

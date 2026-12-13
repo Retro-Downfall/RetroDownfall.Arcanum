@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
-using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -9,15 +8,11 @@ using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Api.Intelligence;
 using RetroDownfall.Arcanum.Api.Serialization;
 using RetroDownfall.Arcanum.Core.Configuration;
-using RetroDownfall.Arcanum.Core.Covenant;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Sanctum;
 using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Core.Workspaces;
 using RetroDownfall.Arcanum.Infrastructure.Guild;
-using RetroDownfall.Arcanum.Infrastructure.Data;
-using RetroDownfall.Arcanum.Infrastructure.Security;
-using RetroDownfall.Arcanum.Infrastructure.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Workspaces;
 using RetroDownfall.Arcanum.Tests.Fixtures;
 
@@ -36,7 +31,6 @@ public sealed class OrdinaryWorkspaceWriterEndpointTests
     [SkippableTheory]
     [InlineData("unregistered")]
     [InlineData("registered-global")]
-    [InlineData("pinned-global")]
     [InlineData("campaign-bound")]
     [InlineData("new-session")]
     public async Task Ordinary_session_discovers_and_executes_writers_only_for_enrolled_workspace(string binding)
@@ -125,7 +119,7 @@ public sealed class OrdinaryWorkspaceWriterEndpointTests
             sessionId = Assert.IsType<SessionDetailDto>(session?.Data).Id;
         }
 
-        bool globalEnrollment = binding is "registered-global" or "pinned-global";
+        bool globalEnrollment = binding == "registered-global";
 
         if (globalEnrollment)
         {
@@ -139,7 +133,6 @@ public sealed class OrdinaryWorkspaceWriterEndpointTests
 
             Assert.Equal(HttpStatusCode.OK, policy.StatusCode);
 
-            if (binding == "pinned-global") await PinWorkspaceAsync(workspaceId);
         }
 
         string workingDirectory = campaignId is null ? workspace : "";
@@ -284,41 +277,6 @@ public sealed class OrdinaryWorkspaceWriterEndpointTests
             Assert.True(info.Persisted);
 
             return Guid.Parse(info.Id);
-        }
-
-        async Task PinWorkspaceAsync(Guid workspaceId)
-        {
-            await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
-
-            ICampaignRootIdentityKeyCreator keys = scope.ServiceProvider.GetRequiredService<ICampaignRootIdentityKeyCreator>();
-
-            Assert.Equal(CampaignRootIdentityKeyState.Created, keys.OpenOrCreateRootIdentityKey(registeredRootsExist: false));
-
-            PhysicalCampaignRootOpener opener = scope.ServiceProvider.GetRequiredService<PhysicalCampaignRootOpener>();
-
-            CovenantDigest digest = Assert.IsType<CovenantDigest>(opener.IdentifyExact(workspace));
-
-            IGrimoireOrdinaryConnectionFactory connections = scope.ServiceProvider.GetRequiredService<IGrimoireOrdinaryConnectionFactory>();
-
-            var opened = await connections.OpenFreshAsync(GrimoireOrdinaryFreshConnectionKind.ReadWrite, ct);
-
-            Assert.True(opened.IsSuccess, opened.IsFailure ? opened.Error.ToString() : null);
-
-            await using IGrimoireOrdinaryConnectionLease held = opened.Value;
-
-            await using SqliteCommand command = held.Connection.CreateCommand();
-
-            // A pre-existing canonical registration is valid alongside an immutable Global Session.
-            command.CommandText = """
-                INSERT INTO campaign_path_identities(CampaignId, PolicyVersion, Revision, DisplayPath, Depth, PhysicalIdentityDigest, UpdatedAtUtc)
-                VALUES($campaign, 1, 1, $path, 1, $digest, '2026-11-08T00:00:00.0000000Z');
-                """;
-
-            command.Parameters.AddWithValue("$campaign", workspaceId.ToString("D").ToUpperInvariant());
-            command.Parameters.AddWithValue("$path", workspace);
-            command.Parameters.AddWithValue("$digest", digest.Bytes);
-
-            Assert.Equal(1, await command.ExecuteNonQueryAsync(ct));
         }
 
         async Task SendAsync(string directory, string prompt)

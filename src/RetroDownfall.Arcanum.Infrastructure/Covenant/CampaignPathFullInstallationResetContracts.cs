@@ -12,7 +12,8 @@ internal sealed class CampaignPathFullInstallationResetInventory
     private CampaignPathFullInstallationResetInventory(
         Guid ownerOperationId,
         ImmutableArray<CampaignMarkerInventoryEntryV1> entries,
-        CovenantDigest inventoryDigest)
+        CovenantDigest inventoryDigest,
+        ImmutableArray<CampaignMarkerAbsenceEntryV1>? absentCampaignMarkers)
     {
 
         OwnerOperationId = ownerOperationId;
@@ -20,6 +21,8 @@ internal sealed class CampaignPathFullInstallationResetInventory
         Entries = entries;
 
         InventoryDigest = inventoryDigest;
+
+        AbsentCampaignMarkers = absentCampaignMarkers;
 
     }
 
@@ -29,10 +32,13 @@ internal sealed class CampaignPathFullInstallationResetInventory
 
     internal CovenantDigest InventoryDigest { get; }
 
+    internal ImmutableArray<CampaignMarkerAbsenceEntryV1>? AbsentCampaignMarkers { get; }
+
     internal static Result<CampaignPathFullInstallationResetInventory> Create(
         Guid ownerOperationId,
         ImmutableArray<CampaignMarkerInventoryEntryV1> entries,
-        CovenantDigest inventoryDigest)
+        CovenantDigest inventoryDigest,
+        ImmutableArray<CampaignMarkerAbsenceEntryV1>? absentCampaignMarkers = null)
     {
 
         if (ownerOperationId == Guid.Empty
@@ -48,7 +54,7 @@ internal sealed class CampaignPathFullInstallationResetInventory
         ImmutableArray<CampaignMarkerInventoryEntryV1> copied = CopyEntries(entries);
 
         Result<CovenantDigest> recalculated =
-            FullInstallationResetMarkerPairResetDigests.CampaignInventory(copied);
+            FullInstallationResetMarkerPairResetDigests.CampaignInventory(copied, absentCampaignMarkers);
 
         if (recalculated.IsFailure || recalculated.Value != inventoryDigest)
         {
@@ -60,7 +66,14 @@ internal sealed class CampaignPathFullInstallationResetInventory
         return new CampaignPathFullInstallationResetInventory(
             ownerOperationId,
             copied,
-            CopyDigest(inventoryDigest));
+            CopyDigest(inventoryDigest),
+            absentCampaignMarkers is { } absent
+                ? [.. absent.Select(static entry => new CampaignMarkerAbsenceEntryV1(
+                    entry.CampaignId,
+                    entry.PriorPathRevision,
+                    CopyDigest(entry.IndexedPhysicalIdentityDigest),
+                    CopyDigest(entry.CanonicalDisplayPathDigest)))]
+                : null);
 
     }
 
@@ -148,7 +161,8 @@ internal sealed class CampaignPathFullInstallationResetCleanupPreparation
             CampaignPathFullInstallationResetInventory.Create(
                 inventory.OwnerOperationId,
                 inventory.Entries,
-                inventory.InventoryDigest);
+                inventory.InventoryDigest,
+                inventory.AbsentCampaignMarkers);
 
         if (copiedInventory.IsFailure)
         {
@@ -454,7 +468,8 @@ internal static class CampaignPathFullInstallationResetContractComparer
         CampaignPathFullInstallationResetInventory.Create(
             inventory.OwnerOperationId,
             inventory.Entries,
-            inventory.InventoryDigest).IsSuccess;
+            inventory.InventoryDigest,
+            inventory.AbsentCampaignMarkers).IsSuccess;
 
     private static bool PreparationIsValid(
         CampaignPathFullInstallationResetCleanupPreparation preparation) =>

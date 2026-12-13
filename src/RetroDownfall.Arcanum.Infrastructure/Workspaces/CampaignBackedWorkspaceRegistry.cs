@@ -125,10 +125,30 @@ public sealed class CampaignBackedWorkspaceRegistry : IWorkspaceRegistry
 
         ICampaignRepository repo = scope.ServiceProvider.GetRequiredService<ICampaignRepository>();
 
-        Campaign? existingName = await repo.GetByNameAsync(request.Name.Trim(), ct).ConfigureAwait(false);
+        string name = request.Name.Trim();
+
+        Campaign? existingName = await repo.GetByNameAsync(name, ct).ConfigureAwait(false);
 
         if (existingName is not null)
         {
+            if (repo is CampaignRepository registrations
+                && string.Equals(existingName.Name, name, StringComparison.Ordinal)
+                && string.Equals(existingName.Path, normalizedPath, StringComparison.Ordinal)
+                && existingName.Type == request.Type)
+            {
+                Result<Campaign> recovered = await registrations.RegisterLegacyRootAsync(existingName, ct).ConfigureAwait(false);
+
+                if (recovered.IsSuccess)
+                {
+                    return ToWorkspaceInfo(recovered.Value);
+                }
+
+                if (recovered.Error.Code != ErrorCodes.Campaign.DuplicateName)
+                {
+                    return recovered.Error;
+                }
+            }
+
             return new Error("Workspace.NameDuplicate", "A workspace with this name is already registered.");
         }
 
@@ -144,7 +164,7 @@ public sealed class CampaignBackedWorkspaceRegistry : IWorkspaceRegistry
         Campaign campaign = new()
         {
             Id = Guid.NewGuid(),
-            Name = request.Name.Trim(),
+            Name = name,
             Path = normalizedPath,
             Type = request.Type,
             Description = null,

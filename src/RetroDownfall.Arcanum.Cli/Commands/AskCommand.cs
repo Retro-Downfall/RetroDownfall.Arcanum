@@ -61,6 +61,7 @@ public sealed class AskCommand(
         IReadOnlyList<AttachedFileDto>? attachedFiles = null,
         IReadOnlyList<ScryingFocusDto>? preparedScryingFoci = null,
         string? overrideSpellName = null,
+        bool verifyCodingChanges = false,
         params string[] prompt)
     {
         ArgumentNullException.ThrowIfNull(preparedContext);
@@ -218,7 +219,8 @@ public sealed class AskCommand(
                     : [.. attachedFiles],
                 ScryingFoci: scryingFoci,
                 AttachmentReferences: attachmentReferences,
-                OverrideSpellName: overrideSpellName);
+                OverrideSpellName: overrideSpellName,
+                VerifyCodingChanges: verifyCodingChanges);
 
             streamingRequestStarted = true;
 

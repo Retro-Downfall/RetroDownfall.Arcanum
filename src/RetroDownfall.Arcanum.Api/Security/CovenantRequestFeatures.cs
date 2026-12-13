@@ -168,6 +168,8 @@ internal static class CovenantRequestFeatures
 
     private const string ProtectedResponseKey = "Arcanum.Covenant.ProtectedResponse";
 
+    private static readonly object ProtectedHeadersScheduledKey = new();
+
     internal static void RecordContextPolicy(HttpContext context, CovenantContextPolicy policy)
     {
 
@@ -258,6 +260,18 @@ internal static class CovenantRequestFeatures
 
         context.Items[ProtectedResponseKey] = true;
 
+        ScheduleProtectedHeaders(context);
+    }
+
+    // An inference preflight can emit progress before canonical resolution classifies the turn.
+    // Seal its headers privately while leaving final protection and replay eligibility undecided.
+    internal static void ScheduleProtectedHeaders(HttpContext context)
+    {
+        if (context.Items.ContainsKey(ProtectedHeadersScheduledKey))
+        {
+            return;
+        }
+
         // Registered on response start rather than left to each result type. A handler that returns
         // a plain Results.Ok, a framework-generated 400, or an exception page would otherwise escape
         // the tuple, and "every protected success or failure" has to include the ones nobody wrote a
@@ -274,6 +288,7 @@ internal static class CovenantRequestFeatures
             },
             context);
 
+        context.Items[ProtectedHeadersScheduledKey] = true;
     }
 
     internal static bool IsProtectedResponse(HttpContext context)

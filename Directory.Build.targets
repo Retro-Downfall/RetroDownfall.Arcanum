@@ -39,6 +39,8 @@
 
     <ArcanumPortableMacOsNativeAotPackageSha512 Condition="'$(ArcanumPortableMacOsNativeAotPackageVersion)' == '11.0.0'">m+K+2uqcmGRUYCLuy3yhbPAEaggNQAn8nrYogADqf1MtnosytxLihutOeMZ5zSSSjvs9VhEyrbnfH5/VdAkcRQ==</ArcanumPortableMacOsNativeAotPackageSha512>
 
+    <ArcanumPortableMacOsNativeAotPackageSha512 Condition="'$(ArcanumPortableMacOsNativeAotPackageVersion)' == '11.0.1'">jP4y9xFvFG+frMEw/eiC5qUJ2l5aUo8fQHBrkgNkiNczIpFTRUt3D3QuU3iR4R1VQphd7EWIqHvwTgL+hKJbcQ==</ArcanumPortableMacOsNativeAotPackageSha512>
+
     <_ArcanumResolvedNuGetPackageRoot>$(NuGetPackageRoot)</_ArcanumResolvedNuGetPackageRoot>
 
     <_ArcanumResolvedNuGetPackageRoot Condition="'$(_ArcanumResolvedNuGetPackageRoot)' == ''">$(RestorePackagesPath)</_ArcanumResolvedNuGetPackageRoot>
@@ -251,11 +253,12 @@
       SourceFiles="@(_ArcanumPortableNativeAotFile)"
       DestinationFiles="@(_ArcanumPortableNativeAotFile->'$(_ArcanumPreparedNativeAotPath)%(Filename)%(Extension)')" />
 
-    <!-- The audited 11.0.0 GC archive repeats a Darwin member name and timestamp, causing
-         dsymutil to choose the wrong pointer-data object. Authenticate the complete input/output
-         and change one staged timestamp byte; preserve all code, symbols, DWARF and index bytes. -->
+    <!-- The audited 11.0.0 and 11.0.1 GC archives repeat a Darwin member name and timestamp,
+         causing dsymutil to choose the wrong pointer-data object. Authenticate each complete input
+         and output, change one staged timestamp byte per affected member, and preserve all code,
+         symbols, DWARF and index bytes. -->
     <Exec
-      Condition="'$(ArcanumPortableMacOsNativeAotPackageVersion)' == '11.0.0'"
+      Condition="'$(ArcanumPortableMacOsNativeAotPackageVersion)' == '11.0.0' or '$(ArcanumPortableMacOsNativeAotPackageVersion)' == '11.0.1'"
       Command="python3 &quot;$(MSBuildThisFileDirectory)scripts/prepare_macos_nativeaot_gc.py&quot; --package-version &quot;$(ArcanumPortableMacOsNativeAotPackageVersion)&quot; --input &quot;$(_ArcanumPortableNativeAotPath)libRuntime.WorkstationGC.a&quot; --output &quot;$(_ArcanumPreparedNativeAotPath)libRuntime.WorkstationGC.a&quot;" />
 
     <Exec Command="xcrun strip -S &quot;$(_ArcanumCryptoArchivePrepared)&quot;" />

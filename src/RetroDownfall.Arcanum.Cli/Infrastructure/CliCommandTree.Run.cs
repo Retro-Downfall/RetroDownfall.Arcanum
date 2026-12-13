@@ -50,6 +50,11 @@ internal static partial class CliCommandTree
             Description = "Preview the resolved route and model context without main inference.",
         };
 
+        Option<bool> verifyCodingChanges = new("--verify-coding-changes")
+        {
+            Description = "Ask the primary model to verify a coding change and nearby behavior using available evidence.",
+        };
+
         Option<bool> showContent = new("--show-content")
         {
             Description = "With --dry-run, include model-visible content in the authenticated preview.",
@@ -154,6 +159,8 @@ internal static partial class CliCommandTree
 
         command.Add(dryRun);
 
+        command.Add(verifyCodingChanges);
+
         command.Add(showContent);
 
         command.Add(model);
@@ -219,7 +226,8 @@ internal static partial class CliCommandTree
                         result.GetValue(responseFormat),
                         result.GetValue(presencePenalty),
                         result.GetValue(frequencyPenalty),
-                        result.GetValue(sourceTarget)),
+                        result.GetValue(sourceTarget),
+                        result.GetValue(verifyCodingChanges)),
                     cancellationToken).ConfigureAwait(false));
 
         return command;

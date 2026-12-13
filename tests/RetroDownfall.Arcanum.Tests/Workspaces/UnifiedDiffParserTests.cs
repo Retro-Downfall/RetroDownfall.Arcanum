@@ -66,6 +66,31 @@ public sealed class UnifiedDiffParserTests
         Assert.Null(Assert.Single(result.Manifest!.Files).NewFileUnixMode);
     }
 
+    [Theory]
+    [InlineData("-import os")]
+    [InlineData("+import os")]
+    [InlineData(" import os")]
+    public void Hunk_line_after_declared_counts_reports_count_error(string extraLine)
+    {
+        string patch = $"""
+            --- a/tests/test_probe.py
+            +++ /dev/null
+            @@ -1 +0,0 @@
+            -import doctest
+            {extraLine}
+            """;
+
+        UnifiedDiffParseResult result = UnifiedDiffParser.Parse(patch, new WorkspacePatchSettings());
+
+        Assert.False(result.Success);
+
+        Assert.Equal("invalid_patch", result.Code);
+
+        Assert.Contains("counts declared by its header", result.Message);
+
+        Assert.Null(result.Manifest);
+    }
+
     private static string CreatePatch(string mode) =>
         $"""
          diff --git a/created.sh b/created.sh

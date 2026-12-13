@@ -1214,12 +1214,24 @@ public sealed class RunCommandTests
 
     [Theory]
 
-    [InlineData(null)]
+    [InlineData(null, false, false)]
 
-    [InlineData("Review Changes")]
+    [InlineData("Review Changes", false, false)]
 
-    public async Task Run_production_agent_and_spell_routes_send_the_complete_turn_to_ping_stream(
-        string? spell)
+    [InlineData(null, true, false)]
+
+    [InlineData("Review Changes", true, false)]
+
+    [InlineData(null, false, true)]
+
+    [InlineData(null, true, true)]
+
+    [InlineData("Review Changes", true, true)]
+
+    public async Task Run_production_agent_and_spell_routes_send_the_complete_turn(
+        string? spell,
+        bool verifyCodingChanges,
+        bool dryRun)
     {
         Guid campaignId = Guid.NewGuid();
 
@@ -1321,13 +1333,47 @@ public sealed class RunCommandTests
             arguments.Add(spell);
         }
 
+        if (verifyCodingChanges)
+        {
+            arguments.Add("--verify-coding-changes");
+        }
+
+        if (dryRun)
+        {
+            arguments.Add("--dry-run");
+        }
+
         CliTestResult result = await CliTestHarness.RunAsync(
             services,
             [.. arguments]);
 
-        Assert.Equal(0, result.ExitCode);
+        Assert.True(result.ExitCode == 0, result.Error);
 
         Assert.Equal(1, resolver.CallCount);
+
+        using JsonDocument request = JsonDocument.Parse(handler.Body);
+
+        Assert.Equal(
+            verifyCodingChanges,
+            request.RootElement.TryGetProperty("verifyCodingChanges", out JsonElement verify));
+
+        if (verifyCodingChanges)
+        {
+            Assert.True(verify.GetBoolean());
+        }
+
+        if (dryRun)
+        {
+            Assert.Equal("/api/intelligence/context/inspect", handler.RequestPath);
+
+            Assert.Equal("explain this", request.RootElement.GetProperty("prompt").GetString());
+
+            Assert.Equal(sessionId, request.RootElement.GetProperty("sessionId").GetGuid());
+
+            Assert.Equal(spell, resources.SpellIdentifier);
+
+            return;
+        }
 
         Assert.Equal("/api/intelligence/ping-stream", handler.RequestPath);
 
@@ -1359,6 +1405,29 @@ public sealed class RunCommandTests
                 ? null
                 : "Review Changes",
             ping.OverrideSpellName);
+    }
+
+    [Fact]
+
+    public async Task Run_rejects_coding_verification_with_the_research_route()
+    {
+        FakeRunInputReader input = new(SuccessInput("hi", null));
+
+        FakeRunExecutionDispatcher execution = new();
+
+        ServiceCollection services = ConfigureRunParserServices(input, execution: execution);
+
+        CliTestResult result = await CliTestHarness.RunAsync(
+            services,
+            ["run", "--research", "--verify-coding-changes", "hi"]);
+
+        Assert.Equal((int)CliExitCode.ConfigurationError, result.ExitCode);
+
+        Assert.Contains("--research and --verify-coding-changes", result.Error, StringComparison.Ordinal);
+
+        Assert.Null(input.PositionalInstruction);
+
+        Assert.Null(execution.Request);
     }
 
     [Fact]
@@ -2149,6 +2218,21 @@ public sealed class RunCommandTests
                         true,
                         null),
                     ArcanumJsonContext.Default.ApiResponseChronosyncReport);
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(response),
+                };
+            }
+
+            if (RequestPath == "/api/intelligence/context/inspect")
+            {
+                byte[] response = JsonSerializer.SerializeToUtf8Bytes(
+                    new ApiResponse<ContextPreviewResult>(
+                        ContextPreviewTestData.Create(showContent: false),
+                        true,
+                        null),
+                    ArcanumJsonContext.Default.ApiResponseContextPreviewResult);
 
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {

@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Win32.SafeHandles;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.DataLifecycle;
 using RetroDownfall.Arcanum.Core.Tower;
@@ -18,12 +19,15 @@ using RetroDownfall.Arcanum.Core.Workspaces;
 using RetroDownfall.Arcanum.Infrastructure.Data;
 using RetroDownfall.Arcanum.Infrastructure.Data.Covenant;
 using RetroDownfall.Arcanum.Infrastructure.Data.LongRest;
+using RetroDownfall.Arcanum.Infrastructure.Tower;
 
 namespace RetroDownfall.Arcanum.Infrastructure.Repositories;
 
 public sealed class CampaignRepository : ICampaignRepository
 {
     private readonly IMemoryDelegationMutationBarrier? _memoryDelegation;
+
+    private readonly CampaignRootRegistration? _rootRegistration;
 
     private const int DefaultListLimit = 100;
 
@@ -50,8 +54,21 @@ public sealed class CampaignRepository : ICampaignRepository
         IOptionsSnapshot<ArcanumSettings> arcOptions,
         ICovenantLabeledArtifactGuard labeledArtifactGuard,
         IMemoryDelegationMutationBarrier? memoryDelegation = null)
+        : this(db, logger, arcOptions, labeledArtifactGuard, memoryDelegation, rootRegistration: null)
+    {
+    }
+
+    internal CampaignRepository(
+        ArcanumDbContext db,
+        ILogger<CampaignRepository> logger,
+        IOptionsSnapshot<ArcanumSettings> arcOptions,
+        ICovenantLabeledArtifactGuard labeledArtifactGuard,
+        IMemoryDelegationMutationBarrier? memoryDelegation,
+        CampaignRootRegistration? rootRegistration)
     {
         _memoryDelegation = memoryDelegation;
+
+        _rootRegistration = rootRegistration;
 
         _db = db;
 
@@ -309,10 +326,34 @@ public sealed class CampaignRepository : ICampaignRepository
         return new ListPageResult<Campaign>(page.ToArray(), hasMore, nextOffset);
     }
 
-    public async Task<Result<Campaign>> AddAsync(
+    public Task<Result<Campaign>> AddAsync(
         Campaign campaign,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        WriteRegistrationAsync(campaign, recoverLegacyRoot: false, cancellationToken);
+
+    internal Task<Result<Campaign>> RegisterLegacyRootAsync(Campaign campaign, CancellationToken cancellationToken) =>
+        _rootRegistration is null
+            ? Task.FromResult(Result<Campaign>.Failure(CampaignRootRegistration.ExistingCampaign))
+            : WriteRegistrationAsync(campaign, recoverLegacyRoot: true, cancellationToken);
+
+    private async Task<Result<Campaign>> WriteRegistrationAsync(
+        Campaign campaign,
+        bool recoverLegacyRoot,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        int rootDepth = 0;
+
+        using SafeFileHandle? root = _rootRegistration is null
+            ? null
+            : PhysicalCampaignRootOpener.OpenDirectory(campaign.Path, out rootDepth);
+
+        if (_rootRegistration is not null && root is null)
+        {
+            return CampaignRootRegistration.InvalidRoot;
+        }
+
         if (_db.Database.GetDbConnection() is not SqliteConnection connection)
         {
             throw new InvalidOperationException("Campaign persistence requires a SQLite connection.");
@@ -355,9 +396,36 @@ public sealed class CampaignRepository : ICampaignRepository
                             cancellationToken);
                     }
 
+                    if (_rootRegistration is not null)
+                    {
+                        if (recoverLegacyRoot)
+                        {
+                            Result eligible = await CampaignRootRegistration
+                                .CheckLegacyRootAsync(connection, transaction: null, campaign, cancellationToken)
+                                .ConfigureAwait(false);
+
+                            if (eligible.IsFailure)
+                            {
+                                return Result<Campaign>.Failure(eligible.Error);
+                            }
+                        }
+
+                        Result key = await _rootRegistration
+                            .EnsureKeyAsync(connection, cancellationToken)
+                            .ConfigureAwait(false);
+
+                        if (key.IsFailure)
+                        {
+                            return Result<Campaign>.Failure(key.Error);
+                        }
+                    }
+
                     return await AddWithinImmediateTransactionAsync(
                         connection,
                         campaign,
+                        root,
+                        rootDepth,
+                        recoverLegacyRoot,
                         cancellationToken).ConfigureAwait(false);
                 },
                 cancellationToken,
@@ -383,6 +451,9 @@ public sealed class CampaignRepository : ICampaignRepository
     private async Task<Result<Campaign>> AddWithinImmediateTransactionAsync(
         SqliteConnection connection,
         Campaign campaign,
+        SafeFileHandle? root,
+        int rootDepth,
+        bool recoverLegacyRoot,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -409,27 +480,53 @@ public sealed class CampaignRepository : ICampaignRepository
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            campaign.NameLower = campaign.Name.Trim().ToLowerInvariant();
-
-            // The unique index on Path compares bytes, so it cannot see that "/work/app/" and "/work/app" (or, where the file system folds
-            // case, "/work/App") are one directory. Two rows for one directory leave the Sanctum of whichever is read first in charge of it,
-            // so the same registration spelled another way is refused here, in the transaction that would write it. A taken name still
-            // reports as a taken name, the way the unique index reports it.
-            if (!await ExistsAsync(
-                    "SELECT 1 FROM \"Campaigns\" WHERE \"NameLower\" = $value LIMIT 1;",
-                    campaign.NameLower,
-                    cancellationToken).ConfigureAwait(false)
-                && (await FindEquivalentPathIdsAsync(campaign.Path, cancellationToken).ConfigureAwait(false)).Count > 0)
+            if (recoverLegacyRoot)
             {
-                return Result<Campaign>.Failure(
-                    new Error(ErrorCodes.Campaign.DuplicatePath, "A campaign with this path already exists."));
+                Result eligible = await CampaignRootRegistration
+                    .CheckLegacyRootAsync(connection, sqliteTransaction, campaign, cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (eligible.IsFailure)
+                {
+                    return Result<Campaign>.Failure(eligible.Error);
+                }
+            }
+            else
+            {
+                campaign.NameLower = campaign.Name.Trim().ToLowerInvariant();
+
+                // The unique index on Path compares bytes, so it cannot see alternate spellings of the same
+                // directory. Preserve name-conflict precedence for an attempt that reuses both name and path.
+                if (!await ExistsAsync(
+                        "SELECT 1 FROM \"Campaigns\" WHERE \"NameLower\" = $value LIMIT 1;",
+                        campaign.NameLower,
+                        cancellationToken).ConfigureAwait(false)
+                    && (await FindEquivalentPathIdsAsync(campaign.Path, cancellationToken).ConfigureAwait(false)).Count > 0)
+                {
+                    return Result<Campaign>.Failure(
+                        new Error(ErrorCodes.Campaign.DuplicatePath, "A campaign with this path already exists."));
+                }
+
+                _db.Campaigns.Add(campaign);
+
+                _ = await EfSaveChangesRetry
+                    .ExecuteOnceAsync(_db, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
-            _db.Campaigns.Add(campaign);
+            if (root is not null && _rootRegistration is not null)
+            {
+                Result registered = await _rootRegistration
+                    .InsertAsync(connection, sqliteTransaction, campaign, root, rootDepth, recoverLegacyRoot, cancellationToken)
+                    .ConfigureAwait(false);
 
-            _ = await EfSaveChangesRetry
-                .ExecuteOnceAsync(_db, cancellationToken)
-                .ConfigureAwait(false);
+                if (registered.IsFailure)
+                {
+                    await efTransaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+
+                    return Result<Campaign>.Failure(registered.Error);
+                }
+            }
 
             commitStarted = true;
 

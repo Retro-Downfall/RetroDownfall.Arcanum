@@ -623,21 +623,21 @@ public sealed class WorkspaceCheckToolTests : IDisposable
     public void Diagnostic_parser_kind_selects_structured_vstest_failures_and_counts()
     {
         string workspace = Path.GetFullPath("/workspace");
-        const string output =
-            "  Failed App.Tests.WidgetTests.Does_work [12 ms]\n"
-            + "Failed!  - Failed: 1, Passed: 2, Skipped: 0, Total: 3, Duration: 20 ms\n";
+        const string failureLine = "  Failed App.Tests.WidgetTests.Does_work [12 ms]\n";
+        const string failureDetails = "  Error Message:\n   Assert.True() Failure\nExpected: True\nActual: False\n  Stack Trace:\n";
+        const string summary = "Failed!  - Failed: 1, Passed: 2, Skipped: 0, Total: 3, Duration: 20 ms\n";
 
         WorkspaceCheckDiagnosticParseResult msbuild =
             WorkspaceCheckDiagnosticParser.Parse(
                 WorkspaceCheckDiagnosticParserKind.MsBuild,
-                output,
+                failureLine + summary,
                 string.Empty,
                 workspace,
                 maxDiagnostics: 10);
         WorkspaceCheckDiagnosticParseResult vstest =
             WorkspaceCheckDiagnosticParser.Parse(
                 WorkspaceCheckDiagnosticParserKind.VsTest,
-                output,
+                failureLine + failureDetails + summary,
                 string.Empty,
                 workspace,
                 maxDiagnostics: 10);
@@ -657,6 +657,133 @@ public sealed class WorkspaceCheckToolTests : IDisposable
     }
 
     [Fact]
+    public void Vstest_console_totals_include_each_completed_test_run()
+    {
+        const string output = """
+            Failed!  - Failed: 1, Passed: 2, Skipped: 0, Total: 3, Duration: 20 ms - Widget.Tests.dll (net8.0)
+            Passed!  - Failed: 0, Passed: 4, Skipped: 1, Total: 5, Duration: 20 ms - Widget.Tests.dll (net9.0)
+            Passed!  - Failed: 0, Passed: 4, Skipped: 1, Total: 5, Duration: 20 ms - Widget.Tests.dll (net10.0)
+            """;
+
+        WorkspaceCheckDiagnosticParseResult parsed = WorkspaceCheckDiagnosticParser.Parse(
+            WorkspaceCheckDiagnosticParserKind.VsTest,
+            output,
+            "Skipped! - Failed: 0, Passed: 0, Skipped: 1, Total: 1, Duration: 1 ms - Skips.Tests.dll (net8.0)\n"
+            + "Test Run Aborted.",
+            "/workspace",
+            maxDiagnostics: 10);
+
+        Assert.Equal(14, parsed.TotalTestCount);
+        Assert.Equal(10, parsed.PassedTestCount);
+        Assert.Equal(1, parsed.FailedTestCount);
+        Assert.Equal(3, parsed.SkippedTestCount);
+    }
+
+    [Fact]
+    public void Vstest_console_totals_combine_verbose_and_compact_summaries()
+    {
+        const string output = """
+            Failed ProbeTests.RequiresCandidate [5 ms]
+            Total tests: 1
+                 Failed: 1
+             Total time: 0.2052 Seconds
+            Passed! - Failed: 0, Passed: 2, Skipped: 1, Total: 3, Duration: 20 ms
+            Total tests: 7
+                 Passed: 5
+                 Skipped: 2
+            """;
+
+        WorkspaceCheckDiagnosticParseResult parsed = WorkspaceCheckDiagnosticParser.Parse(
+            WorkspaceCheckDiagnosticParserKind.VsTest,
+            output,
+            "Test Run Failed.",
+            "/workspace",
+            maxDiagnostics: 10);
+
+        Assert.Equal(11, parsed.TotalTestCount);
+        Assert.Equal(7, parsed.PassedTestCount);
+        Assert.Equal(1, parsed.FailedTestCount);
+        Assert.Equal(3, parsed.SkippedTestCount);
+        Assert.Equal("VSTEST_FAIL", Assert.Single(parsed.Diagnostics).Code);
+    }
+
+    [Theory]
+    [InlineData("Total tests: Unknown\n     Failed: 1", "")]
+    [InlineData("Total tests: 2\n     Passed: 1", "")]
+    [InlineData("Total tests: 2\n     Passed: 1\n     Passed: 1", "")]
+    [InlineData("Total tests: 1", "Failed: 1")]
+    [InlineData("Total tests: 2147483648\n     Passed: 2147483648", "")]
+    public void Vstest_console_omits_incomplete_verbose_totals(string summary, string stderr)
+    {
+        WorkspaceCheckDiagnosticParseResult parsed = WorkspaceCheckDiagnosticParser.Parse(
+            WorkspaceCheckDiagnosticParserKind.VsTest,
+            "Passed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1\n" + summary,
+            stderr,
+            "/workspace",
+            maxDiagnostics: 10);
+
+        Assert.Null(parsed.TotalTestCount);
+        Assert.Null(parsed.PassedTestCount);
+        Assert.Null(parsed.FailedTestCount);
+        Assert.Null(parsed.SkippedTestCount);
+        Assert.True(parsed.Truncated);
+    }
+
+    [Theory]
+    [InlineData("Passed! - Failed: 0, Passed: 2147483647, Skipped: 0, Total: 2147483647")]
+    [InlineData("Passed! - Failed: 0, Passed: 2147483648, Skipped: 0, Total: 2147483648")]
+    [InlineData("Passed! - Failed: 0, Passed: 5, Skipped: 0, Total: 4")]
+    public void Vstest_console_omits_incomplete_or_unrepresentable_test_totals(string summary)
+    {
+        WorkspaceCheckDiagnosticParseResult parsed = WorkspaceCheckDiagnosticParser.Parse(
+            WorkspaceCheckDiagnosticParserKind.VsTest,
+            summary + "\nPassed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1",
+            string.Empty,
+            "/workspace",
+            maxDiagnostics: 10);
+
+        Assert.Null(parsed.TotalTestCount);
+        Assert.Null(parsed.PassedTestCount);
+        Assert.Null(parsed.FailedTestCount);
+        Assert.Null(parsed.SkippedTestCount);
+        Assert.True(parsed.Truncated);
+    }
+
+    [Fact]
+    public void Vstest_parser_keeps_restore_errors_without_counting_restore_summaries_as_failed_tests()
+    {
+        const string output = """
+            /workspace/test/Serilog.ApprovalTests.csproj : error NU1101: Unable to find package Shouldly.
+              Failed to restore /workspace/test/Serilog.ApprovalTests.csproj (in 154 ms).
+              Failed App.Tests.WidgetTests.Does_work
+            Failed!  - Failed: 1, Passed: 2, Skipped: 0, Total: 3, Duration: 20 ms
+            """;
+
+        WorkspaceCheckDiagnosticParseResult parsed = WorkspaceCheckDiagnosticParser.Parse(
+            WorkspaceCheckDiagnosticParserKind.VsTest,
+            output,
+            string.Empty,
+            "/workspace",
+            maxDiagnostics: 10);
+
+        Assert.Collection(
+            parsed.Diagnostics,
+            diagnostic =>
+            {
+                Assert.Equal("NU1101", diagnostic.Code);
+                Assert.Equal("test/Serilog.ApprovalTests.csproj", diagnostic.File);
+            },
+            diagnostic =>
+            {
+                Assert.Equal("VSTEST_FAIL", diagnostic.Code);
+                Assert.Equal("App.Tests.WidgetTests.Does_work", diagnostic.Message);
+            });
+        Assert.Equal(2, parsed.TotalDiagnosticCount);
+        Assert.Equal(2, parsed.ErrorCount);
+        Assert.Equal(1, parsed.FailedTestCount);
+    }
+
+    [Fact]
     public void Trx_results_merge_console_compiler_diagnostics_without_replacing_authoritative_counts()
     {
         WorkspaceCheckDiagnosticParseResult console =
@@ -664,7 +791,9 @@ public sealed class WorkspaceCheckToolTests : IDisposable
                 WorkspaceCheckDiagnosticParserKind.VsTest,
                 "/workspace/App.cs(4,2): error CS1002: ; expected [/workspace/App.csproj]\n"
                 + "  Failed App.Tests.WidgetTests.Does_work [12 ms]\n"
-                + "Failed!  - Failed: 1, Passed: 2, Skipped: 0, Total: 3, Duration: 20 ms\n",
+                + "  Error Message:\n   Assert.True() Failure\n"
+                + "Failed!  - Failed: 1, Passed: 2, Skipped: 0, Total: 3, Duration: 20 ms\n"
+                + "Passed!  - Failed: 0, Passed: 4, Skipped: 0, Total: 4, Duration: 20 ms\n",
                 "/workspace/App.cs(4,2): error CS1002: ; expected [/workspace/App.csproj]\n"
                 + "/workspace/App.cs(8,1): warning CA1822: Mark member static [/workspace/App.csproj]\n",
                 "/workspace",

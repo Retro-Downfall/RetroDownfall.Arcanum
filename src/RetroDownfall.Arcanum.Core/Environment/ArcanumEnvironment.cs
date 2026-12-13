@@ -69,7 +69,7 @@ public static class ArcanumEnvironment
     }
 
     /// <summary>
-    /// Startup escape hatch for host process tools. Recognized truthy values: <c>1</c>, <c>true</c>.
+    /// Explicit opt-in for Development host process tools. Recognized truthy values: <c>1</c>, <c>true</c>.
     /// Must be paired with <see cref="ArcanumEdition.Development"/> — see
     /// <see cref="Security.HostProcessToolPolicy"/>.
     /// </summary>

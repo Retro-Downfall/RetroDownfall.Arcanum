@@ -104,8 +104,8 @@ internal sealed class SpellCastPreviewService(
             ArcanumBuiltInToolNames.GetArcanumSystemInfo,
         ];
 
-        bool hostProcessToolsAllowed =
-            HostProcessToolPolicy.AreAllowed(
+        bool hostProcessToolsAllowed = HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution
+            || HostProcessToolPolicy.AreAllowed(
                 ArcanumEnvironment.ResolveEdition(settings.Edition));
 
         if (scripts.Count > 0 && hostProcessToolsAllowed)

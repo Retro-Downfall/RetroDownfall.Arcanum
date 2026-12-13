@@ -339,7 +339,9 @@ internal static class CappedChildProcessRunner
 
                         FilesystemSandboxDenialMessage = string.IsNullOrWhiteSpace(sandboxResult.Detail)
                             ? ChildProcessSandboxMessages.SandboxUnavailable
-                            : sandboxResult.Detail + " " + ChildProcessSandboxMessages.NotNetworkIsolationNote,
+                            : filesystemSandbox.DenyNetwork
+                                ? sandboxResult.Detail
+                                : sandboxResult.Detail + " " + ChildProcessSandboxMessages.NotNetworkIsolationNote,
                     };
                 }
 

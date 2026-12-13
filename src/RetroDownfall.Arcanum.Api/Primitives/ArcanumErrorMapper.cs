@@ -87,6 +87,8 @@ internal static class ArcanumErrorMapper
 
             ErrorCodes.Session.PinUnavailable or ErrorCodes.MemorySearch.IndexUnavailable => StatusCodes.Status503ServiceUnavailable,
 
+            ErrorCodes.Campaign.RootIdentityKeyUnavailable => StatusCodes.Status503ServiceUnavailable,
+
             ErrorCodes.Session.CompactionUnavailable => StatusCodes.Status409Conflict,
 
             ErrorCodes.Lexicon.InvalidName
@@ -284,7 +286,8 @@ internal static class ArcanumErrorMapper
                 or ErrorCodes.Hub.SessionRecoveryInputRequired
                 or ErrorCodes.Hub.SessionRecoveryRouteChanged
                 or ErrorCodes.Session.CampaignBindingRequired
-                or ErrorCodes.Campaign.PathIdentityRequired =>
+                or ErrorCodes.Campaign.PathIdentityRequired
+                or ErrorCodes.Campaign.RootIdentityKeyLost =>
                 StatusCodes.Status409Conflict,
 
             // Saga curation's two state refusals. StaleContent says the stored content moved out from

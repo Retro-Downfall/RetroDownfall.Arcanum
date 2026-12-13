@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Api.Intelligence.Tools;
@@ -261,12 +262,59 @@ internal static class IntelligenceEndpoints
                 return;
             }
 
-            Result<CanonicalPingTurn> resolvedRequest = await CanonicalPingResolution
-                .ResolveTurnAsync(body, httpContext, ct)
-                .ConfigureAwait(false);
+            Result<CanonicalPingTurn> resolvedRequest;
+
+            CampaignRootIdentityReadProgress? progress = httpContext.RequestServices
+                .GetService<CampaignRootIdentityReadProgress>();
+
+            using (CancellationTokenSource preparation = CancellationTokenSource.CreateLinkedTokenSource(
+                ct,
+                TurnIdempotencyAmbient.OwnershipLostToken,
+                httpContext.RequestServices.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None))
+            {
+                if (progress is not null)
+                {
+                    progress.OnCredentialWait = waitToken => WriteCredentialWaitAsync(httpContext, waitToken);
+                }
+
+                try
+                {
+                    resolvedRequest = await CanonicalPingResolution
+                        .ResolveTurnAsync(body, httpContext, preparation.Token)
+                        .ConfigureAwait(false);
+
+                    preparation.Token.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException) when (preparation.IsCancellationRequested)
+                {
+                    TurnContextGuards.MarkIdempotencyNeverCache(httpContext);
+
+                    return;
+                }
+                finally
+                {
+                    if (progress is not null)
+                    {
+                        progress.OnCredentialWait = null;
+                    }
+                }
+            }
 
             if (resolvedRequest.IsFailure)
             {
+                if (httpContext.Response.HasStarted)
+                {
+                    TurnContextGuards.MarkIdempotencyNeverCache(httpContext);
+
+                    await InferenceExecuteWriter.WritePreflightEventAsync(
+                        httpContext,
+                        new IntelligenceEvent(
+                            IntelligenceEventType.Error, resolvedRequest.Error.Message, resolvedRequest.Error.Code),
+                        ct).ConfigureAwait(false);
+
+                    return;
+                }
+
                 string badTraceId = Activity.Current?.Id ?? httpContext.TraceIdentifier;
 
                 // W6.3: map the resolve failure through the shared mapper (Campaign.NotFound -> 404)
@@ -428,7 +476,9 @@ internal static class IntelligenceEndpoints
 
                     DisableAllTools: body.DisableAllTools,
 
-                    UnattendedMode: body.UnattendedMode);
+                    UnattendedMode: body.UnattendedMode,
+
+                    VerifyCodingChanges: body.VerifyCodingChanges);
 
                 Result previewBounds = PingRequestBoundsValidator.Validate(previewTurn);
 
@@ -503,6 +553,24 @@ internal static class IntelligenceEndpoints
             .AllowCovenantContext();
 
         return apiGroup;
+    }
+
+    private static ValueTask WriteCredentialWaitAsync(HttpContext context, CancellationToken cancellationToken)
+    {
+        if (context.Response.HasStarted)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        CovenantRequestFeatures.ScheduleProtectedHeaders(context);
+
+        return InferenceExecuteWriter.WritePreflightEventAsync(
+            context,
+            new IntelligenceEvent(
+                IntelligenceEventType.Status,
+                "Waiting for the host's OS credential store to unlock Campaign identity access. "
+                + "Authorize Arcanum if the operating system prompts you."),
+            cancellationToken);
     }
 
     /// <summary>

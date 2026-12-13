@@ -114,6 +114,15 @@ internal static class MacOsSandboxExecProfileBuilder
         "vm.swapusage",
     ];
 
+    private static readonly string[] UnameSysctlNames =
+    [
+        "hw.machine",
+        "kern.hostname",
+        "kern.osrelease",
+        "kern.ostype",
+        "kern.version",
+    ];
+
     /// <summary>
     /// Links outside every root that a confined profile's launch chain resolves: <c>/bin/sh</c>, which runs the limit
     /// prelude, reads the link naming the shell it starts.
@@ -158,6 +167,7 @@ internal static class MacOsSandboxExecProfileBuilder
     /// executable path or entry, and cannot list the processes running. Off for every model-directed tool, whose children read
     /// sysctls freely and inspect the processes they start.
     /// </param>
+    /// <param name="allowUname">Adds the exact system identity reads required by uname to a confined profile.</param>
     internal static string Build(
         IReadOnlyList<string> readWriteRoots,
         IReadOnlyList<string> readExecuteRoots,
@@ -167,7 +177,8 @@ internal static class MacOsSandboxExecProfileBuilder
         bool denyProcessFork = false,
         bool confineMetadataToRoots = false,
         bool denyFileWrites = false,
-        bool confineProcessInformation = false)
+        bool confineProcessInformation = false,
+        bool allowUname = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(invocationTempDir);
 
@@ -198,6 +209,11 @@ internal static class MacOsSandboxExecProfileBuilder
         if (confineProcessInformation)
         {
             AppendSysctlReadAllow(sb, RuntimeSysctlNames);
+
+            if (allowUname)
+            {
+                AppendSysctlReadAllow(sb, UnameSysctlNames);
+            }
         }
         else
         {

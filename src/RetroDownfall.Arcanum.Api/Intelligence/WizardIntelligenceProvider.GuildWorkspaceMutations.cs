@@ -5,6 +5,7 @@ using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Sanctum;
+using RetroDownfall.Arcanum.Core.Security;
 using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Guild;
 using RetroDownfall.Arcanum.Infrastructure.Mcp;
@@ -15,7 +16,8 @@ namespace RetroDownfall.Arcanum.Api.Intelligence;
 public sealed partial class WizardIntelligenceProvider
 {
     private bool RequiresGuildWorkspaceAuthority => WorkspaceMutationFence.IsInstalled
-        || (serviceProvider?.GetService<IOptionsMonitor<ArcanumSettings>>()?.CurrentValue ?? settings.Value).Features.Guild;
+        || ((!HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution || GuildToolInvocationAmbient.Current is not null)
+            && (serviceProvider?.GetService<IOptionsMonitor<ArcanumSettings>>()?.CurrentValue ?? settings.Value).Features.Guild);
 
     private async Task<GuildOperatorWorkspaceWrite?> ResolveWorkspaceWriteAsync(PingRequest request,
         ArcanumInvocationContext invocation, GrimoireTurnWriter.TurnHandle turn, CancellationToken ct)

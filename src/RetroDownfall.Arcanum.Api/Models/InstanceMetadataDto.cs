@@ -29,4 +29,5 @@ public sealed record InstanceMetadataDto(
     string ConclaveA2AState,
     string? A2AServerPath,
     string? A2AAgentCardPath,
-    int A2AAllowedRemoteAgentCount);
+    int A2AAllowedRemoteAgentCount,
+    bool UnrestrictedMode = false);

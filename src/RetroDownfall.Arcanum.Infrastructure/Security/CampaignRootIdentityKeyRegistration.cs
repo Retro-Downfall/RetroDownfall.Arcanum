@@ -17,10 +17,8 @@ namespace RetroDownfall.Arcanum.Infrastructure.Security;
 /// that would orphan every registration (§10.12). The split is the erasure keyring's: the provider
 /// cannot read the Grimoire, so the caller that can brings the evidence.
 ///
-/// <para>The provider is a process-wide synchronous singleton and the evidence lives behind the
-/// asynchronous connection admission, so the count is taken here, on a connection the registration flow
-/// already holds, rather than by the provider. Nothing in this release registers a Campaign root
-/// (§10.22.6); this is the entry point that flow calls first.</para>
+/// <para>The provider is a process-wide singleton. Registration counts the root evidence on its admitted
+/// Grimoire connection before asking the provider to open or create the key.</para>
 /// </remarks>
 internal static class CampaignRootIdentityKeyRegistration
 {
@@ -28,7 +26,7 @@ internal static class CampaignRootIdentityKeyRegistration
         ErrorCodes.Campaign.RootIdentityKeyLost,
         "Campaign roots are registered, but this installation's Campaign root-identity key is missing from the OS "
         + "credential store, so no replacement key is created: a new key would orphan every registered root. "
-        + "Restore the 'campaign-root-identity-key' credential and restart the host, or reset the installation.");
+        + "Restore the original 'campaign-root-identity-key' credential and restart the host.");
 
     internal static Error KeyUnavailableError { get; } = new(
         ErrorCodes.Campaign.RootIdentityKeyUnavailable,
@@ -62,7 +60,11 @@ internal static class CampaignRootIdentityKeyRegistration
         bool registeredRootsExist = await AnyRegisteredRootEvidenceAsync(connection, cancellationToken)
             .ConfigureAwait(false);
 
-        return creator.OpenOrCreateRootIdentityKey(registeredRootsExist) switch
+        CampaignRootIdentityKeyState state = await creator
+            .OpenOrCreateRootIdentityKeyAsync(registeredRootsExist, cancellationToken)
+            .ConfigureAwait(false);
+
+        return state switch
         {
             CampaignRootIdentityKeyState.Present or CampaignRootIdentityKeyState.Created => Result.Success(),
             CampaignRootIdentityKeyState.Lost => Result.Failure(KeyLostError),

@@ -304,7 +304,7 @@ internal static class ChildProcessFilesystemJail
             startInfo.Environment.TryGetValue("PATHEXT", out string? pathExt) ? pathExt : null,
             File.Exists,
             startInfo.WorkingDirectory,
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            request.ConfineMetadataToRoots ? null : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         if (target.IsFailure)
         {
             logger?.LogWarning(
@@ -322,10 +322,9 @@ internal static class ChildProcessFilesystemJail
         IdentityOwnedFileSystemArtifact? journal = null;
         IdentityOwnedFileSystemArtifact? jobSignal = null;
 
-        // TMP and TEMP are pointed at the per-run temp directory before the remaining artifacts are
-        // written; a failure after that deletes the directory, so the entries are put back for an
-        // operator-escaped run.
-        EnvironmentEntrySnapshot tempEnvironment = EnvironmentEntrySnapshot.Capture(startInfo, "TMP", "TEMP");
+        // Broker setup can supply LOCALAPPDATA and redirect TMP and TEMP. Restore the caller's
+        // environment if preparation fails before an operator-escaped run.
+        EnvironmentEntrySnapshot brokerEnvironment = EnvironmentEntrySnapshot.Capture(startInfo, "LOCALAPPDATA", "TMP", "TEMP");
 
         try
         {
@@ -339,6 +338,21 @@ internal static class ChildProcessFilesystemJail
                 .Any(static root => !WindowsAppContainerPolicy.IsSafeRoot(root)))
             {
                 return WindowsFailClosedOrEscape(request, logger, "Windows jail root validation failed.");
+            }
+
+            // CreateProcessW needs LOCALAPPDATA to find the AppContainer profile. Supply the
+            // user's Windows known folder if the caller passes a minimal environment.
+            if (!startInfo.Environment.TryGetValue("LOCALAPPDATA", out string? localAppData)
+                || string.IsNullOrWhiteSpace(localAppData))
+            {
+                localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+                if (string.IsNullOrWhiteSpace(localAppData))
+                {
+                    return WindowsFailClosedOrEscape(request, logger, "Windows AppContainer requires the current user's Local AppData folder.");
+                }
+
+                startInfo.Environment["LOCALAPPDATA"] = localAppData;
             }
 
             temp = CreateOwnerOnlyTempDirectory("arcanum-win-child-");
@@ -402,7 +416,7 @@ internal static class ChildProcessFilesystemJail
             if (journal is not null) cleanup.Add(journal.Value);
             if (jobSignal is not null) cleanup.Add(jobSignal.Value);
             CleanupTempPaths(cleanup);
-            tempEnvironment.Restore(startInfo);
+            brokerEnvironment.Restore(startInfo);
             logger?.LogError(ex, "Failed to prepare Windows AppContainer broker.");
             return WindowsFailClosedOrEscape(request, logger, "Windows AppContainer setup failed.");
         }
@@ -515,7 +529,8 @@ internal static class ChildProcessFilesystemJail
                 request.DenyProcessFork,
                 request.ConfineMetadataToRoots,
                 request.DenyFileWrites,
-                request.ConfineProcessInformation);
+                request.ConfineProcessInformation,
+                request.AllowUname);
 
             profileArtifact = WriteOwnerOnlyTempFile(
                 "arcanum-sb-",

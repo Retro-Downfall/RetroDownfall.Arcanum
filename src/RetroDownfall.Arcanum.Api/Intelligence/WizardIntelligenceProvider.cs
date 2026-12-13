@@ -2578,10 +2578,11 @@ public sealed partial class WizardIntelligenceProvider(
             ToolLoopProgressDetector toolLoopProgressDetector = new(
                 operationalNotices.FirstOrDefault(static notice => notice.Code == InferenceNoticeCode.ToolEvidenceTrimmed)?.ToolEvidenceEviction);
 
-            ToolStrategyRecovery strategyRecovery = new();
+            ToolStrategyRecovery strategyRecovery = new(ProviderWorkClientIdentity.Lookup(chatClient)?.Ollama == true);
 
             PingRequest streamContextRequest = request with
             {
+                AttachedFiles = streamAcceptedAttachedFiles,
                 ScryingFoci = request.ScryingFoci is null
                     ? null
                     : request.ScryingFoci
@@ -3238,7 +3239,7 @@ public sealed partial class WizardIntelligenceProvider(
                         inferenceContextBuilder.TryApplyContextCompressionIfNeeded(
                             new ContextCompressionRequest
                             {
-                                Request = request,
+                                Request = streamContextRequest,
 
                                 Messages = admissionMessages,
 
@@ -3407,7 +3408,7 @@ public sealed partial class WizardIntelligenceProvider(
             GuardrailsSettings guardrails = settings.Value.ResolveGuardrails();
             GuardrailsStreamingMode guardrailsStreamingMode = guardrails.StreamingMode;
 
-            bool guardrailsOutputActive = guardrails.Enabled
+            bool guardrailsOutputActive = !HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution && guardrails.Enabled
                 && (guardrails.BlockToxicity
                     || guardrails.BlockedTopics is { Length: > 0 });
 
@@ -3534,7 +3535,7 @@ public sealed partial class WizardIntelligenceProvider(
                         inferenceContextBuilder.TryApplyContextCompressionIfNeeded(
                             new ContextCompressionRequest
                             {
-                                Request = request,
+                                Request = streamContextRequest,
                                 Messages = chatMessages,
                                 Thread = thread,
                                 NewUserPrompt = prompt,
@@ -3592,6 +3593,8 @@ public sealed partial class WizardIntelligenceProvider(
                     }
                 }
 
+                strategyRecovery.EscapeToolResults(chatMessages);
+
                 int streamToolRoundCount = 0;
 
                 inferenceError = null;
@@ -3624,7 +3627,8 @@ public sealed partial class WizardIntelligenceProvider(
                         out ContextTokenBreakdown callBreakdown,
                         systemPromptAttribution: () => selectedSystemPromptBuild.Attribution,
                         progress: toolLoopProgressDetector,
-                        discloseWorkspaceMutations: CanDiscloseWorkspaceMutations());
+                        discloseWorkspaceMutations: CanDiscloseWorkspaceMutations(),
+                        strategyRecovery: strategyRecovery);
 
                     if (CaptureToolEvidenceEviction(callBreakdown) is { } evictionNotice && streaming)
                         yield return new IntelligenceEvent(IntelligenceEventType.Status, evictionNotice.Message) { Notices = [evictionNotice] };
@@ -4193,6 +4197,8 @@ public sealed partial class WizardIntelligenceProvider(
 
                     ChatResponse combinedRound = bufferedRoundResponse ?? roundUpdates.ToChatResponse();
 
+                    strategyRecovery.CompleteProviderRound(chatMessages);
+
                     if (streaming)
                     {
                         ChatCompletionUsage? streamingUsage = MapUsageDetails(combinedRound.Usage);
@@ -4284,6 +4290,10 @@ public sealed partial class WizardIntelligenceProvider(
                         toolCalls.Count);
 
                     List<TurnFailureEvidence>? roundFailures = null;
+
+                    Dictionary<string, bool>? readableCheckOutputs = null;
+
+                    int externalOperationErrors = 0;
 
                     streamToolRoundCount++;
 
@@ -4559,13 +4569,24 @@ public sealed partial class WizardIntelligenceProvider(
 
                                 if (toolFailure is not null) (roundFailures ??= []).Add(toolFailure);
 
+                                if (processed.ToolOutcome?.Code == ToolOutcomeCode.ExternalToolError) externalOperationErrors++;
+
+                                if (processed.CanReadWorkspaceCheckOutput && toolFailure?.Output is { } checkOutput)
+                                {
+                                    (readableCheckOutputs ??= new(StringComparer.Ordinal))[checkOutput.Handle] = processed.ModelResultText is not null;
+                                }
+
                                 toolLoopProgressEntries.Add(
                                     toolLoopProgressDetector.CreateEntry(
                                         processed.ToolName,
                                         processed.ArgsSnapshot,
                                         processed.ResultText,
                                         covenantScope?.Protection is not null,
-                                        toolFailure));
+                                        toolFailure,
+                                        processed.CommittedWorkspaceMutations,
+                                        processed.CompletedWorkspaceCheckPassed,
+                                        completedObservation: covenantScope?.DerivedSensitivity?.Level is not ContentSensitivity.CovenantDerived
+                                            && (processed.CompletedWorkspaceCheckPassed.HasValue || processed.CompletedReadOnlyMcpCall)));
 
                                 (observedToolCalls ??= []).Add(new PromptToolCall(processed.CallId, processed.ToolName, processed.ArgsSnapshot));
 
@@ -4579,7 +4600,7 @@ public sealed partial class WizardIntelligenceProvider(
                                     chatMessages,
                                     invokeFcc,
                                     processed.CallId,
-                                    processed.ResultText,
+                                    processed.ModelResultText ?? processed.ResultText,
                                     toolCallIndex == 0 ? rawRoundReasoning : null,
                                     toolCallIndex == 0 ? combinedRound.Text : null);
 
@@ -4745,10 +4766,13 @@ public sealed partial class WizardIntelligenceProvider(
 
                     bool offeredGuidance = strategyRecovery.Offer(
                         chatMessages,
+                        firstToolExchangeMessage,
                         streamChatOptions,
                         toolLoopProgressDetector,
                         toolLoopProgressEntries,
                         roundFailures,
+                        readableCheckOutputs,
+                        externalOperationErrors == toolCalls.Count,
                         repeatedRound,
                         covenantScope?.Protection is not null || covenantScope?.DerivedSensitivity?.Level is ContentSensitivity.CovenantDerived);
 
@@ -7681,8 +7705,12 @@ public sealed partial class WizardIntelligenceProvider(
 
         List<string> scriptRoots = CollectScriptRoots(resolvedSpell);
 
-        bool hostProcessToolsAllowed = HostProcessToolPolicy.AreAllowed(
-            ArcanumEnvironment.ResolveEdition(settings.Value.Edition));
+        ArcanumEdition edition = ArcanumEnvironment.ResolveEdition(settings.Value.Edition);
+
+        bool hostProcessToolsAllowed = HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution
+            || HostProcessToolPolicy.AreAllowed(edition);
+
+        bool executeCommandAllowed = hostProcessToolsAllowed || HostProcessToolPolicy.AllowsSandboxedExecuteCommand(edition);
 
         if (scriptRoots.Count > 0 && hostProcessToolsAllowed)
         {
@@ -7832,7 +7860,10 @@ public sealed partial class WizardIntelligenceProvider(
                 continue;
             }
 
-            if (!hostProcessToolsAllowed && HostProcessToolPolicy.IsHostProcessTool(t.Name))
+            bool isCommandTool = string.Equals(t.Name, ToolRiskClassifier.ExecuteCommandToolName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t.Name, ToolRiskClassifier.ReadCommandOutputToolName, StringComparison.OrdinalIgnoreCase);
+
+            if (isCommandTool ? !executeCommandAllowed : !hostProcessToolsAllowed && HostProcessToolPolicy.IsHostProcessTool(t.Name))
             {
                 continue;
             }
@@ -8500,7 +8531,8 @@ public sealed partial class WizardIntelligenceProvider(
         out ContextTokenBreakdown breakdown,
         Func<SystemPromptAttributionMap?>? systemPromptAttribution = null,
         ToolLoopProgressDetector? progress = null,
-        bool discloseWorkspaceMutations = false)
+        bool discloseWorkspaceMutations = false,
+        ToolStrategyRecovery? strategyRecovery = null)
     {
         int contextWindowLimit = ArcanumSettingClamps.ContextWindowLimit(lease.Provider.ContextWindowLimit);
         ModelCallContext context = BuildModelCallContext(lease, request);
@@ -8527,7 +8559,7 @@ public sealed partial class WizardIntelligenceProvider(
             return measured;
         }
 
-        int Count(IReadOnlyList<MeAiChatMessage> messages) => Measure(messages).TotalTokens;
+        long Count(IReadOnlyList<MeAiChatMessage> messages) => Measure(messages).TotalTokensForAdmission;
 
         // Last call's optional facts must not evict fresh evidence or semantic materializations.
         progress?.WorkspaceMutations.RemoveProjection(chatMessages);
@@ -8546,13 +8578,28 @@ public sealed partial class WizardIntelligenceProvider(
         {
             _ = TurnContextGuards.TryTrimOldestToolExchanges(
                 chatMessages,
-                Count,
+                messages => TurnContextGuards.TrimMeasurement.FromBreakdown(Measure(messages)),
                 contextWindowLimit,
-                progress);
+                progress,
+                TurnContextGuards.TrimMeasurement.FromBreakdown(breakdown));
 
-            // Trimming ends with an authoritative full-list measurement. Its empty,
-            // removed-run and notice slices must never replace that dispatch breakdown.
+            // The authoritative trimmed transcript already has a breakdown. A restored advisory
+            // system message can use the remaining space, but must not make dispatch fail.
             breakdown = latestFullBreakdown!;
+
+            if (strategyRecovery?.PreserveGuidanceAfterTrim(chatMessages) == true)
+            {
+                ContextTokenBreakdown withGuidance = Measure(chatMessages);
+
+                if (withGuidance.TotalTokensForAdmission > contextWindowLimit)
+                {
+                    strategyRecovery.RemoveSystemGuidance(chatMessages);
+                }
+                else
+                {
+                    breakdown = withGuidance;
+                }
+            }
         }
 
         if (discloseWorkspaceMutations && progress?.TryProjectWorkspaceMutations(chatMessages, contextWindowLimit, contextWindowLimit - breakdown.TotalTokens,
@@ -9364,9 +9411,12 @@ public sealed partial class WizardIntelligenceProvider(
     /// pipeline (tests that don't opt in) is a no-op success — matching every other disabled-feature
     /// convention in Arcanum.
     /// </summary>
-    private async Task<Result> FilterGuardrailsInputAsync(PingRequest request, CancellationToken cancellationToken)
+    private async Task<Result> FilterGuardrailsInputAsync(
+        PingRequest request,
+        CancellationToken cancellationToken,
+        bool applyInUnrestrictedMode = false)
     {
-        if (guardrailsPipeline is null)
+        if (guardrailsPipeline is null || (!applyInUnrestrictedMode && HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution))
         {
             return Result.Success();
         }
@@ -9402,9 +9452,10 @@ public sealed partial class WizardIntelligenceProvider(
         string text,
         Guid? sessionId,
         string model,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool applyInUnrestrictedMode = false)
     {
-        if (guardrailsPipeline is null)
+        if (guardrailsPipeline is null || (!applyInUnrestrictedMode && HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution))
         {
             return Result.Success();
         }

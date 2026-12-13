@@ -30,6 +30,36 @@ internal static class InferenceExecuteWriter
 
     private static readonly byte[] NewlineBytes = "\n"u8.ToArray();
 
+    private static void PrepareResponse(HttpContext context)
+    {
+        if (context.Response.HasStarted)
+        {
+            return;
+        }
+
+        context.Response.ContentType = "application/x-ndjson; charset=utf-8";
+
+        CovenantProtectedResponseHeaders.ApplyStreamingDefaultWithoutWeakening(context);
+
+        context.Response.Headers["X-Accel-Buffering"] = "no";
+    }
+
+    internal static async ValueTask WritePreflightEventAsync(
+        HttpContext context,
+        IntelligenceEvent frame,
+        CancellationToken cancellationToken)
+    {
+        PrepareResponse(context);
+
+        await JsonSerializer.SerializeAsync(
+            context.Response.Body, frame, ArcanumJsonContext.Default.IntelligenceEvent, cancellationToken)
+            .ConfigureAwait(false);
+
+        await context.Response.Body.WriteAsync(NewlineBytes, cancellationToken).ConfigureAwait(false);
+
+        await context.Response.Body.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// How long a native NDJSON stream may sit idle before a blank keep-alive line goes out: the same
     /// <c>Arcanum:EventBus:HeartbeatSeconds</c> the SSE routes use, <c>0</c> turning it off.
@@ -179,19 +209,13 @@ internal static class InferenceExecuteWriter
 
         CancellationToken ct = streamCts.Token;
 
-        httpContext.Response.ContentType = "application/x-ndjson; charset=utf-8";
-
-        // Never a bare assignment; see SseStreamWriter.PrepareResponse. A protected stream keeps
-        // its exact private tuple, and an ordinary one keeps the shipped streaming default.
-        CovenantProtectedResponseHeaders.ApplyStreamingDefaultWithoutWeakening(httpContext);
-
-        httpContext.Response.Headers.Append("X-Accel-Buffering", "no");
+        PrepareResponse(httpContext);
 
         ArrayBufferWriter<byte> eventBuffer = new(256);
 
         Utf8JsonWriter jsonWriter = new(eventBuffer);
 
-        bool responseStarted = false;
+        bool responseStarted = httpContext.Response.HasStarted;
 
         bool clientGone = false;
 

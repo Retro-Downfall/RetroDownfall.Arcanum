@@ -5,6 +5,7 @@ using RetroDownfall.Arcanum.Core.Covenant;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Data.Covenant;
+using RetroDownfall.Arcanum.Infrastructure.Security;
 using RetroDownfall.Arcanum.Infrastructure.Tower;
 
 namespace RetroDownfall.Arcanum.Infrastructure.Repositories;
@@ -31,15 +32,63 @@ namespace RetroDownfall.Arcanum.Infrastructure.Repositories;
 /// </remarks>
 internal sealed class CampaignPathIdentityReader(
     ICovenantConnectionSource connections,
-    PhysicalCampaignRootOpener opener) : ICampaignPathIdentityReader
+    PhysicalCampaignRootOpener opener,
+    CampaignRootIdentityKeyProvider? keys = null,
+    CampaignRootIdentityReadProgress? progress = null) : ICampaignPathIdentityReader
 {
+    private static readonly Error KeyLost = new(
+        ErrorCodes.Campaign.RootIdentityKeyLost,
+        "Registered Campaign roots require the existing identity credential. Restore it from trusted recovery material and restart Arcanum.");
+
+    private static readonly Error KeyUnavailable = new(
+        ErrorCodes.Campaign.RootIdentityKeyUnavailable,
+        "Arcanum could not access the Campaign root identity credential. Check the host's OS credential store, "
+        + "authorize Arcanum if prompted, and restart the host if access was denied.");
 
     public async ValueTask<Result<RegisteredCampaignIdentity?>> ResolveMostSpecificAsync(
         string? workingDirectory,
         CancellationToken cancellationToken)
     {
+        if (string.IsNullOrWhiteSpace(workingDirectory))
+        {
+            return Result<RegisteredCampaignIdentity?>.Success(null);
+        }
 
-        IReadOnlyList<CampaignRootCandidate> candidates = opener.EnumerateAncestorIdentities(workingDirectory);
+        SqliteConnection? connection = null;
+
+        if (keys is not null)
+        {
+            try
+            {
+                workingDirectory = Path.GetFullPath(workingDirectory);
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return Result<RegisteredCampaignIdentity?>.Success(null);
+            }
+
+            connection = await connections.GetOpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+            if (!await CampaignRootIdentityKeyRegistration
+                .AnyRegisteredRootEvidenceAsync(connection, cancellationToken).ConfigureAwait(false))
+            {
+                return Result<RegisteredCampaignIdentity?>.Success(null);
+            }
+
+            CampaignRootIdentityKeyAvailability availability = await keys
+                .PrepareRootIdentityKeyAsync(cancellationToken, progress?.OnCredentialWait).ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (availability is not CampaignRootIdentityKeyAvailability.Present)
+            {
+                return Result<RegisteredCampaignIdentity?>.Failure(
+                    availability is CampaignRootIdentityKeyAvailability.Absent ? KeyLost : KeyUnavailable);
+            }
+        }
+
+        IReadOnlyList<CampaignRootCandidate> candidates = opener.EnumerateAncestorIdentities(
+            workingDirectory, allowSymlinkedAncestors: true);
 
         if (candidates.Count == 0)
         {
@@ -61,7 +110,7 @@ internal sealed class CampaignPathIdentityReader(
 
         }
 
-        SqliteConnection connection = await connections.GetOpenConnectionAsync(cancellationToken)
+        connection ??= await connections.GetOpenConnectionAsync(cancellationToken)
             .ConfigureAwait(false);
 
         await using SqliteCommand command = connection.CreateCommand();

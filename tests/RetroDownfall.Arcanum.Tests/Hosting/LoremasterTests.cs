@@ -42,6 +42,57 @@ namespace RetroDownfall.Arcanum.Tests.Hosting;
 [Collection(HostedServiceLifetimeCollection.Name)]
 public sealed class LoremasterTests
 {
+    [Theory]
+    [InlineData(false, "  ", "stop")]
+    [InlineData(false, "", "length")]
+    [InlineData(false, "Partial summary", "length")]
+    [InlineData(false, "Filtered summary", "content_filter")]
+    [InlineData(true, "  ", "stop")]
+    [InlineData(true, "", "length")]
+    [InlineData(true, "Partial summary", "length")]
+    [InlineData(true, "Filtered summary", "content_filter")]
+    public async Task Incomplete_summary_preserves_the_previous_summary_and_watermark(bool campaignRollups, string text, string finishReason)
+    {
+        LoremasterHarness harness = new();
+
+        harness.Settings.Features.CampaignRollups = campaignRollups;
+
+        const string previousSummary = "Previously verified summary.";
+
+        DateTime previousWatermark = harness.Repository.Entries[0].CreatedAt.UtcDateTime.AddMinutes(-1);
+
+        harness.Repository.Session.Summary = previousSummary;
+
+        harness.Repository.Session.LastSummarizedMessageAt = previousWatermark;
+
+        harness.Intelligence.NextResult = Result<PromptTurnResult>.Success(new PromptTurnResult(text, null, FinishReason: finishReason));
+
+        await harness.Service.StartAsync(CancellationToken.None);
+
+        try
+        {
+            await harness.NextStepAsync("sweep");
+
+            await harness.NextStepAsync("scope-dispose");
+
+            Assert.True(harness.Queue.TryQueue(harness.Repository.Session.Id));
+
+            await harness.NextStepAsync("scope-dispose");
+
+            Assert.Equal(1, harness.Intelligence.Calls);
+
+            Assert.Equal(0, harness.Repository.Rollups);
+
+            Assert.Equal(previousSummary, harness.Repository.Session.Summary);
+
+            Assert.Equal(previousWatermark, harness.Repository.Session.LastSummarizedMessageAt);
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
     [Fact]
     public async Task Deferred_campaign_fold_reuses_completed_contribution_after_reopen()
     {

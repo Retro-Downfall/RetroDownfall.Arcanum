@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS campaign_path_identities (
     -- silently sharing a root.
     PhysicalIdentityDigest BLOB NOT NULL CHECK (length(PhysicalIdentityDigest) = 32),
     UpdatedAtUtc TEXT NOT NULL
-);
+, MarkerExpected INTEGER NOT NULL DEFAULT 1 CHECK (MarkerExpected IN (0, 1)));
 
 CREATE UNIQUE INDEX IF NOT EXISTS ux_campaign_path_identities_physical_identity
     ON campaign_path_identities(PhysicalIdentityDigest);

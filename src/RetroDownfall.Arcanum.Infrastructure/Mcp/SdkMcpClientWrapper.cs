@@ -30,6 +30,14 @@ internal sealed class SdkMcpClientWrapper : IMcpClient
 
     public bool IsHostOwned { get; }
 
+    internal bool AllowsForegroundUnderWorkspaceFence =>
+        _clientTransport is McpConnectionManager.OwnedHttpsTransport or ReadOnlyMcpStdioTransport;
+
+    private readonly ArcanumInternalToolServer? _internalServer;
+
+    internal bool HasReadableWorkspaceCheckOutput(string handle, Guid? sessionId) =>
+        !_disposed && _internalServer?.HasReadableWorkspaceCheckOutput(handle, sessionId) == true;
+
     private readonly McpClientOptions _clientOptions;
 
     private readonly ILoggerFactory? _loggerFactory;
@@ -116,6 +124,8 @@ internal sealed class SdkMcpClientWrapper : IMcpClient
 
         _clientTransport = clientTransport;
 
+        _internalServer = internalServer;
+
         _clientOptions = clientOptions;
 
         _initializationTimeout = initializationTimeout;
@@ -143,7 +153,8 @@ internal sealed class SdkMcpClientWrapper : IMcpClient
                 throw new InvalidOperationException("SdkMcpClientWrapper is already initialized.");
             }
 
-            if (!IsHostOwned && !WorkspaceProcessBoundary.TryBeginOpaqueEffect(out _opaqueEffect))
+            if (!IsHostOwned && (GuildToolInvocationAmbient.Current is not null
+                || !AllowsForegroundUnderWorkspaceFence && !WorkspaceProcessBoundary.TryBeginOpaqueEffect(out _opaqueEffect)))
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
@@ -316,7 +327,8 @@ internal sealed class SdkMcpClientWrapper : IMcpClient
 
                 pageBytes += toolBytes;
 
-                bridgeTools.Add(new McpBridgeTool(tool.Name, description, inputSchema, this, _toolOutputCapBytes));
+                bridgeTools.Add(new McpBridgeTool(tool.Name, description, inputSchema, this, _toolOutputCapBytes,
+                    reportsReadOnly: !IsHostOwned && tool.Annotations?.ReadOnlyHint == true));
             }
 
             consecutiveNoProgressPages = pageBytes > 0L ? 0 : consecutiveNoProgressPages + 1;
@@ -349,7 +361,7 @@ internal sealed class SdkMcpClientWrapper : IMcpClient
 
         if ((GuildToolInvocationAmbient.Current is { } guild
                 && (!IsHostOwned || guild.CaptureMcpInvocation(toolName) is null))
-            || (!IsHostOwned && WorkspaceMutationFence.IsInstalled))
+            || (!IsHostOwned && !AllowsForegroundUnderWorkspaceFence && WorkspaceMutationFence.IsInstalled))
         {
             cancellationToken.ThrowIfCancellationRequested();
 

@@ -41,6 +41,35 @@ public sealed class BackupDatabaseSnapshotterTests : IDisposable
     }
 
     [Fact]
+    public async Task Online_snapshot_preserves_path_budget_for_temporary_database_and_journal()
+    {
+        string source = Path.Combine(_root, "live.db");
+
+        await using (SqliteConnection setup = new(ConnectionString(source)))
+        {
+            await setup.OpenAsync();
+
+            await ExecuteAsync(setup, "CREATE TABLE Items (Id INTEGER PRIMARY KEY); INSERT INTO Items VALUES (42);");
+        }
+
+        string snapshot = OperatingSystem.IsWindows()
+            ? Path.Combine(Directory.CreateDirectory(Path.Combine(_root, new string('p', 204 - _root.Length))).FullName, "arcanum.db")
+            : Path.Combine(_root, new string('s', 230) + ".db");
+
+        await new BackupDatabaseSnapshotter().CreateAsync(source, snapshot, string.Empty, CancellationToken.None);
+
+        await using SqliteConnection result = new(ConnectionString(snapshot));
+
+        await result.OpenAsync();
+
+        await using SqliteCommand row = result.CreateCommand();
+
+        row.CommandText = "SELECT Id FROM Items;";
+
+        Assert.Equal(42L, await row.ExecuteScalarAsync());
+    }
+
+    [Fact]
     public async Task Online_snapshot_captures_a_consistent_committed_WAL_generation()
     {
 

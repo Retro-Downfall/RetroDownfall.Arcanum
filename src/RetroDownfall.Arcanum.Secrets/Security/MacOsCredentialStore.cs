@@ -119,13 +119,77 @@ internal static partial class MacOsCredentialStore
 
         byte[] secretBytes = Encoding.UTF8.GetBytes(secret);
 
+        return WriteToDefaultKeychain(
+            SecKeychainCopyDefault,
+            static keychainRef => SecKeychainGetStatus(keychainRef, out _),
+            CFRelease,
+            keychainRef => SetInKeychain(
+                service, account, secret, serviceBytes, accountBytes, secretBytes, keychainRef),
+            () => UpdateExisting(
+                service, account, secret, serviceBytes, accountBytes, secretBytes, nint.Zero));
+    }
+
+    internal delegate int CopyDefaultKeychain(out nint keychainRef);
+
+    internal static OsCredentialStoreResult WriteToDefaultKeychain(
+        CopyDefaultKeychain copyDefault,
+        Func<nint, int> getStatus,
+        Action<nint> release,
+        Func<nint, OsCredentialStoreResult> write,
+        Func<OsCredentialStoreResult> updateExisting)
+    {
+        // CopyDefault can return a reference for a keychain whose file is gone. GetStatus
+        // verifies it without unlocking it or requesting item data. The legacy add can show a
+        // reset dialog if the checked keychain disappears between these separate OS calls.
+        int status = copyDefault(out nint keychainRef);
+
+        try
+        {
+            if (status == ErrSecSuccess && keychainRef != nint.Zero)
+            {
+                status = getStatus(keychainRef);
+
+                if (status == ErrSecSuccess)
+                {
+                    return write(keychainRef);
+                }
+            }
+
+            // An item in the existing search list may still be usable when the default for
+            // new items is gone. Updating its metadata-resolved reference needs no add.
+            OsCredentialStoreResult existing = updateExisting();
+
+            return existing.Status == OsCredentialStoreStatus.NotFound
+                ? OsCredentialStoreResult.Failed(
+                    $"The default macOS Keychain is unavailable (status {status}). "
+                    + "Check the default Keychain in your macOS login session and retry.")
+                : existing;
+        }
+        finally
+        {
+            if (keychainRef != nint.Zero)
+            {
+                release(keychainRef);
+            }
+        }
+    }
+
+    private static OsCredentialStoreResult SetInKeychain(
+        string service,
+        string account,
+        string secret,
+        byte[] serviceBytes,
+        byte[] accountBytes,
+        byte[] secretBytes,
+        nint keychainRef)
+    {
         // The item ref comes back retained here too, and an `out _` is a call-site discard only —
         // the generated stub still hands Security.framework the address of a real local, so the
         // reference is created either way. Released before anything else can return, exactly as the
         // lookup above does; a fresh account is written on every provider re-add, marker re-mint and
         // purged-then-restored credential, so a discarded one accumulates for the life of the host.
         int status = SecKeychainAddGenericPassword(
-            nint.Zero,
+            keychainRef,
             (uint)serviceBytes.Length,
             serviceBytes,
             (uint)accountBytes.Length,
@@ -147,7 +211,8 @@ internal static partial class MacOsCredentialStore
                 secret,
                 serviceBytes,
                 accountBytes,
-                secretBytes);
+                secretBytes,
+                keychainRef);
         }
 
         try
@@ -230,9 +295,10 @@ internal static partial class MacOsCredentialStore
         string secret,
         byte[] serviceBytes,
         byte[] accountBytes,
-        byte[] secretBytes)
+        byte[] secretBytes,
+        nint keychainRef)
     {
-        OsCredentialStoreResult existing = TryGetItemRef(serviceBytes, accountBytes, out nint itemRef);
+        OsCredentialStoreResult existing = TryGetItemRef(serviceBytes, accountBytes, keychainRef, out nint itemRef);
 
         if (existing.Status != OsCredentialStoreStatus.Ok || itemRef == nint.Zero)
         {
@@ -300,7 +366,7 @@ internal static partial class MacOsCredentialStore
 
         byte[] accountBytes = Encoding.UTF8.GetBytes(account);
 
-        OsCredentialStoreResult existing = TryGetItemRef(serviceBytes, accountBytes, out nint itemRef);
+        OsCredentialStoreResult existing = TryGetItemRef(serviceBytes, accountBytes, nint.Zero, out nint itemRef);
 
         if (existing.Status == OsCredentialStoreStatus.NotFound)
         {
@@ -329,13 +395,17 @@ internal static partial class MacOsCredentialStore
         }
     }
 
-    private static OsCredentialStoreResult TryGetItemRef(byte[] serviceBytes, byte[] accountBytes, out nint itemRef)
+    private static OsCredentialStoreResult TryGetItemRef(
+        byte[] serviceBytes,
+        byte[] accountBytes,
+        nint keychainRef,
+        out nint itemRef)
     {
         // Metadata lookup: null password pointers, so the secret is never read to obtain a reference.
         // An update or a delete needs only the item, and reading the password for it would make the
         // operation depend on an authorization prompt (or fail outright when headless or denied).
         int status = SecKeychainFindGenericPasswordMetadata(
-            nint.Zero,
+            keychainRef,
             (uint)serviceBytes.Length,
             serviceBytes,
             (uint)accountBytes.Length,
@@ -384,6 +454,12 @@ internal static partial class MacOsCredentialStore
         nint passwordLength,
         nint passwordData,
         out nint itemRef);
+
+    [LibraryImport("/System/Library/Frameworks/Security.framework/Security")]
+    private static partial int SecKeychainCopyDefault(out nint keychainRef);
+
+    [LibraryImport("/System/Library/Frameworks/Security.framework/Security")]
+    private static partial int SecKeychainGetStatus(nint keychainRef, out uint keychainStatus);
 
     [LibraryImport("/System/Library/Frameworks/Security.framework/Security")]
     private static partial int SecKeychainAddGenericPassword(

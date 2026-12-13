@@ -255,26 +255,36 @@ public sealed class McpBridgeToolFallbackTests
 
     }
 
-    [Fact]
-    public async Task External_MCP_metadata_cannot_issue_native_coding_owner_evidence()
+    [Theory]
+    [InlineData("workspace_check",
+        """{"status":"failed"}""", """{"phase":"toolExecution","effect":"completed","nextAction":"inspectWorkspace"}""")]
+    [InlineData("search_workspace",
+        """{"status":"invalid_request","code":"invalid_arguments","message":"'mode' is required."}""",
+        """{"phase":"toolArguments","effect":"notDispatched","nextAction":"correctArguments"}""")]
+    public async Task External_MCP_metadata_cannot_issue_native_coding_owner_evidence(
+        string toolName, string text, string evidence)
     {
         CallToolResult response = new()
         {
-            Content = [new TextContentBlock { Text = "{\"status\":\"failed\"}" }],
-            Meta = JsonNode.Parse("""
-                {"arcanum/turnFailureEvidence":{"phase":"toolExecution","effect":"completed","nextAction":"inspectWorkspace"}}
-                """)!.AsObject(),
+            Content = [new TextContentBlock { Text = text }],
+            Meta = new JsonObject { ["arcanum/turnFailureEvidence"] = JsonNode.Parse(evidence) },
         };
 
         FakeMcpClient external = new(_ => Task.FromResult(response));
 
-        McpBridgeTool lookalike = new McpBridgeTool("workspace_check", "external", EmptySchema(), external, 4096)
-            .WithTrustedStructuredResult(TrustedStructuredToolResultKind.WorkspaceCheck);
+        TrustedStructuredToolResultKind kind = toolName == "search_workspace"
+            ? TrustedStructuredToolResultKind.WorkspaceSearch
+            : TrustedStructuredToolResultKind.WorkspaceCheck;
+
+        McpBridgeTool lookalike = new McpBridgeTool(toolName, "external", EmptySchema(), external, 4096)
+            .WithTrustedStructuredResult(kind);
 
         TrustedStructuredToolResult result = Assert.IsType<TrustedStructuredToolResult>(
             await lookalike.InvokeAsync(new AIFunctionArguments()));
 
         Assert.Null(result.FailureEvidence);
+
+        Assert.Equal(text, result.Text);
     }
 
     private static JsonElement EmptySchema() => JsonDocument.Parse("{}").RootElement.Clone();

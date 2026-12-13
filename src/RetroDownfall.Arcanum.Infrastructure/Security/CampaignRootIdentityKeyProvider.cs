@@ -53,6 +53,17 @@ internal interface ICampaignRootIdentityKeyCreator
     /// can only be a lost one.
     /// </param>
     CampaignRootIdentityKeyState OpenOrCreateRootIdentityKey(bool registeredRootsExist);
+
+    Task<CampaignRootIdentityKeyState> OpenOrCreateRootIdentityKeyAsync(
+        bool registeredRootsExist,
+        CancellationToken cancellationToken);
+}
+
+internal enum CampaignRootIdentityKeyAvailability
+{
+    Present,
+    Absent,
+    Unavailable,
 }
 
 /// <summary>
@@ -68,13 +79,9 @@ internal interface ICampaignRootIdentityKeyCreator
 /// resolution runs before every session-backed turn, and an OS keychain read per turn would be both
 /// slow and, on some platforms, a user-visible prompt.</para>
 ///
-/// <para>Only <see cref="OpenOrCreateRootIdentityKey"/> creates the key, and only when the account is
-/// absent and the caller reports that no root is registered. Key loss is not an error and not a reason
-/// to mint: a missing key returns <see langword="false"/> from every read, every Campaign identity
-/// becomes unresolvable, and resolution degrades to Global-only until an authenticated repair. That is
-/// strictly safer than minting a fresh key, which would silently orphan every registered root while
-/// continuing to look healthy. A reader that creates on first use would do exactly that on an
-/// installation whose key had merely been lost, which is why no read port creates.</para>
+/// <para>Only registration creates the key, and only after a conclusive absence with no registered root
+/// evidence. Read cancellation leaves the native call outstanding. Its eventual result can settle the
+/// process cache, but it grants no authority to the caller that stopped waiting.</para>
 ///
 /// <para>A failed resolution is cached exactly like a successful one, because it is the failure path
 /// that the cache exists for: a store that is unavailable (headless Linux with no Secret Service) or
@@ -86,7 +93,9 @@ internal interface ICampaignRootIdentityKeyCreator
 /// failed or malformed credential is to repair it, then restart the process. There is no in-process
 /// repair entry point yet (§10.12).</para>
 /// </remarks>
-internal sealed class CampaignRootIdentityKeyProvider(IOsCredentialStore credentials)
+internal sealed class CampaignRootIdentityKeyProvider(
+    IOsCredentialStore credentials,
+    CancellationToken applicationStopping = default)
     : ICampaignRootIdentityKeyProvider,
         ICampaignRootIdentityRecoveryKeyProvider,
         ICampaignRootIdentityKeyCreator,
@@ -102,37 +111,57 @@ internal sealed class CampaignRootIdentityKeyProvider(IOsCredentialStore credent
     private readonly IOsCredentialStore _credentials =
         credentials ?? throw new ArgumentNullException(nameof(credentials));
 
+    private readonly CancellationTokenSource _disposedSignal = new();
+
     private byte[]? _key;
 
     private Resolution _resolution;
 
+    private NativeOperation? _nativeOperation;
+
     private bool _disposed;
 
-    /// <summary>What the process has learned about the credential account so far.</summary>
     private enum Resolution
     {
-        /// <summary>No ordinary read has looked yet.</summary>
         Unresolved,
-
-        /// <summary>The key is held in <c>_key</c>.</summary>
         Present,
-
-        /// <summary>The account was absent when last looked at. Not a failure: it can be created.</summary>
         Absent,
-
-        /// <summary>The store refused or the value was damaged; latched so a turn never retries it.</summary>
         Failed,
     }
 
     private enum ProbeOutcome
     {
         Present,
-
+        Created,
         Absent,
-
         Malformed,
-
         Unreadable,
+    }
+
+    private sealed class NativeOperation(bool create, bool rememberFailure)
+    {
+        internal bool Create { get; } = create;
+
+        internal bool RememberFailure { get; set; } = rememberFailure;
+
+        internal TaskCompletionSource<ProbeOutcome> Completion { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    internal async ValueTask<CampaignRootIdentityKeyAvailability> PrepareRootIdentityKeyAsync(
+        CancellationToken cancellationToken,
+        Func<CancellationToken, ValueTask>? onCredentialWait = null)
+    {
+        ProbeOutcome result = await ResolveKeyAsync(
+            refresh: false, rememberFailure: true, cancellationToken, onCredentialWait)
+            .ConfigureAwait(false);
+
+        return result switch
+        {
+            ProbeOutcome.Present or ProbeOutcome.Created => CampaignRootIdentityKeyAvailability.Present,
+            ProbeOutcome.Absent => CampaignRootIdentityKeyAvailability.Absent,
+            _ => CampaignRootIdentityKeyAvailability.Unavailable,
+        };
     }
 
     /// <inheritdoc/>
@@ -143,45 +172,12 @@ internal sealed class CampaignRootIdentityKeyProvider(IOsCredentialStore credent
             return false;
         }
 
-        lock (_gate)
-        {
-            if (_disposed)
-            {
-                return false;
-            }
+        _ = PrepareRootIdentityKeyAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
 
-            // Latch on the attempt, not on the result: memoising only success would re-enter the OS
-            // credential read on every turn for the whole life of a degraded or keyless installation.
-            if (_resolution is Resolution.Unresolved)
-            {
-                (ProbeOutcome outcome, byte[]? key) = Probe(ordinary: true);
-
-                if (outcome is ProbeOutcome.Present)
-                {
-                    _key = key;
-
-                    _resolution = Resolution.Present;
-                }
-                else
-                {
-                    _resolution = outcome is ProbeOutcome.Absent
-                        ? Resolution.Absent
-                        : Resolution.Failed;
-                }
-            }
-
-            if (_key is null)
-            {
-                return false;
-            }
-
-            _key.CopyTo(destination);
-
-            return true;
-        }
+        return TryCopyCachedKey(destination);
     }
 
-    /// <inheritdoc />
+    /// <inheritdoc/>
     public bool TryCopyExistingRootIdentityKey(Span<byte> destination)
     {
         if (destination.Length != KeyBytes)
@@ -189,29 +185,16 @@ internal sealed class CampaignRootIdentityKeyProvider(IOsCredentialStore credent
             return false;
         }
 
+        _ = ResolveKeyAsync(refresh: true, rememberFailure: false, CancellationToken.None)
+            .AsTask().GetAwaiter().GetResult();
+
+        return TryCopyCachedKey(destination);
+    }
+
+    private bool TryCopyCachedKey(Span<byte> destination)
+    {
         lock (_gate)
         {
-            if (_disposed)
-            {
-                return false;
-            }
-
-            // A latched failure stays latched, but an absent account is looked at again: recovery is an
-            // operator call, and a miss here is never cached, so a key created since is found.
-            if (_key is null && _resolution is not Resolution.Failed)
-            {
-                (ProbeOutcome outcome, byte[]? existing) = Probe(ordinary: false);
-
-                if (outcome is not ProbeOutcome.Present)
-                {
-                    return false;
-                }
-
-                _key = existing;
-
-                _resolution = Resolution.Present;
-            }
-
             if (_key is null)
             {
                 return false;
@@ -223,59 +206,211 @@ internal sealed class CampaignRootIdentityKeyProvider(IOsCredentialStore credent
         }
     }
 
+    public CampaignRootIdentityKeyState OpenOrCreateRootIdentityKey(bool registeredRootsExist) =>
+        OpenOrCreateRootIdentityKeyAsync(registeredRootsExist, CancellationToken.None).GetAwaiter().GetResult();
+
     /// <inheritdoc/>
-    public CampaignRootIdentityKeyState OpenOrCreateRootIdentityKey(bool registeredRootsExist)
+    public async Task<CampaignRootIdentityKeyState> OpenOrCreateRootIdentityKeyAsync(
+        bool registeredRootsExist,
+        CancellationToken cancellationToken)
     {
+        ProbeOutcome outcome = await ResolveKeyAsync(
+            refresh: true, rememberFailure: true, cancellationToken).ConfigureAwait(false);
+
+        bool ownsCreation = false;
+
+        while (outcome is ProbeOutcome.Absent)
+        {
+            if (registeredRootsExist)
+            {
+                Log.Warning(
+                    "The Campaign root-identity key is missing while Campaign roots are registered; no replacement is created.");
+
+                return CampaignRootIdentityKeyState.Lost;
+            }
+
+            Task<ProbeOutcome> operation;
+
+            lock (_gate)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (_disposed || applicationStopping.IsCancellationRequested)
+                {
+                    return CampaignRootIdentityKeyState.Unavailable;
+                }
+
+                if (_key is not null)
+                {
+                    return CampaignRootIdentityKeyState.Present;
+                }
+
+                if (_nativeOperation is null && _resolution is not Resolution.Absent)
+                {
+                    return CampaignRootIdentityKeyState.Unavailable;
+                }
+
+                ownsCreation = _nativeOperation is null;
+
+                NativeOperation pending = _nativeOperation ?? StartOperation(create: true, rememberFailure: false);
+
+                operation = pending.Completion.Task;
+            }
+
+            outcome = await WaitForOperationAsync(operation, cancellationToken).ConfigureAwait(false);
+        }
+
+        return outcome switch
+        {
+            ProbeOutcome.Created when ownsCreation => CampaignRootIdentityKeyState.Created,
+            ProbeOutcome.Present or ProbeOutcome.Created => CampaignRootIdentityKeyState.Present,
+            _ => CampaignRootIdentityKeyState.Unavailable,
+        };
+    }
+
+    private ValueTask<ProbeOutcome> ResolveKeyAsync(
+        bool refresh,
+        bool rememberFailure,
+        CancellationToken cancellationToken,
+        Func<CancellationToken, ValueTask>? onCredentialWait = null)
+    {
+        Task<ProbeOutcome> operation;
+
         lock (_gate)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (_disposed)
             {
-                return CampaignRootIdentityKeyState.Unavailable;
+                return ValueTask.FromResult(ProbeOutcome.Unreadable);
             }
 
             if (_key is not null)
             {
-                return CampaignRootIdentityKeyState.Present;
+                return ValueTask.FromResult(ProbeOutcome.Present);
             }
 
-            // Always look: whatever an earlier read latched was true then, and the evidence the caller
-            // is acting on is true now.
-            (ProbeOutcome outcome, byte[]? existing) = Probe(ordinary: true);
-
-            switch (outcome)
+            if (applicationStopping.IsCancellationRequested
+                || (_nativeOperation is null && _resolution is Resolution.Failed && !(refresh && rememberFailure)))
             {
-                case ProbeOutcome.Present:
+                return ValueTask.FromResult(ProbeOutcome.Unreadable);
+            }
 
-                    _key = existing;
+            if (_nativeOperation is null && _resolution is Resolution.Absent && !refresh)
+            {
+                return ValueTask.FromResult(ProbeOutcome.Absent);
+            }
+
+            NativeOperation pending = _nativeOperation ?? StartOperation(create: false, rememberFailure);
+
+            if (!pending.Create)
+            {
+                pending.RememberFailure |= rememberFailure;
+            }
+
+            operation = pending.Completion.Task;
+        }
+
+        return WaitForOperationAsync(operation, cancellationToken, onCredentialWait);
+    }
+
+    private async ValueTask<ProbeOutcome> WaitForOperationAsync(
+        Task<ProbeOutcome> operation,
+        CancellationToken cancellationToken,
+        Func<CancellationToken, ValueTask>? onCredentialWait = null)
+    {
+        using CancellationTokenSource wait = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken, applicationStopping, _disposedSignal.Token);
+
+        try
+        {
+            if (!operation.IsCompleted && onCredentialWait is not null)
+            {
+                await onCredentialWait(wait.Token).ConfigureAwait(false);
+            }
+
+            ProbeOutcome result = await operation.WaitAsync(wait.Token).ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            return wait.IsCancellationRequested ? ProbeOutcome.Unreadable : result;
+        }
+        catch (OperationCanceledException) when (
+            wait.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return ProbeOutcome.Unreadable;
+        }
+    }
+
+    // Called under the state lock. The worker captures the provider and operation only, so request
+    // abort, authority, storage admission and other ambient state remain with the waiting caller.
+    private NativeOperation StartOperation(bool create, bool rememberFailure)
+    {
+        NativeOperation operation = new(create, rememberFailure);
+
+        _nativeOperation = operation;
+
+        ThreadPool.UnsafeQueueUserWorkItem(
+            static state => state.Provider.ExecuteOperation(state.Operation),
+            (Provider: this, Operation: operation),
+            preferLocal: false);
+
+        return operation;
+    }
+
+    private void ExecuteOperation(NativeOperation operation)
+    {
+        try
+        {
+            (ProbeOutcome outcome, byte[]? key) = operation.Create
+                ? Create()
+                : Probe(ordinary: operation.RememberFailure);
+
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    if (key is not null)
+                    {
+                        CryptographicOperations.ZeroMemory(key);
+                    }
+
+                    outcome = ProbeOutcome.Unreadable;
+                }
+                else if (key is not null)
+                {
+                    _key = key;
 
                     _resolution = Resolution.Present;
+                }
+                else if (operation.Create)
+                {
+                    _resolution = Resolution.Unresolved;
+                }
+                else if (operation.RememberFailure)
+                {
+                    _resolution = outcome is ProbeOutcome.Absent ? Resolution.Absent : Resolution.Failed;
+                }
 
-                    return CampaignRootIdentityKeyState.Present;
+                _nativeOperation = null;
 
-                case ProbeOutcome.Absent when registeredRootsExist:
+                operation.Completion.SetResult(outcome);
+            }
+        }
+        catch (Exception exception)
+        {
+            lock (_gate)
+            {
+                _nativeOperation = null;
 
-                    _resolution = Resolution.Absent;
+                operation.Completion.SetException(exception);
 
-                    Log.Warning(
-                        "The Campaign root-identity key is missing while Campaign roots are registered; no replacement is created "
-                        + "because it would orphan every registered root. Restore the credential, or reset the installation.");
-
-                    return CampaignRootIdentityKeyState.Lost;
-
-                case ProbeOutcome.Absent:
-
-                    return Create();
-
-                default:
-
-                    _resolution = Resolution.Failed;
-
-                    return CampaignRootIdentityKeyState.Unavailable;
+                // A canceled caller may have left no waiter for this failure.
+                _ = operation.Completion.Task.Exception;
             }
         }
     }
 
-    /// <inheritdoc/>
     public void Dispose()
     {
         lock (_gate)
@@ -294,6 +429,8 @@ internal sealed class CampaignRootIdentityKeyProvider(IOsCredentialStore credent
                 _key = null;
             }
         }
+
+        _disposedSignal.Cancel();
     }
 
     /// <summary>
@@ -304,7 +441,7 @@ internal sealed class CampaignRootIdentityKeyProvider(IOsCredentialStore credent
     /// a key the store cannot return. Every refusal here leaves the process unresolved, so the next read
     /// looks at the account again instead of caching a state this call did not establish.
     /// </remarks>
-    private CampaignRootIdentityKeyState Create()
+    private (ProbeOutcome Outcome, byte[]? Key) Create()
     {
         byte[] created = RandomNumberGenerator.GetBytes(KeyBytes);
 
@@ -321,9 +458,7 @@ internal sealed class CampaignRootIdentityKeyProvider(IOsCredentialStore credent
                     "The Campaign root-identity key could not be created ({Status}); Campaign path identities stay unresolved.",
                     written.Status);
 
-                _resolution = Resolution.Unresolved;
-
-                return CampaignRootIdentityKeyState.Unavailable;
+                return (ProbeOutcome.Unreadable, null);
             }
 
             (ProbeOutcome outcome, byte[]? confirmed) = Probe(ordinary: false);
@@ -340,16 +475,10 @@ internal sealed class CampaignRootIdentityKeyProvider(IOsCredentialStore credent
                 Log.Warning(
                     "The Campaign root-identity key could not be read back after it was written; Campaign path identities stay unresolved.");
 
-                _resolution = Resolution.Unresolved;
-
-                return CampaignRootIdentityKeyState.Unavailable;
+                return (ProbeOutcome.Unreadable, null);
             }
 
-            _key = confirmed;
-
-            _resolution = Resolution.Present;
-
-            return CampaignRootIdentityKeyState.Created;
+            return (ProbeOutcome.Created, confirmed);
         }
         finally
         {

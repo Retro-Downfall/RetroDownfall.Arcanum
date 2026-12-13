@@ -49,7 +49,8 @@ internal static class GuildLocalServiceCollectionExtensions
             sp.GetRequiredService<TimeProvider>(),
             ArcanumPaths.GrimoireDatabaseFile + ".guild-mutation.lock",
             sp.GetRequiredService<IGrimoireConnectionAdmissionGate>(),
-            sp.GetRequiredService<GuildSpendRefreshTracker>()));
+            sp.GetRequiredService<GuildSpendRefreshTracker>(),
+            sp.GetRequiredService<IHostProcessToolsRuntimePolicy>()));
 
         services.AddSingleton<IGuildLocalHostReadiness>(static sp => sp.GetRequiredService<GuildLocalHostReadiness>());
 

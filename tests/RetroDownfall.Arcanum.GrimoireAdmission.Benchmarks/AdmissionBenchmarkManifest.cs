@@ -16,7 +16,7 @@ internal sealed record AdmissionBenchmarkManifest(
     string InputCatalogShapeDigest,
     string[] SourceDifferenceAllowlist)
 {
-    private const string ExactInputCatalogShapeDigest = "e048cb98609a846e077e6e3edef935dc20657a9b696b9e37d5b3fb82a39cdfe8";
+    private const string ExactInputCatalogShapeDigest = "f8c67f8a81ae4199728c0d1475c0f02e8824e38613cddffdadeda8127490d32c";
 
     private static readonly string[] ExactAllowlist =
     [

@@ -32,7 +32,7 @@ public sealed class TurnContextGuardsTests
             new(ChatRole.User, "Use main."),
         ];
 
-        Assert.True(TurnContextGuards.TryTrimOldestToolExchanges(messages, static window => window.Count, 3));
+        Assert.True(TurnContextGuards.TryTrimOldestToolExchanges(messages, static window => new(window.Count), 3));
 
         Assert.Same(question, messages[0]);
 
@@ -163,7 +163,7 @@ public sealed class TurnContextGuardsTests
 
         _ = TurnContextGuards.TryTrimOldestToolExchanges(
             messages,
-            static m => m.Sum(msg => 100 + (msg.Text?.Length ?? 0) + msg.Contents.Sum(c => 50 + (c.ToString()?.Length ?? 0))),
+            static m => new(m.Sum(msg => 100 + (msg.Text?.Length ?? 0) + msg.Contents.Sum(c => 50 + (c.ToString()?.Length ?? 0)))),
             maxTokens: 250);
 
         Assert.Equal(2, messages.Count);
@@ -196,12 +196,144 @@ public sealed class TurnContextGuardsTests
 
         _ = TurnContextGuards.TryTrimOldestToolExchanges(
             messages,
-            static m => m.Sum(msg => 100 + (msg.Text?.Length ?? 0) + msg.Contents.Sum(c => 50 + (c.ToString()?.Length ?? 0))),
+            static m => new(m.Sum(msg => 100 + (msg.Text?.Length ?? 0) + msg.Contents.Sum(c => 50 + (c.ToString()?.Length ?? 0)))),
             maxTokens: 250);
 
         Assert.Equal(2, messages.Count);
         Assert.Equal(ChatRole.System, messages[0].Role);
         Assert.Equal(ChatRole.User, messages[1].Role);
+    }
+
+    [Fact]
+    public void TryTrimOldestToolExchanges_ContinuesWhenRoundedSliceEstimateIsBelowFullMeasurement()
+    {
+        MeAiChatMessage prompt = new(ChatRole.User, "Keep this prompt.");
+
+        List<MeAiChatMessage> messages =
+        [
+            prompt,
+            new(ChatRole.Assistant, [new FunctionCallContent("first", "read_file")]),
+            new(ChatRole.Tool, [new FunctionResultContent("first", "Old evidence")]),
+            new(ChatRole.Assistant, [new FunctionCallContent("second", "read_file")]),
+            new(ChatRole.Tool, [new FunctionResultContent("second", "Recent evidence")]),
+        ];
+
+        static long Count(IReadOnlyList<MeAiChatMessage> transcript)
+        {
+            int input = 20 + transcript.Sum(message => message.Role == ChatRole.Assistant ? 20 : 1);
+
+            return input + (int)Math.Ceiling(input * 0.15m);
+        }
+
+        Assert.Equal(73, Count(messages));
+
+        Assert.Equal(49, Count([prompt, messages[3], messages[4]]));
+
+        Assert.True(TurnContextGuards.TryTrimOldestToolExchanges(messages, transcript => new(Count(transcript)), 48));
+
+        Assert.Same(prompt, Assert.Single(messages));
+    }
+
+    [Fact]
+    public void TryTrimOldestToolExchanges_KeepsEvidenceWhenRoundedSliceEstimateIsAboveFullMeasurement()
+    {
+        MeAiChatMessage prompt = new(ChatRole.User, "Keep this prompt.");
+
+        MeAiChatMessage recentCall = new(ChatRole.Assistant, [new FunctionCallContent("second", "read_file")]);
+
+        MeAiChatMessage recentResult = new(ChatRole.Tool, [new FunctionResultContent("second", "Recent evidence")]);
+
+        List<MeAiChatMessage> messages =
+        [
+            prompt,
+            new(ChatRole.Assistant, [new FunctionCallContent("first", "read_file")]),
+            new(ChatRole.Tool, [new FunctionResultContent("first", "Old evidence")]),
+            recentCall,
+            recentResult,
+        ];
+
+        long Count(IReadOnlyList<MeAiChatMessage> transcript)
+        {
+            int input = 21 + transcript.Sum(message => message.Role == ChatRole.Assistant ? 20 : 1)
+                + 3 * transcript.Count(message => ReferenceEquals(message, recentCall));
+
+            return input + (int)Math.Ceiling(input * 0.15m);
+        }
+
+        Assert.Equal(78, Count(messages));
+
+        Assert.Equal(53, Count([prompt, recentCall, recentResult]));
+
+        Assert.True(TurnContextGuards.TryTrimOldestToolExchanges(messages, transcript => new(Count(transcript)), 53));
+
+        Assert.Equal([prompt, recentCall, recentResult], messages);
+    }
+
+    [Fact]
+    public void TryTrimOldestToolExchanges_DoesNotApplyCalibratedSliceCostsToAFallbackTranscript()
+    {
+        MeAiChatMessage attachment = new(ChatRole.User, [new DataContent(new byte[] { 0xFF }, "image/png")]);
+
+        MeAiChatMessage recentCall = new(ChatRole.Assistant, [new FunctionCallContent("second", "read_file")]);
+
+        MeAiChatMessage recentResult = new(ChatRole.Tool, [new FunctionResultContent("second", "Recent evidence")]);
+
+        List<MeAiChatMessage> messages =
+        [
+            attachment,
+            new(ChatRole.Assistant, [new FunctionCallContent("first", "read_file")]),
+            new(ChatRole.Tool, [new FunctionResultContent("first", "Old evidence")]),
+            recentCall,
+            recentResult,
+        ];
+
+        ModelTokenEstimator estimator = new(new InferenceTokenizerResolver(NullLogger<InferenceTokenizerResolver>.Instance));
+
+        ResolvedModelTokenizationProfile fallback = estimator.ResolveEffectiveProfile(new(
+            new ProviderSettings { Name = "test" }, "test-model", messages, new ChatOptions(), 0, 0));
+
+        ResolvedModelTokenizationProfile calibrated = fallback with
+        {
+            ProfileId = "calibrated-test",
+            Type = ModelTokenizationProfileType.CalibratedApproximation,
+        };
+
+        TurnContextGuards.TrimMeasurement Measure(IReadOnlyList<MeAiChatMessage> transcript)
+        {
+            bool containsAttachment = transcript.Contains(attachment);
+
+            int toolExchanges = transcript.Count(message => message.Role == ChatRole.Assistant);
+
+            return containsAttachment ? new(20 + toolExchanges * 60L, fallback) : new(20 + toolExchanges * 20L, calibrated);
+        }
+
+        Assert.Equal(140, Measure(messages).TokenCount);
+
+        Assert.True(TurnContextGuards.TryTrimOldestToolExchanges(messages, Measure, 80));
+
+        Assert.Equal([attachment, recentCall, recentResult], messages);
+    }
+
+    [Fact]
+    public void TryTrimOldestToolExchanges_UsesFullMeasurementBeforeSaturatingPublicTokenCount()
+    {
+        MeAiChatMessage prompt = new(ChatRole.User, "Keep this prompt.");
+
+        List<MeAiChatMessage> messages =
+        [
+            prompt,
+            new(ChatRole.Assistant, [new FunctionCallContent("first", "read_file")]),
+            new(ChatRole.Tool, [new FunctionResultContent("first", "Old evidence")]),
+        ];
+
+        static long Measure(IReadOnlyList<MeAiChatMessage> transcript) =>
+            (long)int.MaxValue - 10 + transcript.Count * 5;
+
+        Assert.Equal((long)int.MaxValue + 5, Measure(messages));
+
+        Assert.True(TurnContextGuards.TryTrimOldestToolExchanges(messages, transcript => new(Measure(transcript)), int.MaxValue));
+
+        Assert.Same(prompt, Assert.Single(messages));
     }
 
     /// <summary>
@@ -238,7 +370,7 @@ public sealed class TurnContextGuardsTests
 
         ChatOptions options = new();
 
-        int Count(IReadOnlyList<MeAiChatMessage> transcript) =>
+        long Count(IReadOnlyList<MeAiChatMessage> transcript) =>
             estimator.EstimateContext(
                 new ModelTokenizationRequest(
                     provider,
@@ -247,10 +379,10 @@ public sealed class TurnContextGuardsTests
                     options,
                     ReservedAnswerTokens: 256,
                     ReservedReasoningTokens: 0))
-                .TotalTokens;
+                .TotalTokensForAdmission;
 
-        int untrimmable = Count(TrimSweepTranscript(exchanges: 0));
-        int whole = Count(TrimSweepTranscript(TrimSweepExchanges));
+        long untrimmable = Count(TrimSweepTranscript(exchanges: 0));
+        long whole = Count(TrimSweepTranscript(TrimSweepExchanges));
 
         Assert.True(
             whole > untrimmable,
@@ -258,16 +390,16 @@ public sealed class TurnContextGuardsTests
 
         List<string> disagreements = [];
 
-        for (int budget = untrimmable; budget <= whole; budget++)
+        for (long budget = untrimmable; budget <= whole; budget++)
         {
             List<MeAiChatMessage> transcript = TrimSweepTranscript(TrimSweepExchanges);
 
             bool reportedUnderBudget = TurnContextGuards.TryTrimOldestToolExchanges(
                 transcript,
-                Count,
+                candidate => new(Count(candidate)),
                 budget);
 
-            int actual = Count(transcript);
+            long actual = Count(transcript);
 
             if (reportedUnderBudget != actual <= budget)
             {

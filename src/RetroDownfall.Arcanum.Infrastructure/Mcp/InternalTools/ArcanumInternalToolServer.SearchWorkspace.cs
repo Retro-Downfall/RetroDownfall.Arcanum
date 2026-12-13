@@ -4,6 +4,7 @@ using System.Text.Json.Serialization.Metadata;
 
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
+using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Infrastructure.Mcp.Protocol;
 using RetroDownfall.Arcanum.Infrastructure.Workspaces.CodingTools;
 
@@ -11,6 +12,7 @@ namespace RetroDownfall.Arcanum.Infrastructure.Mcp;
 
 internal sealed partial class ArcanumInternalToolServer
 {
+    private const string SearchModeRequirement = "'mode' must be 'literal' or 'regex'.";
 
     private async Task<McpToolsCallResultWire> ExecuteSearchWorkspaceAsync(
         JsonElement arguments,
@@ -34,19 +36,14 @@ internal sealed partial class ArcanumInternalToolServer
             args = JsonSerializer.Deserialize(arguments, _json.SearchWorkspaceParams);
 
         }
-        catch (JsonException)
+        catch (JsonException exception)
         {
-
-            return ToolError("Invalid arguments for search_workspace.");
-
+            return RejectSearchArguments("invalid_arguments", DescribeSearchArgumentError(arguments, exception.Path));
         }
 
         if (args is null)
         {
-
-            return ToolError(
-                "search_workspace requires 'pattern', 'mode', and 'caseSensitive'.");
-
+            return RejectSearchArguments("invalid_arguments", DescribeSearchArgumentError(arguments, path: null));
         }
 
         WorkspaceSearchMode mode;
@@ -66,15 +63,7 @@ internal sealed partial class ArcanumInternalToolServer
         else
         {
 
-            return BuildBoundedStructuredResult(
-                new WorkspaceSearchToolResultEnvelope
-                {
-                    Status = "invalid_request",
-                    Code = "invalid_mode",
-                    Message = "Search mode must be 'literal' or 'regex'.",
-                },
-                _json.WorkspaceSearchToolResultEnvelope,
-                isError: false);
+            return RejectSearchArguments("invalid_mode", SearchModeRequirement);
 
         }
 
@@ -100,6 +89,41 @@ internal sealed partial class ArcanumInternalToolServer
             isError: false);
 
     }
+
+    private McpToolsCallResultWire RejectSearchArguments(string code, string message) =>
+        WithOwnerEvidence(
+            BuildBoundedStructuredResult(
+                new WorkspaceSearchToolResultEnvelope
+                {
+                    Status = "invalid_request",
+                    Code = code,
+                    Message = message,
+                },
+                _json.WorkspaceSearchToolResultEnvelope,
+                isError: false),
+            new(TurnFailurePhase.ToolArguments, TurnEffectState.NotDispatched, TurnRecoveryAction.CorrectArguments));
+
+    private static string DescribeSearchArgumentError(JsonElement arguments, string? path) => path switch
+    {
+        "$.pattern" => "'pattern' must be a string.",
+        "$.mode" => SearchModeRequirement,
+        "$.caseSensitive" => "'caseSensitive' must be a boolean.",
+        "$.root" => "'root' must be a string when supplied.",
+        "$.cursor" => "'cursor' must be a string when supplied.",
+        "$.globs" => "'globs' must be an array of strings when supplied.",
+        "$.extensions" => "'extensions' must be an array of strings when supplied.",
+        _ when path?.StartsWith("$.globs[", StringComparison.Ordinal) == true =>
+            "'globs' must be an array of strings when supplied.",
+        _ when path?.StartsWith("$.extensions[", StringComparison.Ordinal) == true =>
+            "'extensions' must be an array of strings when supplied.",
+        _ when arguments.ValueKind == JsonValueKind.Object && !arguments.TryGetProperty("pattern", out _) =>
+            "'pattern' is required and must be a string.",
+        _ when arguments.ValueKind == JsonValueKind.Object && !arguments.TryGetProperty("mode", out _) =>
+            "'mode' is required and must be 'literal' or 'regex'.",
+        _ when arguments.ValueKind == JsonValueKind.Object && !arguments.TryGetProperty("caseSensitive", out _) =>
+            "'caseSensitive' is required and must be a boolean.",
+        _ => "Provide an object with 'pattern' (string), 'mode' ('literal' or 'regex'), and 'caseSensitive' (boolean).",
+    };
 
     private McpToolsCallResultWire BuildBoundedStructuredResult<T>(
         T result,

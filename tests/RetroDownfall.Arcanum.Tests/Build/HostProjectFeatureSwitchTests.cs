@@ -185,7 +185,7 @@ public sealed class HostProjectFeatureSwitchTests
             .ToArray();
 
         Assert.Equal("$(BundledNETCoreAppPackageVersion)", auditedPackageVersion.Value.Trim());
-        Assert.Equal(6, auditedPackageHashes.Length);
+        Assert.Equal(7, auditedPackageHashes.Length);
         Assert.Contains(
             auditedPackageHashes,
             static element => string.IsNullOrEmpty(element.Value) && element.Attribute("Condition") is null);
@@ -229,6 +229,14 @@ public sealed class HostProjectFeatureSwitchTests
                     StringComparison.Ordinal)
                 && element.Value.Trim()
                     == "m+K+2uqcmGRUYCLuy3yhbPAEaggNQAn8nrYogADqf1MtnosytxLihutOeMZ5zSSSjvs9VhEyrbnfH5/VdAkcRQ==");
+        Assert.Contains(
+            auditedPackageHashes,
+            static element =>
+                ((string?)element.Attribute("Condition") ?? string.Empty).Contains(
+                    "11.0.1",
+                    StringComparison.Ordinal)
+                && element.Value.Trim()
+                    == "jP4y9xFvFG+frMEw/eiC5qUJ2l5aUo8fQHBrkgNkiNczIpFTRUt3D3QuU3iR4R1VQphd7EWIqHvwTgL+hKJbcQ==");
         Assert.True(IsMacOsNativeAotGated(auditedPackageVersion));
 
         foreach (XElement auditedPackageHash in auditedPackageHashes)
@@ -541,7 +549,9 @@ public sealed class HostProjectFeatureSwitchTests
         XElement gcPreparation = Assert.Single(prepareCryptoArchive.Descendants(), static element =>
             element.Name.LocalName == "Exec" && ((string?)element.Attribute("Command") ?? "").Contains("prepare_macos_nativeaot_gc.py", StringComparison.Ordinal));
 
-        Assert.Equal("'$(ArcanumPortableMacOsNativeAotPackageVersion)' == '11.0.0'", (string?)gcPreparation.Attribute("Condition"));
+        Assert.Equal(
+            "'$(ArcanumPortableMacOsNativeAotPackageVersion)' == '11.0.0' or '$(ArcanumPortableMacOsNativeAotPackageVersion)' == '11.0.1'",
+            (string?)gcPreparation.Attribute("Condition"));
 
         Assert.Contains("$(_ArcanumPortableNativeAotPath)libRuntime.WorkstationGC.a", (string?)gcPreparation.Attribute("Command"), StringComparison.Ordinal);
 

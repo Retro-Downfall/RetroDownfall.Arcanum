@@ -13,6 +13,19 @@ internal sealed class McpClientGeneration(
 
     internal bool IsGuildHostTransport => inner is SdkMcpClientWrapper { IsHostOwned: true };
 
+    internal bool AllowsForegroundUnderWorkspaceFence =>
+        inner is SdkMcpClientWrapper { AllowsForegroundUnderWorkspaceFence: true };
+
+    internal bool HasReadableWorkspaceCheckOutput(string handle, Guid? sessionId)
+    {
+        lock (_gate)
+        {
+            if (_retired) return false;
+        }
+
+        return inner is SdkMcpClientWrapper sdk && sdk.HasReadableWorkspaceCheckOutput(handle, sessionId);
+    }
+
     private readonly object _gate = new();
 
     private readonly TaskCompletionSource _drained =

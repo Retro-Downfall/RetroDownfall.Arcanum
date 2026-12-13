@@ -48,9 +48,21 @@ internal sealed class McpBridgeTool : AIFunction
 
     internal long ToolOutputCapBytes => _toolOutputCapBytes;
 
+    // This catalog hint can inform progress tracking. It conveys no tool authority or cache proof.
+    internal bool ReportsReadOnly { get; }
+
     internal bool OwnsWorkspaceCheckResult =>
         _trustedStructuredResultKind == TrustedStructuredToolResultKind.WorkspaceCheck
         && IsHostResultTransport(_client);
+
+    internal bool CanReadWorkspaceCheckOutput(McpBridgeTool owner, string handle, Guid? sessionId) =>
+        _name == ToolRiskClassifier.ReadToolOutputToolName && ReadOnlyToolProvenance.IsCurrent(this)
+        && ReferenceEquals(_client, owner._client) && _client switch
+        {
+            SdkMcpClientWrapper sdk => sdk.HasReadableWorkspaceCheckOutput(handle, sessionId),
+            McpClientGeneration generation => generation.HasReadableWorkspaceCheckOutput(handle, sessionId),
+            _ => false,
+        };
 
     internal bool OwnsWorkspacePatchResult =>
         _name == ToolRiskClassifier.ApplyPatchToolName
@@ -74,7 +86,8 @@ internal sealed class McpBridgeTool : AIFunction
         TimeSpan? requestTimeout = null,
         GuildToolInvocationContext? guildContext = null,
         GuildToolGrant? guildTool = null,
-        bool guildClientChanged = false)
+        bool guildClientChanged = false,
+        bool reportsReadOnly = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(client);
@@ -87,6 +100,7 @@ internal sealed class McpBridgeTool : AIFunction
         _fallbackLogger = fallbackLogger;
         _trustedStructuredResultKind = trustedStructuredResultKind;
         _requestTimeout = requestTimeout;
+        ReportsReadOnly = reportsReadOnly;
 
         if ((guildContext is null) != (guildTool is null)
             || (guildTool is not null && !string.Equals(guildTool.Name, name, StringComparison.Ordinal)))
@@ -188,7 +202,8 @@ internal sealed class McpBridgeTool : AIFunction
     {
         WorkspaceMutationFence.OpaqueEffect? effect = null;
 
-        if (!client.IsHostOwned && !WorkspaceProcessBoundary.TryBeginOpaqueEffect(out effect))
+        if (!client.IsHostOwned && !AllowsForegroundUnderWorkspaceFence(client)
+            && !WorkspaceProcessBoundary.TryBeginOpaqueEffect(out effect))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -263,7 +278,9 @@ internal sealed class McpBridgeTool : AIFunction
                 ReceiptHandled: receiptHandled)
             {
                 FailureEvidence = isHostTransport
-                    && trustedKind is (TrustedStructuredToolResultKind.WorkspacePatch or TrustedStructuredToolResultKind.WorkspaceCheck)
+                    && trustedKind is (TrustedStructuredToolResultKind.WorkspacePatch
+                        or TrustedStructuredToolResultKind.WorkspaceCheck
+                        or TrustedStructuredToolResultKind.WorkspaceSearch)
                     ? ReadOwnerFailureEvidence(result)
                     : null,
                 CommittedWorkspaceMutations = mutations,
@@ -309,6 +326,10 @@ internal sealed class McpBridgeTool : AIFunction
     private static bool IsHostResultTransport(IMcpClient client) =>
         client is SdkMcpClientWrapper { IsHostOwned: true } or McpClientGeneration { IsGuildHostTransport: true };
 
+    private static bool AllowsForegroundUnderWorkspaceFence(IMcpClient client) =>
+        client is SdkMcpClientWrapper { AllowsForegroundUnderWorkspaceFence: true }
+            or McpClientGeneration { AllowsForegroundUnderWorkspaceFence: true };
+
     private static TurnFailureEvidence? ReadOwnerFailureEvidence(CallToolResult result)
     {
         if (result.Meta is not { } metadata
@@ -342,7 +363,8 @@ internal sealed class McpBridgeTool : AIFunction
             _requestTimeout,
             _guildContext,
             _guildTool,
-            _guildClientChanged);
+            _guildClientChanged,
+            ReportsReadOnly);
 
     internal McpBridgeTool WithClient(IMcpClient client) =>
         new(
@@ -357,7 +379,8 @@ internal sealed class McpBridgeTool : AIFunction
             _requestTimeout,
             _guildContext,
             _guildTool,
-            _guildClientChanged || (_guildContext is not null && !ReferenceEquals(client, _client)));
+            _guildClientChanged || (_guildContext is not null && !ReferenceEquals(client, _client)),
+            ReportsReadOnly);
 
     internal McpBridgeTool WithRequestTimeout(TimeSpan requestTimeout) =>
         new(
@@ -372,11 +395,12 @@ internal sealed class McpBridgeTool : AIFunction
             requestTimeout,
             _guildContext,
             _guildTool,
-            _guildClientChanged);
+            _guildClientChanged,
+            ReportsReadOnly);
 
     internal McpBridgeTool WithGuildAuthority(GuildToolInvocationContext context, GuildToolGrant tool) =>
         new(_name, _description, _inputSchema, _client, _toolOutputCapBytes, _fallbackClient, _fallbackLogger,
-            _trustedStructuredResultKind, _requestTimeout, context, tool, _guildClientChanged);
+            _trustedStructuredResultKind, _requestTimeout, context, tool, _guildClientChanged, ReportsReadOnly);
 
     internal bool TryGetGuildBinding(GuildToolInvocationContext context, out GuildToolGrant? tool)
     {

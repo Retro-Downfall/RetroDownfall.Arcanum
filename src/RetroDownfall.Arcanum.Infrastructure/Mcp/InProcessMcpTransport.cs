@@ -132,7 +132,8 @@ internal sealed class InProcessMcpTransport : IMcpTransport
         McpJsonSerializerContext? jsonContext = null,
         bool allowHostProcessTools = false,
         CodingToolsSettings? codingToolsSettings = null,
-        IWorkspaceCheckRuntime? workspaceCheckRuntime = null)
+        IWorkspaceCheckRuntime? workspaceCheckRuntime = null,
+        bool allowSandboxedExecuteCommand = false)
     {
         (Channel<string> clientToServer, Channel<string> serverToClient, ArcanumInternalToolServer server) = BuildChannelsAndServer(
             humanPromptRegistry,
@@ -151,7 +152,8 @@ internal sealed class InProcessMcpTransport : IMcpTransport
             jsonContext,
             allowHostProcessTools,
             codingToolsSettings,
-            workspaceCheckRuntime);
+            workspaceCheckRuntime,
+            allowSandboxedExecuteCommand);
 
         InProcessMcpTransport transport = new(
             clientToServer.Writer,
@@ -186,7 +188,8 @@ internal sealed class InProcessMcpTransport : IMcpTransport
         McpJsonSerializerContext? jsonContext = null,
         bool allowHostProcessTools = false,
         CodingToolsSettings? codingToolsSettings = null,
-        IWorkspaceCheckRuntime? workspaceCheckRuntime = null)
+        IWorkspaceCheckRuntime? workspaceCheckRuntime = null,
+        bool allowSandboxedExecuteCommand = false)
     {
         ArgumentNullException.ThrowIfNull(logger);
 
@@ -207,7 +210,8 @@ internal sealed class InProcessMcpTransport : IMcpTransport
             jsonContext,
             allowHostProcessTools,
             codingToolsSettings,
-            workspaceCheckRuntime);
+            workspaceCheckRuntime,
+            allowSandboxedExecuteCommand);
 
         return (clientToServer.Writer, serverToClient.Reader, server);
     }
@@ -229,7 +233,8 @@ internal sealed class InProcessMcpTransport : IMcpTransport
         McpJsonSerializerContext? jsonContext,
         bool allowHostProcessTools,
         CodingToolsSettings? codingToolsSettings,
-        IWorkspaceCheckRuntime? workspaceCheckRuntime)
+        IWorkspaceCheckRuntime? workspaceCheckRuntime,
+        bool allowSandboxedExecuteCommand)
     {
         ArgumentNullException.ThrowIfNull(humanPromptRegistry);
 
@@ -281,7 +286,8 @@ internal sealed class InProcessMcpTransport : IMcpTransport
             logger,
             jsonContext,
             codingToolsSettings,
-            workspaceCheckRuntime);
+            workspaceCheckRuntime,
+            allowSandboxedExecuteCommand);
 
         return (clientToServer, serverToClient, server);
     }

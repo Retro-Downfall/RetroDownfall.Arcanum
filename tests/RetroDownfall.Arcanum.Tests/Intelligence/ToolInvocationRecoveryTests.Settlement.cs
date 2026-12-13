@@ -135,6 +135,28 @@ public sealed partial class ToolInvocationRecoveryTests
     });
 
     [SkippableFact]
+    public Task Native_workspace_search_rejected_before_traversal_leaves_no_pending_effect() => WithActiveTurnAsync(async turn =>
+    {
+        await using NativeTools host = await OpenNativeToolsAsync(turn);
+
+        AIFunction tool = await NativeToolAsync(host, "search_workspace", TrustedStructuredToolResultKind.WorkspaceSearch);
+
+        FunctionCallContent invalid = new("missing-search-mode", tool.Name, new Dictionary<string, object?>
+        {
+            ["pattern"] = "contents",
+            ["caseSensitive"] = true,
+        });
+
+        var refused = await turn.InvokeAsync(invalid, new ChatOptions { Tools = [tool] });
+
+        var disposition = await ReadDispositionAsync(turn, invalid);
+
+        Assert.Equal(ToolInvocationState.Prepared, disposition.State);
+
+        Assert.Equal(TurnEffectState.NotDispatched, refused.FailureEvidence?.Effect);
+    });
+
+    [SkippableFact]
     public Task Sibling_settlement_a_native_missing_read_file_failure_has_no_pending_effect() => WithActiveTurnAsync(async turn =>
     {
         await using NativeTools host = await OpenNativeToolsAsync(turn);

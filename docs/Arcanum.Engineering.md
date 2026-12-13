@@ -26,11 +26,11 @@ system.
 **Stack:** .NET 11 Native AOT · ASP.NET Core Minimal API · macOS arm64 and Windows x64/arm64 (Linux is not a shipping RID) · `Microsoft.Extensions.AI`
 · EF Core 11 + hermetic SQLCipher 4.17.0 · Avalonia
 
-macOS Native AOT builds require `python3` for an authenticated private-staging correction to the official 11.0.0 GC archive's duplicate Darwin member identity. The correction changes one archive timestamp byte and preserves object/debug/index bytes; unknown inputs fail closed. It does not add a Python runtime dependency to the shipped executable. DESIGN owns the exact staging contract.
+macOS Native AOT builds require `python3` to correct a duplicate Darwin member identity in the authenticated 11.0.0 and 11.0.1 GC archives. Staging changes one timestamp byte per affected archive member, preserves object, debug and index bytes, and rejects unknown inputs. It does not add a Python runtime dependency to the shipped executable. DESIGN owns the exact staging contract.
 
 The .NET 11 Native AOT minimum is Apple M1 on macOS arm64, x86-64-v2 on Windows x64, and LSE on Windows arm64. These are the [runtime JIT/AOT hardware requirements](https://learn.microsoft.com/en-us/dotnet/core/whats-new/dotnet-11/runtime#updated-minimum-hardware-requirements), distinct from ReadyToRun compilation targets. Generator-complete test analysis references the exact selected SDK's Roslyn assemblies and fails when the required SDK generators cannot load; it does not substitute a separately versioned compiler package.
 
-**Version:** `0.1.0-beta` (see [`Directory.Build.props`](../Directory.Build.props))
+**Version:** `0.1.0` (see [`Directory.Build.props`](../Directory.Build.props))
 
 Arcanum's default product posture is an unrestricted coding harness: let the agent keep working, using tools, and reporting progress until the task completes or the operator cancels. Arcanum does not stop ordinary work because an expected duration, turn count, hop count, retry count, or total repository size was exceeded. Provider and model facts, authentication, containment, SSRF defenses, Sanctum, integrity/protocol checks, single-allocation protection, concurrency admission, and post-cancellation cleanup remain authoritative; Wards record tool-call audit events and do not block. Ctrl+C cancels the current CLI turn; Command Center returns to its composer after cleanup, while non-interactive streams exit 130. Durable work uses its explicit cancel command and reports saved/checkpointed state.
 
@@ -825,14 +825,16 @@ The manual **Release macOS arm64** workflow builds on `macos-26`, signs with a D
 - `compendium-osx-arm64.dmg` — signed, notarized, stapled `Compendium.app`; and
 - `the-forge-osx-arm64.dmg` — signed, notarized, stapled `The Forge.app`.
 
-To sign a macOS build locally with the Apple certificate you have installed in Keychain Access, pass `--local-sign` instead of the release flags:
+Use `--local-sign` to sign a macOS build with a certificate installed in Keychain Access.
 
 ```bash
 ./scripts/packaging/macos/build-arcanum.sh --version 0.1.0-beta.1 --output-dir ./dist --local-sign
 ./scripts/packaging/macos/build-app-dmg.sh --product compendium --version 0.1.0-beta.1 --marketing-version 0.1.0 --bundle-version 1 --output-dir ./dist --local-sign
 ```
 
-The identity is discovered with `security find-identity -v -p codesigning`; set `APPLE_SIGNING_IDENTITY` to a common name or certificate SHA-1 if more than one is installed. `--local-sign` signs with the same hardened runtime and entitlements as a release and then launches the result, which is the only check that catches a binary that aborts before `Main` on a wrong JIT entitlement. It does not notarize or staple: Apple notarizes Developer ID submissions only, so an Apple **Development** certificate cannot be notarized at all, and the output is trusted solely on machines that already trust that certificate.
+List valid local identities with `security find-identity -v -p codesigning`. Set `APPLE_SIGNING_IDENTITY` to an exact common name or certificate SHA-1 to select one. The CLI retains the hardened runtime for an Apple TeamIdentifier. For an explicitly selected custom certificate whose signed apphost has no TeamIdentifier, the CLI packager signs the executable without the hardened runtime so it can load its bundled native libraries. The executable keeps its certificate signature and empty CLI entitlements. Local packages skip notarization and stapling and are for trusted test machines.
+
+The CLI packager checks the signature and runs `--version`. Extract the local CLI ZIP and run `./scripts/verify-published-apphost.sh --executable /path/to/extracted/arcanum` to exercise that exact executable's host startup, bundled SQLCipher library, and provider contract.
 
 Signing is mandatory in CI; `--skip-sign` and `--local-sign` are for local package-structure smoke tests and local signature checks only, and a test fails the build if either appears in a workflow. Spot-check the draft on a clean Mac, then publish it. Rerunning the same version replaces its release assets. Full distribution contracts are in [DESIGN §19.12](Arcanum.DESIGN.md#1912-build-packaging-and-maintenance).
 
@@ -1042,10 +1044,11 @@ Create and verify prompt securely when no automation source is supplied; interac
 
 ### Unified prompt execution
 
-`arcanum run` is the primary flexible one-turn entry point. The default route is the ordinary Agent Loop; `--research` selects progress-driven server-side research, and `--spell <name-or-unique-prefix>` forces a named Spell through the same production Spell/dependency/tool policy. Only `--research` plus `--spell` conflicts. All routes resolve explicit Campaign, Workspace, Session, and Model first, then active context, current-directory detection, and server defaults. Recursive `--no-context`, `--plain`, and `--json` keep their normal meanings.
+`arcanum run` is the primary flexible one-turn entry point. The default route is the ordinary Agent Loop; `--research` selects progress-driven server-side research, and `--spell <name-or-unique-prefix>` forces a named Spell through the same production Spell/dependency/tool policy. `--research` conflicts with both `--spell` and `--verify-coding-changes`. All routes resolve explicit Campaign, Workspace, Session, and Model first, then active context, current-directory detection, and server defaults. Recursive `--no-context`, `--plain`, and `--json` keep their normal meanings.
 
 ```bash
 arcanum run "Fix this bug"
+arcanum run --verify-coding-changes "Fix the duplicate warning and preserve genuine diagnostics"
 cat error.log | arcanum run "Explain this failure"
 arcanum run --spell code-review "Review this change" --with @src/Feature.cs
 arcanum run --research "What changed upstream?" --sources 8

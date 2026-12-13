@@ -37,10 +37,8 @@ internal sealed record CanonicalPingTurn(
 /// populated. The canonical resolver verifies the supplied sources. An authenticated native Guild turn
 /// may independently select a workspace for an existing Global Session while retaining its Global binding.
 ///
-/// <para>The working-directory fill from the old helper is preserved verbatim: when a request names a
-/// Campaign and supplies no directory, the Campaign's recorded path is filled in. That behaviour feeds
-/// workspace containment, not authority, so changing it here would alter tool reach for reasons that
-/// have nothing to do with Campaign binding.</para>
+/// <para>When a request names a Campaign and supplies no directory, the Campaign's recorded path is the
+/// default. The resolver verifies the filled path before that path can reach workspace tools.</para>
 /// </remarks>
 internal static class CanonicalPingResolution
 {
@@ -52,9 +50,8 @@ internal static class CanonicalPingResolution
         && string.Equals(request.WorkingDirectory, selection.Directory, StringComparison.Ordinal);
 
     /// <summary>
-    /// Resolves authority and fills the workspace directory, or returns the first typed failure. The answer is the resolver's alone: it never
-    /// carries the Campaign's registered root and never reads the registry, so inspection and every caller that is not a turn keep exactly what
-    /// the resolver says.
+    /// Resolves authority and verifies the supplied or default workspace directory. Inspection uses
+    /// the physical identity the resolver verified for that working directory.
     /// </summary>
     internal static Task<Result<CanonicalPingTurn>> ResolveAsync(
         PingRequest request,
@@ -143,6 +140,28 @@ internal static class CanonicalPingResolution
             return campaign.Error;
         }
 
+        Result<PingRequest> filled = await FillWorkingDirectoryAsync(
+            request,
+            services,
+            cancellationToken).ConfigureAwait(false);
+
+        if (filled.IsFailure)
+        {
+            return filled.Error;
+        }
+
+        if (selection.WorkingDirectory is null && !string.IsNullOrWhiteSpace(filled.Value.WorkingDirectory))
+        {
+            campaign = await resolver.ResolveAsync(
+                selection with { WorkingDirectory = filled.Value.WorkingDirectory },
+                cancellationToken).ConfigureAwait(false);
+
+            if (campaign.IsFailure)
+            {
+                return campaign.Error;
+            }
+        }
+
         CanonicalCampaignContext resolved = campaign.Value;
 
         // The turn boundary is where a Long Rest request begins: a request that Long Rest prepares maintenance for carries its Campaign's
@@ -168,14 +187,7 @@ internal static class CanonicalPingResolution
             resolved = enriched.Value;
         }
 
-        Result<PingRequest> filled = await FillWorkingDirectoryAsync(
-            request,
-            services,
-            cancellationToken).ConfigureAwait(false);
-
-        return filled.IsFailure
-            ? filled.Error
-            : Result<CanonicalPingTurn>.Success(new CanonicalPingTurn(filled.Value, resolved, usesGlobalWorkspaceSelection));
+        return Result<CanonicalPingTurn>.Success(new CanonicalPingTurn(filled.Value, resolved, usesGlobalWorkspaceSelection));
     }
 
     private static Task<Result<PingRequest>> FillWorkingDirectoryAsync(

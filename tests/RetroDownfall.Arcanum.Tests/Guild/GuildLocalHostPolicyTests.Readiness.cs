@@ -1,13 +1,55 @@
+using RetroDownfall.Arcanum.Core.Security;
 using RetroDownfall.Arcanum.Infrastructure.Guild;
 using RetroDownfall.Arcanum.Infrastructure.Workspaces;
 using RetroDownfall.Arcanum.Infrastructure.Data;
 using RetroDownfall.Arcanum.Tests.Support;
+using RetroDownfall.Arcanum.Tests.Workspaces;
 
 namespace RetroDownfall.Arcanum.Tests.Guild;
 
 [Collection("WorkspacePathPolicy")]
 public sealed partial class GuildLocalHostPolicyTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Guild_host_readiness_in_unrestricted_mode_keeps_execution_separate_from_physical_admission(
+        bool existingFence)
+    {
+        using IDisposable history = WorkspaceMutationFence.IsolateProcessHistoryForTests();
+
+        using IDisposable? fence = existingFence
+            ? WorkspaceMutationFence.Install(new WorkspaceMutationFenceProcessTests.ProtectedFence())
+            : null;
+
+        await using Fixture f = await Fixture.CreateAsync();
+
+        HostProcessToolsRuntimePolicy policy = new();
+
+        Assert.True(policy.Publish(new HostProcessToolsStartupDecision(
+            HostProcessToolsMarkerPairDisposition.Clean, CovenantPermitted: false, HostProcessToolsPermitted: false,
+            UnrestrictedToolsPermitted: true)).IsSuccess);
+
+        string physicalLock = Path.Combine(f.WorkspaceRoot, "host.lock");
+
+        await using GuildLocalHostReadiness readiness = new(f.Settings, f.Connections, f.Policy, f.Authority,
+            TimeProvider.System, physicalLock, f.Gate, hostProcessTools: policy);
+
+        Assert.Equal(!existingFence, (await readiness.EnsureReadyAsync(default)).IsSuccess);
+
+        Assert.Equal(!existingFence, readiness.RequireExecutionReady().IsSuccess);
+
+        Assert.Equal(existingFence, WorkspaceMutationFence.IsInstalled);
+
+        Assert.False(File.Exists(physicalLock));
+
+        Assert.True(readiness.GetWorkspaceLeaseService().IsFailure);
+
+        Assert.True(readiness.GetWorkspaceMutationFence().IsFailure);
+
+        Assert.True(readiness.RetainPhysicalWorkOwnership().IsFailure);
+    }
+
     [Fact]
     public async Task Guild_host_readiness_physical_stage_refuses_closed_effect_admission_after_identity_commit()
     {

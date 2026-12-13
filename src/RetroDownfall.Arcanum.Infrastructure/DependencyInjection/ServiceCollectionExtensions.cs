@@ -317,7 +317,8 @@ public static class ServiceCollectionExtensions
                 sp.GetRequiredService<IGrimoireDbPassphraseSource>(),
                 sp.GetRequiredService<IGrimoireOrdinaryConnectionLifecycle>(),
                 sp.GetRequiredService<ICovenantConnectionDrain>(),
-                sp.GetRequiredService<ICovenantSqliteConnectionInitializer>()));
+                sp.GetRequiredService<ICovenantSqliteConnectionInitializer>(),
+                poolConnections: false));
 
         // GrimoireRepository requires the attachment store (session fork/purge hooks). Register it
         // here for the deliberately offline CLI maintenance operations.
@@ -854,7 +855,19 @@ public static class ServiceCollectionExtensions
                 serviceProvider.GetRequiredService<BackupStatePaths>(),
                 serviceProvider.GetRequiredService<BackupArchiveCodec>(),
                 serviceProvider.GetRequiredService<ISecretStore>(),
-                serviceProvider.GetRequiredService<IBackupService>,
+                async (request, passphrase, cancellationToken) =>
+                {
+                    // Dispose the backup's operation ledger and its open Grimoire connection
+                    // before restore renames the live installation directory.
+                    await using AsyncServiceScope scope = serviceProvider.CreateAsyncScope();
+
+                    IBackupService backup = scope.ServiceProvider.GetRequiredService<IBackupService>();
+
+                    return await (backup is BackupService physical
+                            ? physical.CreateSafetyBackupAsync(request, passphrase, cancellationToken)
+                            : backup.CreateAsync(request, passphrase, cancellationToken))
+                        .ConfigureAwait(false);
+                },
                 serviceProvider.GetRequiredService<TimeProvider>(),
                 serviceProvider.GetRequiredService<GrimoireSchemaInstaller>(),
 
@@ -1685,7 +1698,16 @@ public static class ServiceCollectionExtensions
         // publication port so a caller cannot reach entry writes through it (§10.13).
         services.AddScoped<IGrimoireTurnCommitter>(
             static sp => (GrimoireRepository)sp.GetRequiredService<IGrimoireRepository>());
-        services.AddScoped<ICampaignRepository, CampaignRepository>();
+        services.AddScoped<ICampaignRepository>(
+            static sp => new CampaignRepository(
+                sp.GetRequiredService<ArcanumDbContext>(),
+                sp.GetRequiredService<ILogger<CampaignRepository>>(),
+                sp.GetRequiredService<IOptionsSnapshot<ArcanumSettings>>(),
+                sp.GetRequiredService<ICovenantLabeledArtifactGuard>(),
+                sp.GetRequiredService<IMemoryDelegationMutationBarrier>(),
+                new CampaignRootRegistration(
+                    sp.GetRequiredService<ICampaignRootIdentityKeyCreator>(),
+                    sp.GetRequiredService<PhysicalCampaignRootOpener>())));
         services.AddScoped<IPromptRepository, PromptRepository>();
         services.AddScoped<IApprenticeRepository, ApprenticeRepository>();
         services.AddScoped<IConclaveArchmage>(static sp => sp.GetRequiredService<ConclaveArchmage>());
@@ -2019,7 +2041,10 @@ public static class ServiceCollectionExtensions
     /// </remarks>
     private static IServiceCollection AddCampaignPathIdentity(this IServiceCollection services)
     {
-        services.AddSingleton<CampaignRootIdentityKeyProvider>();
+        services.AddSingleton(
+            static sp => new CampaignRootIdentityKeyProvider(
+                sp.GetRequiredService<IOsCredentialStore>(),
+                sp.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None));
 
         services.AddSingleton<ICampaignRootIdentityKeyProvider>(
             static sp => sp.GetRequiredService<CampaignRootIdentityKeyProvider>());
@@ -2040,10 +2065,14 @@ public static class ServiceCollectionExtensions
             static sp => new SessionCampaignBindingReader(
                 sp.GetRequiredService<ICovenantConnectionSource>()));
 
+        services.AddScoped<CampaignRootIdentityReadProgress>();
+
         services.AddScoped<ICampaignPathIdentityReader>(
             static sp => new CampaignPathIdentityReader(
                 sp.GetRequiredService<ICovenantConnectionSource>(),
-                sp.GetRequiredService<PhysicalCampaignRootOpener>()));
+                sp.GetRequiredService<PhysicalCampaignRootOpener>(),
+                sp.GetRequiredService<CampaignRootIdentityKeyProvider>(),
+                sp.GetRequiredService<CampaignRootIdentityReadProgress>()));
 
         services.AddScoped<ICampaignAvailabilityReader>(
             static sp => new CampaignAvailabilityReader(

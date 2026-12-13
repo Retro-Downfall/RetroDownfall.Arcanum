@@ -33,7 +33,8 @@ public sealed class SessionRecoveryCheckpointSchemaTests
 
         await command.ExecuteNonQueryAsync();
 
-        var upgraded = await GrimoireSchemaTestInstaller.InstallAndDrainCoreAsync(connection, 64, default);
+        var upgraded = await GrimoireSchemaTestInstaller.InstallAndDrainCoreAsync(
+            connection, 64, default, CoreSchemaVersionFortyTwoFixture.ChainSet());
 
         Assert.Equal(42, upgraded.Core.SchemaVersion);
 

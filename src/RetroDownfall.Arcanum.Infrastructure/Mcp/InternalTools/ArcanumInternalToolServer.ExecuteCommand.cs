@@ -8,25 +8,37 @@ using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Platform;
 using RetroDownfall.Arcanum.Core.Sanctum;
+using RetroDownfall.Arcanum.Core.Security;
 using RetroDownfall.Arcanum.Infrastructure.Familiars;
 using RetroDownfall.Arcanum.Infrastructure.Mcp.Protocol;
 using RetroDownfall.Arcanum.Infrastructure.ProcessExecution;
 using RetroDownfall.Arcanum.Infrastructure.Security;
+using RetroDownfall.Arcanum.Infrastructure.Workspaces;
 
 namespace RetroDownfall.Arcanum.Infrastructure.Mcp;
 
 internal sealed partial class ArcanumInternalToolServer
 {
+    private bool CanUseExecuteCommand => UseUnrestrictedExecuteCommand || _allowSandboxedExecuteCommand || _allowHostProcessTools;
+
+    private static bool UseUnrestrictedExecuteCommand => HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution
+        && GuildToolInvocationAmbient.Current is null;
+
+    private bool UseReadOnlyExecuteCommand => _allowSandboxedExecuteCommand
+        && (!_allowHostProcessTools || _guildTaskToolsEnabled || WorkspaceMutationFence.IsInstalled);
+
     private async Task<McpToolsCallResultWire> ExecuteCommandAsync(
         JsonElement arguments,
         CancellationToken cancellationToken)
     {
-        if (!_allowHostProcessTools)
+        if (!CanUseExecuteCommand)
         {
-            return ToolError(Core.Security.HostProcessToolPolicy.DeniedMessage, denied: true);
+            return ToolError(HostProcessToolPolicy.CommandDeniedMessage, denied: true);
         }
 
-        McpToolsCallResultWire? gate = TryRequireWorkspaceRoot();
+        bool unrestricted = UseUnrestrictedExecuteCommand;
+
+        McpToolsCallResultWire? gate = unrestricted ? null : TryRequireWorkspaceRoot();
 
         if (gate is not null)
         {
@@ -55,34 +67,13 @@ internal sealed partial class ArcanumInternalToolServer
 
         IReadOnlyList<string> tokenizedArgs = ResolveCommandArgumentTokens(args.ArgumentList, args.Arguments);
 
-        string root = _workspaceRoot!;
+        string root = _workspaceRoot ?? Environment.CurrentDirectory;
 
-        string workingDir;
+        McpToolsCallResultWire? cwdError = ResolveExecuteCommandDirectory(root, args.WorkingDirectory, unrestricted, out string workingDir);
 
-        if (string.IsNullOrWhiteSpace(args.WorkingDirectory))
+        if (cwdError is not null)
         {
-            workingDir = root;
-        }
-        else
-        {
-            if (Path.IsPathRooted(args.WorkingDirectory))
-            {
-                return ToolError(
-                    "execute_command: workingDirectory must be relative to the workspace root; absolute paths are not allowed.");
-            }
-
-            if (!TryResolveSandboxedPath(args.WorkingDirectory.Trim(), out string? resolvedCwd, out McpToolsCallResultWire? cwdErr))
-            {
-                return cwdErr!;
-            }
-
-            workingDir = resolvedCwd;
-
-            if (!Directory.Exists(workingDir))
-            {
-                return ToolError(
-                    $"execute_command: workingDirectory does not exist or is not a directory: '{args.WorkingDirectory}'.");
-            }
+            return cwdError;
         }
 
         ProcessStartInfo psi = new()
@@ -118,34 +109,55 @@ internal sealed partial class ArcanumInternalToolServer
 
         await using AsyncServiceScope resourceScope = _scopeFactory.CreateAsyncScope();
 
-        ISanctumGuard sanctumGuard = resourceScope.ServiceProvider.GetRequiredService<ISanctumGuard>();
-
-        IProcessResourceLimiter resourceLimiter = resourceScope.ServiceProvider.GetRequiredService<IProcessResourceLimiter>();
-
         IOptionsMonitor<ArcanumSettings> optionsMonitor =
             resourceScope.ServiceProvider.GetRequiredService<IOptionsMonitor<ArcanumSettings>>();
 
-        ResourceLimits resourceLimits = await sanctumGuard
-            .GetEffectiveResourceLimitsForWorkspaceAsync(_workspaceRoot, cancellationToken)
-            .ConfigureAwait(false);
+        ISanctumGuard? sanctumGuard = null;
 
-        // 0 is the documented "unlimited" spelling shared with MaxCpuSeconds/MaxFileDescriptors;
-        // every other value is the operator's configured wall-clock ceiling.
-        TimeSpan processTimeout = resourceLimits.ProcessTimeoutSeconds > 0
-            ? TimeSpan.FromSeconds(resourceLimits.ProcessTimeoutSeconds)
+        IProcessResourceLimiter? resourceLimiter = null;
+
+        ResourceLimits? resourceLimits = null;
+
+        ChildProcessSandboxRequest? sandboxRequest = null;
+
+        bool readOnlyCommand = !unrestricted && UseReadOnlyExecuteCommand;
+
+        if (!unrestricted)
+        {
+            sanctumGuard = resourceScope.ServiceProvider.GetRequiredService<ISanctumGuard>();
+
+            resourceLimiter = resourceScope.ServiceProvider.GetRequiredService<IProcessResourceLimiter>();
+
+            resourceLimits = await sanctumGuard
+                .GetEffectiveResourceLimitsForWorkspaceAsync(_workspaceRoot, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (readOnlyCommand)
+            {
+                if (!ChildProcessSandboxRoots.TryForReadOnlyExecuteCommand(root, out sandboxRequest))
+                {
+                    return ToolError("execute_command: the read-only sandbox requires a workspace outside the Arcanum installation directories.", denied: true);
+                }
+
+                resourceLimits = resourceLimits with { MaxProcessCount = 1 };
+            }
+            else
+            {
+                SanctumChildProcessBoundary? boundary = await sanctumGuard
+                    .GetChildProcessBoundaryForWorkspaceAsync(_workspaceRoot, cancellationToken)
+                    .ConfigureAwait(false);
+
+                sandboxRequest = ChildProcessSandboxRoots.ForExecuteCommand(
+                    root,
+                    boundary?.AllowedPaths,
+                    optionsMonitor.CurrentValue.Security.AllowUnsandboxedToolChildren,
+                    windowsPathBoundaryRequired: boundary?.PathBoundaryRequired == true);
+            }
+        }
+
+        TimeSpan processTimeout = resourceLimits is { ProcessTimeoutSeconds: > 0 } limits
+            ? TimeSpan.FromSeconds(limits.ProcessTimeoutSeconds)
             : Timeout.InfiniteTimeSpan;
-
-        SanctumChildProcessBoundary? boundary = await sanctumGuard
-            .GetChildProcessBoundaryForWorkspaceAsync(_workspaceRoot, cancellationToken)
-            .ConfigureAwait(false);
-
-        bool allowUnsandboxed = optionsMonitor.CurrentValue.Security.AllowUnsandboxedToolChildren;
-
-        ChildProcessSandboxRequest sandboxRequest = ChildProcessSandboxRoots.ForExecuteCommand(
-            _workspaceRoot!,
-            boundary?.AllowedPaths,
-            allowUnsandboxed,
-            windowsPathBoundaryRequired: boundary?.PathBoundaryRequired == true);
 
         string outputSpillDirectory;
 
@@ -174,7 +186,7 @@ internal sealed partial class ArcanumInternalToolServer
 
         CappedChildProcessRunResult runResult = await CappedChildProcessRunner.RunAsync(
             psi,
-            ChildProcessEnvironmentProfile.ToolExec,
+            readOnlyCommand ? ChildProcessEnvironmentProfile.ReadOnlyToolExec : ChildProcessEnvironmentProfile.ToolExec,
             totalOutputCapBytes,
             processTimeout,
             resourceLimits,
@@ -182,6 +194,9 @@ internal sealed partial class ArcanumInternalToolServer
             cancellationToken,
             sandboxRequest,
             _logger,
+            preStartValidation: readOnlyCommand && sandboxRequest is { } readOnlySandbox
+                ? () => ValidateReadOnlyExecuteCommandStart(root, workingDir, readOnlySandbox.ReadOnlyRoots[0])
+                : null,
             outputSpillDirectory: outputSpillDirectory,
             operatorDeclaredSecretEnvironmentVariables: operatorDeclaredSecrets)
             .ConfigureAwait(false);
@@ -225,7 +240,7 @@ internal sealed partial class ArcanumInternalToolServer
                 return ToolError(
                     ChildProcessMemoryMonitorMessages.Describe("execute_command"));
 
-            case CappedChildProcessOutcome.ResourceLimitExceeded:
+            case CappedChildProcessOutcome.ResourceLimitExceeded when sanctumGuard is not null && resourceLimits is not null:
 
                 string denialMessage = await ResourceLimitDenialFormatter.RecordAndDescribeAsync(
                     sanctumGuard,
@@ -402,6 +417,63 @@ internal sealed partial class ArcanumInternalToolServer
         };
     }
 
+    private McpToolsCallResultWire? ResolveExecuteCommandDirectory(
+        string root,
+        string? requestedDirectory,
+        bool unrestricted,
+        out string workingDirectory)
+    {
+        workingDirectory = root;
+
+        if (string.IsNullOrWhiteSpace(requestedDirectory))
+        {
+            return null;
+        }
+
+        if (unrestricted)
+        {
+            try
+            {
+                workingDirectory = Path.GetFullPath(requestedDirectory.Trim(), root);
+            }
+            catch (Exception exception) when (exception is ArgumentException or IOException or NotSupportedException)
+            {
+                return ToolError("execute_command: workingDirectory is not a valid path.");
+            }
+        }
+        else
+        {
+            if (Path.IsPathRooted(requestedDirectory))
+            {
+                return ToolError("execute_command: workingDirectory must be relative to the workspace root; absolute paths are not allowed.");
+            }
+
+            if (!TryResolveSandboxedPath(requestedDirectory.Trim(), out string? resolved, out McpToolsCallResultWire? error))
+            {
+                return error!;
+            }
+
+            workingDirectory = resolved;
+        }
+
+        return Directory.Exists(workingDirectory)
+            ? null
+            : ToolError($"execute_command: workingDirectory does not exist or is not a directory: '{requestedDirectory}'.");
+    }
+
+    private static CappedChildProcessPreStartValidationResult ValidateReadOnlyExecuteCommandStart(
+        string requestedRoot,
+        string workingDirectory,
+        string sandboxRoot)
+    {
+        bool valid = ChildProcessSandboxRoots.TryResolveReadOnlyToolRoot(requestedRoot, out string? currentRoot)
+            && string.Equals(sandboxRoot, currentRoot, StringComparison.Ordinal)
+            && ChildProcessSandboxRoots.TryResolveReadOnlyToolRoot(workingDirectory, out string? currentDirectory)
+            && WorkspacePathPolicy.IsPathUnderWorkspaceWithSymlinkCheck(sandboxRoot, currentDirectory, out _);
+
+        return new(valid, valid ? null : "execute_command: the workspace changed or failed the read-only sandbox boundary before start.");
+    }
+
     private static string AbandonedStreamNotice(string streamName) =>
         $"[{streamName} not captured: the command exited but a process it left running still held the pipe open, so the output was abandoned]";
 
@@ -420,13 +492,13 @@ internal sealed partial class ArcanumInternalToolServer
         bool diagnosticsOnly,
         CancellationToken cancellationToken)
     {
-        if (!diagnosticsOnly && !_allowHostProcessTools)
+        if (!diagnosticsOnly && !CanUseExecuteCommand)
         {
             return ToolError(
-                Core.Security.HostProcessToolPolicy.DeniedMessage);
+                HostProcessToolPolicy.CommandDeniedMessage);
         }
 
-        McpToolsCallResultWire? gate = TryRequireWorkspaceRoot();
+        McpToolsCallResultWire? gate = !diagnosticsOnly && UseUnrestrictedExecuteCommand ? null : TryRequireWorkspaceRoot();
 
         if (gate is not null)
         {
@@ -481,9 +553,11 @@ internal sealed partial class ArcanumInternalToolServer
 
         int maximumPageBytes = diagnosticsOnly ? GetMaxToolOutputPageBytes() : GetMaxCommandOutputPageBytes();
 
+        int defaultPageBytes = diagnosticsOnly ? 1024 : 64 * 1024;
+
         int pageBytes = args.MaxBytes
             ?? Math.Min(
-                64 * 1024,
+                defaultPageBytes,
                 maximumPageBytes);
 
         if (pageBytes < 4 || pageBytes > maximumPageBytes)
@@ -579,9 +653,9 @@ internal sealed partial class ArcanumInternalToolServer
     }
 
     // The diagnostic page must fit the normal model-facing result allocation after JSON escaping.
-    private int GetMaxToolOutputPageBytes() => Math.Min(1_024, GetMaxCommandOutputPageBytes());
+    private int GetMaxToolOutputPageBytes() => GetMaxCommandOutputPageBytes(IntelligenceSettings.DefaultToolOutputCapBytes);
 
-    private int GetMaxCommandOutputPageBytes()
+    private int GetMaxCommandOutputPageBytes(long modelOutputBoundary = long.MaxValue)
     {
         const int envelopeReserveBytes = 4096;
 
@@ -592,9 +666,11 @@ internal sealed partial class ArcanumInternalToolServer
             _maxJsonRpcLineBytes - envelopeReserveBytes);
 
         long inProcessOutputBoundary =
-            ArcanumSettingClamps.EffectiveInProcessToolOutputCapBytes(
-                _settings.ToolOutputCapBytes,
-                _maxJsonRpcLineBytes);
+            Math.Min(
+                modelOutputBoundary,
+                ArcanumSettingClamps.EffectiveInProcessToolOutputCapBytes(
+                    _settings.ToolOutputCapBytes,
+                    _maxJsonRpcLineBytes));
 
         int nestedJsonBoundary = (int)Math.Max(
             32L,

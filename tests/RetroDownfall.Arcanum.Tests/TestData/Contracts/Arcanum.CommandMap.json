@@ -757,6 +757,15 @@
           "values": []
         },
         {
+          "name": "--verify-coding-changes",
+          "aliases": [],
+          "description": "Ask the primary model to verify a coding change and nearby behavior using available evidence.",
+          "recursive": false,
+          "takesValue": false,
+          "repeatable": false,
+          "values": []
+        },
+        {
           "name": "--show-content",
           "aliases": [],
           "description": "With --dry-run, include model-visible content in the authenticated preview.",

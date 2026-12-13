@@ -36,6 +36,9 @@ public sealed record McpServerConfig
     /// </summary>
     public string? Type { get; init; }
 
+    /// <summary>Require an applied read-only, network-isolated sandbox for this stdio server.</summary>
+    public bool ReadOnlySandbox { get; init; }
+
     /// <summary>
     /// Names of host-process environment variables an stdio server is permitted to inherit even
     /// though the host environment is otherwise stripped (e.g. <c>["PATH", "HOME"]</c> so an

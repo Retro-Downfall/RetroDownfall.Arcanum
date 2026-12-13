@@ -30,6 +30,8 @@ using RetroDownfall.Arcanum.Infrastructure.Mcp.Protocol;
 
 using RetroDownfall.Arcanum.Infrastructure.Security;
 
+using ITransport = ModelContextProtocol.Protocol.ITransport;
+
 namespace RetroDownfall.Arcanum.Infrastructure.Mcp;
 
 public sealed partial class McpConnectionManager
@@ -141,7 +143,7 @@ public sealed partial class McpConnectionManager
     /// the pre-SDK bespoke "multi-round tool response" extension (HTTP-only), this applies uniformly to
     /// every transport (stdio, Streamable HTTP, in-process).
     /// </summary>
-    private McpClientOptions BuildMcpClientOptions(McpElicitationSink elicitationSink)
+    private McpClientOptions BuildMcpClientOptions(McpElicitationSink elicitationSink, bool requireUnfencedElicitation)
     {
         return new McpClientOptions
         {
@@ -151,7 +153,7 @@ public sealed partial class McpConnectionManager
                 Version = typeof(McpConnectionManager).Assembly.GetName().Version?.ToString() ?? "0.0.0",
             },
             InitializationTimeout = GetClampedMcpInitializationTimeout(),
-            Handlers = _elicitationBridge.CreateClientHandlers(elicitationSink),
+            Handlers = _elicitationBridge.CreateClientHandlers(elicitationSink, requireUnfencedElicitation),
         };
     }
 
@@ -163,7 +165,7 @@ public sealed partial class McpConnectionManager
 
         return new SdkMcpClientWrapper(
             clientTransport,
-            BuildMcpClientOptions(elicitationSink),
+            BuildMcpClientOptions(elicitationSink, clientTransport is OwnedHttpsTransport or ReadOnlyMcpStdioTransport),
             GetClampedMcpInitializationTimeout(),
             GetClampedToolOutputCapBytes(),
             GetClampedMcpMaxToolsTotalBytes(),
@@ -217,11 +219,16 @@ public sealed partial class McpConnectionManager
         TimeSpan.FromSeconds(ArcanumSettingClamps.McpHttpConnectTimeoutSeconds(
             settings.CurrentValue.ResolveMcp().HttpConnectTimeoutSeconds));
 
-    private SdkMcpClientWrapper CreateHttpMcpClient(Uri endpoint)
+    private SdkMcpClientWrapper CreateHttpMcpClient(Uri endpoint) =>
+        endpoint.Scheme == Uri.UriSchemeHttps
+            ? OwnedHttpsTransport.CreateGuardedWrapper(this, endpoint)
+            : CreateSdkMcpClientWrapper(CreateStreamableHttpTransport(endpoint));
+
+    private HttpClientTransport CreateStreamableHttpTransport(Uri endpoint)
     {
         // The manager owns the one HTTP client every Streamable HTTP transport sends through, so a transport
         // never owns or disposes it.
-        HttpClientTransport transport = new(
+        return new HttpClientTransport(
             new HttpClientTransportOptions
             {
                 Endpoint = endpoint,
@@ -230,8 +237,32 @@ public sealed partial class McpConnectionManager
             httpClient,
             loggerFactory: null,
             ownsHttpClient: false);
+    }
 
-        return CreateSdkMcpClientWrapper(transport);
+    /// <summary>Foreground eligibility is bound to the manager's guarded HTTPS pipeline.</summary>
+    internal sealed class OwnedHttpsTransport : IClientTransport, IAsyncDisposable
+    {
+        private readonly HttpClientTransport _transport;
+
+        private OwnedHttpsTransport(McpConnectionManager owner, Uri endpoint)
+        {
+            if (!endpoint.IsAbsoluteUri || endpoint.Scheme != Uri.UriSchemeHttps)
+            {
+                throw new ArgumentException("The owned transport requires an absolute HTTPS endpoint.", nameof(endpoint));
+            }
+
+            _transport = owner.CreateStreamableHttpTransport(endpoint);
+        }
+
+        internal static SdkMcpClientWrapper CreateGuardedWrapper(McpConnectionManager owner, Uri endpoint) =>
+            owner.CreateSdkMcpClientWrapper(new OwnedHttpsTransport(owner, endpoint));
+
+        public string Name => _transport.Name;
+
+        public Task<ITransport> ConnectAsync(CancellationToken cancellationToken = default) =>
+            _transport.ConnectAsync(cancellationToken);
+
+        public ValueTask DisposeAsync() => _transport.DisposeAsync();
     }
 
     // W-MCP-HTTP: validates a Streamable HTTP endpoint before connecting. The URL must be an

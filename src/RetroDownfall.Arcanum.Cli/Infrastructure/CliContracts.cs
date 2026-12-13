@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using RetroDownfall.Arcanum.Infrastructure.Hosting;
+using RetroDownfall.Arcanum.Infrastructure.Security;
 using RetroDownfall.Arcanum.Api.Configuration;
 using RetroDownfall.Arcanum.Cli.Services;
 using RetroDownfall.Arcanum.Cli.Services.Setup;
@@ -857,6 +858,9 @@ internal static class CliFailureMapper
             BackupPassphraseInputException passphrase => new CliFailure(
                 CliExitCode.ConfigurationError,
                 passphrase.Message),
+            InvalidTestCredentialIsolationException isolation => new CliFailure(
+                CliExitCode.ConfigurationError,
+                isolation.Message),
             ConfigurationValidationException validation => new CliFailure(
                 CliExitCode.ConfigurationError,
                 DescribeConfigurationValidationFailure(validation)),

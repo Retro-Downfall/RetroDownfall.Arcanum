@@ -135,14 +135,18 @@ public sealed class ArcanumHealthChecker(
 
         ToolChildSandboxStatus sandbox = ToolChildSandboxCapabilityReporter.BuildForCurrentHost(escapeHatch);
 
+        bool unrestrictedTools = HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution;
+
         components.Add(new HealthComponentDto(
             "ToolChildSandbox",
-            sandbox.IsHealthDegraded ? HealthStatus.Degraded : HealthStatus.Healthy,
-            $"{sandbox.Platform}: FS jail={sandbox.FilesystemJailMode}; "
-            + $"rlimits={sandbox.ResourceLimitsMode}; "
-            + $"network={sandbox.NetworkIsolationMode}; "
-            + $"escapeHatch={sandbox.EscapeHatchEnabled}. "
-            + sandbox.PublicMessage));
+            sandbox.IsHealthDegraded || unrestrictedTools ? HealthStatus.Degraded : HealthStatus.Healthy,
+            unrestrictedTools
+                ? "Unrestricted primary-model tools use the host account's operating-system permissions."
+                : $"{sandbox.Platform}: FS jail={sandbox.FilesystemJailMode}; "
+                  + $"rlimits={sandbox.ResourceLimitsMode}; "
+                  + $"network={sandbox.NetworkIsolationMode}; "
+                  + $"escapeHatch={sandbox.EscapeHatchEnabled}. "
+                  + sandbox.PublicMessage));
 
         HostProcessToolPolicyStatus hostTools = HostProcessToolPolicy.Resolve(
             ArcanumEnvironment.ResolveEdition(settings.CurrentValue.Edition));
@@ -151,6 +155,8 @@ public sealed class ArcanumHealthChecker(
             "HostProcessTools",
             hostTools.IsHealthDegraded ? HealthStatus.Degraded : HealthStatus.Healthy,
             $"edition={hostTools.Edition}; allowed={hostTools.Allowed}; "
+            + $"unrestrictedMode={hostTools.UnrestrictedMode}; "
+            + $"sandboxedExecuteCommand={hostTools.SandboxedExecuteCommandAllowed}; "
             + $"escapeHatchEnv={hostTools.EscapeHatchEnvSet}. {hostTools.PublicMessage}"));
 
         WorkspaceCheckCapabilityStatus workspaceCheck =

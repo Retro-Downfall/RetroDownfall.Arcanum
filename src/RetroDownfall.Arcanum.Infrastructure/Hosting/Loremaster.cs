@@ -559,6 +559,17 @@ internal sealed class Loremaster(
 
             string summaryText = result.Value.Text.Trim();
 
+            if (summaryText.Length == 0
+                || (result.Value.FinishReason is { } reason && !string.Equals(reason, "stop", StringComparison.OrdinalIgnoreCase)))
+            {
+                hostLogger.LogWarning(
+                    "Campaign Logger kept the previous summary for session {SessionId} because the provider returned no complete summary ({FinishReason}).",
+                    sessionId,
+                    result.Value.FinishReason);
+
+                return LoremasterSessionDisposition.Concluded;
+            }
+
             // The provider call is billed once it returns, so the write that keeps its result runs on a
             // token the host cannot cancel: a shutdown arriving here would otherwise discard the summary
             // and leave the watermark behind, and the next sweep would pay for the same batch again.

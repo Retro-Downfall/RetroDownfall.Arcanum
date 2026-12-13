@@ -176,6 +176,7 @@ internal sealed class RunExecutionDispatcher(
             attachedFiles: request.AttachedFiles,
             preparedScryingFoci: request.ScryingFoci,
             overrideSpellName: spellName,
+            verifyCodingChanges: options.VerifyCodingChanges,
             prompt: [request.Prompt]);
     }
 
@@ -240,6 +241,7 @@ internal sealed class RunExecutionDispatcher(
             maxOutputTokens: flags.MaxOutputTokens,
             inferenceFlags: flags,
             preparedContext: request.Context,
+            verifyCodingChanges: request.Options.VerifyCodingChanges,
             cancellationToken: cancellationToken);
     }
 

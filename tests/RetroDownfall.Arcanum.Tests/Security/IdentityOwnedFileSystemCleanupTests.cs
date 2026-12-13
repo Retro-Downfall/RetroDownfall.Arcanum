@@ -38,6 +38,47 @@ public sealed class IdentityOwnedFileSystemCleanupTests : IDisposable
         File.Move(staging, path, overwrite: true);
     }
 
+    [SkippableFact]
+    public void Windows_cleanup_can_verify_a_quarantined_file_beyond_the_legacy_path_limit()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows());
+
+        string directory = Directory.CreateDirectory(
+            Path.Combine(_root, new string('p', Math.Max(1, 192 - _root.Length - 1)))).FullName;
+
+        string file = Path.Combine(directory, ".archive.payload.tmp." + Guid.NewGuid().ToString("N"));
+
+        File.WriteAllText(file, "owned backup fixture");
+
+        Assert.True(IdentityOwnedFileSystemCleanup.TryCapturePath(
+            file,
+            FileSystemObjectKind.RegularFile,
+            out IdentityOwnedFileSystemArtifact owned));
+
+        Assert.True(IdentityOwnedFileSystemCleanup.TryDelete(owned));
+
+        Assert.Empty(Directory.EnumerateFileSystemEntries(directory));
+    }
+
+    [SkippableFact]
+    public void Windows_no_follow_metadata_preserves_an_already_extended_nt_path()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows());
+
+        string directory = Directory.CreateDirectory(
+            Path.Combine(_root, new string('p', Math.Max(1, 291 - _root.Length - 1)))).FullName;
+
+        string file = Path.Combine(directory, "artifact.tmp");
+
+        File.WriteAllText(file, "owned metadata fixture");
+
+        Assert.True(FileHandleIdentityInterop.TryGetPathMetadataNoFollow(file, out FileHandleMetadata expected));
+
+        Assert.True(FileHandleIdentityInterop.TryGetPathMetadataNoFollow(@"\??\" + file, out FileHandleMetadata fromAlias));
+
+        Assert.Equal(expected, fromAlias);
+    }
+
     [Fact]
     public void TryCapturePath_rejects_blank_unavailable_and_wrong_kind()
     {

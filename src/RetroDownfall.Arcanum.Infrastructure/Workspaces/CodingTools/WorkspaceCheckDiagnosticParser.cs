@@ -25,6 +25,8 @@ internal static partial class WorkspaceCheckDiagnosticParser
 {
     private const int MaxDiagnosticLineChars = 16 * 1024;
 
+    private const string VsTestVerboseTotalPrefix = "Total tests:";
+
     internal static WorkspaceCheckDiagnosticParseResult Parse(
         WorkspaceCheckDiagnosticParserKind parser,
         string standardOutput,
@@ -49,25 +51,48 @@ internal static partial class WorkspaceCheckDiagnosticParser
         int errors = 0;
         int warnings = 0;
         bool resourceLimited = false;
-        int? totalTests = null;
-        int? passedTests = null;
-        int? failedTests = null;
-        int? skippedTests = null;
+        long totalTests = 0;
+        long passedTests = 0;
+        long failedTests = 0;
+        long skippedTests = 0;
+        bool sawTestSummary = false;
+        bool testTotalsIncomplete = false;
 
         ParseText(standardOutput);
         ParseText(standardError);
+
+        testTotalsIncomplete |= totalTests > int.MaxValue;
+        bool hasTestTotals = sawTestSummary && !testTotalsIncomplete;
 
         return new WorkspaceCheckDiagnosticParseResult(
             retained.ToArray(),
             total,
             errors,
             warnings,
-            total > retained.Count || resourceLimited,
+            total > retained.Count || resourceLimited || testTotalsIncomplete,
             total > 0,
-            totalTests,
-            passedTests,
-            failedTests,
-            skippedTests);
+            hasTestTotals ? (int)totalTests : null,
+            hasTestTotals ? (int)passedTests : null,
+            hasTestTotals ? (int)failedTests : null,
+            hasTestTotals ? (int)skippedTests : null);
+
+        void AddTestSummary(int? count, int? passed, int? failed, int? skipped)
+        {
+            sawTestSummary = true;
+
+            if (count is null || passed is null || failed is null || skipped is null
+                || (long)passed.Value + failed.Value + skipped.Value != count.Value)
+            {
+                testTotalsIncomplete = true;
+
+                return;
+            }
+
+            totalTests += count.Value;
+            passedTests += passed.Value;
+            failedTests += failed.Value;
+            skippedTests += skipped.Value;
+        }
 
         void ParseText(string text)
         {
@@ -82,8 +107,11 @@ internal static partial class WorkspaceCheckDiagnosticParser
                 .Replace("\r\n", "\n", StringComparison.Ordinal)
                 .Replace('\r', '\n');
 
-            foreach (string rawLine in normalizedLines.Split('\n'))
+            string[] lines = normalizedLines.Split('\n');
+
+            for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
             {
+                string rawLine = lines[lineIndex];
 
                 if (rawLine.Length > MaxDiagnosticLineChars)
                 {
@@ -102,19 +130,36 @@ internal static partial class WorkspaceCheckDiagnosticParser
 
                 if (parser == WorkspaceCheckDiagnosticParserKind.VsTest)
                 {
-                    Match summary =
-                        VsTestSummaryRegex().Match(line);
+                    // Both lines describe diagnostics already emitted elsewhere in the console output.
+                    if (line.Equals("Error Message:", StringComparison.OrdinalIgnoreCase)
+                        || (line.StartsWith("Failed to restore ", StringComparison.Ordinal)
+                            && line.Contains(" (in ", StringComparison.Ordinal)
+                            && line.EndsWith(").", StringComparison.Ordinal)))
+                    {
+                        continue;
+                    }
+
+                    if (line.StartsWith(VsTestVerboseTotalPrefix, StringComparison.Ordinal))
+                    {
+                        int? count = ParseNullableNonNegativeInt(line[VsTestVerboseTotalPrefix.Length..].Trim());
+
+                        (int? passed, int? failed, int? skipped) = ReadVerboseOutcomes(lines, ref lineIndex);
+
+                        AddTestSummary(count, passed, failed, skipped);
+
+                        continue;
+                    }
+
+                    Match summary = VsTestSummaryRegex().Match(line);
 
                     if (summary.Success)
                     {
-                        failedTests = ParseNullableNonNegativeInt(
-                            summary.Groups["failed"].Value);
-                        passedTests = ParseNullableNonNegativeInt(
-                            summary.Groups["passed"].Value);
-                        skippedTests = ParseNullableNonNegativeInt(
-                            summary.Groups["skipped"].Value);
-                        totalTests = ParseNullableNonNegativeInt(
-                            summary.Groups["total"].Value);
+                        AddTestSummary(
+                            ParseNullableNonNegativeInt(summary.Groups["total"].Value),
+                            ParseNullableNonNegativeInt(summary.Groups["passed"].Value),
+                            ParseNullableNonNegativeInt(summary.Groups["failed"].Value),
+                            ParseNullableNonNegativeInt(summary.Groups["skipped"].Value));
+
                         continue;
                     }
 
@@ -339,6 +384,57 @@ internal static partial class WorkspaceCheckDiagnosticParser
             ? parsed
             : null;
 
+    private static (int? Passed, int? Failed, int? Skipped) ReadVerboseOutcomes(
+        string[] lines,
+        ref int headerIndex)
+    {
+        Span<int> counts = stackalloc int[3] { 0, 0, 0 };
+
+        int lastCategory = -1;
+
+        bool valid = true;
+
+        while (headerIndex + 1 < lines.Length && lines[headerIndex + 1].Length <= MaxDiagnosticLineChars)
+        {
+            string row = lines[headerIndex + 1].Trim();
+
+            int separator = row.IndexOf(':');
+
+            if (separator < 0)
+            {
+                break;
+            }
+
+            int category = row.AsSpan(0, separator) switch
+            {
+                "Passed" => 0,
+                "Failed" => 1,
+                "Skipped" => 2,
+                _ => -1,
+            };
+
+            if (category < 0)
+            {
+                break;
+            }
+
+            headerIndex++;
+
+            if (category <= lastCategory || ParseNullableNonNegativeInt(row[(separator + 1)..].Trim()) is not int count)
+            {
+                valid = false;
+
+                continue;
+            }
+
+            counts[category] = count;
+
+            lastCategory = category;
+        }
+
+        return valid ? (counts[0], counts[1], counts[2]) : (null, null, null);
+    }
+
     private static int? ParseNullableNonNegativeInt(string value) =>
         int.TryParse(
             value,
@@ -403,7 +499,7 @@ internal static partial class WorkspaceCheckDiagnosticParser
     private static partial Regex FileDiagnosticRegex();
 
     [GeneratedRegex(
-        @"^(?:(?<file>[^:]+):\s*)?(?<severity>error|warning)\s*(?<code>[A-Za-z0-9_.-]+)?\s*:\s*(?<message>.*)$",
+        @"^(?:(?<file>[^:]+?)\s*:\s*)?(?<severity>error|warning)\s*(?<code>[A-Za-z0-9_.-]+)?\s*:\s*(?<message>.*)$",
         RegexOptions.CultureInvariant
         | RegexOptions.IgnoreCase
         | RegexOptions.NonBacktracking)]
@@ -416,7 +512,7 @@ internal static partial class WorkspaceCheckDiagnosticParser
     private static partial Regex VsTestFailureRegex();
 
     [GeneratedRegex(
-        @"^(?:Passed|Failed)!\s*-\s*Failed:\s*(?<failed>\d+),\s*Passed:\s*(?<passed>\d+),\s*Skipped:\s*(?<skipped>\d+),\s*Total:\s*(?<total>\d+)(?:,.*)?$",
+        @"^(?:Passed|Failed|Skipped)!\s*-\s*Failed:\s*(?<failed>\d+),\s*Passed:\s*(?<passed>\d+),\s*Skipped:\s*(?<skipped>\d+),\s*Total:\s*(?<total>\d+)(?:,.*)?$",
         RegexOptions.CultureInvariant
         | RegexOptions.NonBacktracking)]
     private static partial Regex VsTestSummaryRegex();

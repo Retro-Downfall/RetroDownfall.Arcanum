@@ -5,16 +5,12 @@ using RetroDownfall.Arcanum.Core.Intelligence;
 namespace RetroDownfall.Arcanum.Core.Security;
 
 /// <summary>
-/// Central policy for arbitrary host process execution tools (<c>execute_command</c>,
-/// <c>run_script</c>). Default Local edition denies advertise and invoke on every path.
+/// Admission for the supported read-only command and the legacy host-process escape hatch.
 /// </summary>
 /// <remarks>
-/// <see cref="ArcanumEdition.Development"/> plus the startup env
-/// <c>ARCANUM_ALLOW_HOST_PROCESS_TOOLS</c> is a necessary condition, never a sufficient one: the
-/// startup gate's published decision can subtract, and on an installation with no completed
-/// host-process-tools transition it does - it refuses the host outright. Only a state the gate
-/// permits reaches <see cref="HostProcessToolPolicyStatus.IsHealthDegraded"/>, so the degraded
-/// health component follows the resolved answer rather than the two inputs.
+/// Both lanes require Development and an explicit environment opt-in. The legacy escape hatch
+/// also requires durable authorization and degrades health. The supported lane requires a
+/// mandatory OS-enforced read-only sandbox and preserves Covenant authority.
 /// </remarks>
 public static class HostProcessToolPolicy
 {
@@ -26,25 +22,14 @@ public static class HostProcessToolPolicy
     public const string AllowHostProcessToolsEnvVar = "ARCANUM_ALLOW_HOST_PROCESS_TOOLS";
 
     /// <summary>What an operator sees when a host process tool refuses to advertise or run.</summary>
-    /// <remarks>
-    /// It used to read as an instruction: set the Development edition and
-    /// <see cref="AllowHostProcessToolsEnvVar"/>, and health would report Degraded. Neither is true
-    /// any more. The pair is necessary and not sufficient - the startup gate's published decision
-    /// can still withhold these tools, and on an installation with no completed host-process-tools
-    /// transition that pair is exactly what the gate refuses to start on - so the old text sent an
-    /// operator into the one state that stops their host, and promised a health status only the
-    /// permitted path produces. Saying the decision is "not a setting" would be its own overreach:
-    /// in the Local edition the edition really is why these tools are off. The last sentence is the
-    /// gate's own remedy, word for word, so a reader who follows either one lands in the same place.
-    /// </remarks>
     public const string DeniedMessage =
-        "Host process tools (execute_command / run_script) are refused for this process. The "
-        + "Development edition and ARCANUM_ALLOW_HOST_PROCESS_TOOLS are necessary for them, never "
-        + "sufficient: the startup gate's published decision can still withhold them, and on an "
-        + "installation with no completed host-process-tools transition it does - a host started "
-        + "with that variable is refused outright, and no offline command that records such a "
-        + "transition has shipped. "
-        + "Clear the ARCANUM_ALLOW_HOST_PROCESS_TOOLS environment variable and start the host again.";
+        "This host has not enabled unrestricted mode or the legacy host-tools escape hatch. "
+        + "Unrestricted mode requires Development and ARCANUM_ALLOW_HOST_PROCESS_TOOLS=1. "
+        + "The legacy escape hatch requires a completed offline host-process-tools transition.";
+
+    public const string CommandDeniedMessage =
+        "Read-only execute_command requires a classified macOS or Windows host in Development "
+        + "with ARCANUM_ALLOW_HOST_PROCESS_TOOLS=1 and an applied OS sandbox.";
 
     /// <summary>The decision the startup gate published for this process, once it has one.</summary>
     /// <remarks>
@@ -92,6 +77,29 @@ public static class HostProcessToolPolicy
         && ArcanumEnvironment.IsAllowHostProcessToolsEnabled()
         && PermittedByStartupGate();
 
+    /// <summary>Whether the host may offer the mandatory-sandbox command lane.</summary>
+    public static bool AllowsSandboxedExecuteCommand(ArcanumEdition edition) =>
+        (OperatingSystem.IsMacOS() || OperatingSystem.IsWindows())
+        && edition == ArcanumEdition.Development
+        && ArcanumEnvironment.IsAllowHostProcessToolsEnabled()
+        && Volatile.Read(ref _startupDecision) is
+        {
+            IsPublished: true,
+            Blocker: HostProcessToolsStartupBlocker.None,
+            Disposition: HostProcessToolsMarkerPairDisposition.Clean or HostProcessToolsMarkerPairDisposition.TaintedMatched,
+        };
+
+    /// <summary>Whether this authenticated Development start opted out of primary-tool restrictions.</summary>
+    public static bool AllowsUnrestrictedForegroundExecution =>
+        ArcanumEnvironment.IsAllowHostProcessToolsEnabled()
+        && Volatile.Read(ref _startupDecision) is
+        {
+            IsPublished: true,
+            CovenantPermitted: false,
+            Blocker: HostProcessToolsStartupBlocker.None,
+            UnrestrictedToolsPermitted: true,
+        };
+
     /// <summary>
     /// Whether the startup gate published a decision that permits host process tools.
     /// </summary>
@@ -121,14 +129,20 @@ public static class HostProcessToolPolicy
         bool envFlag = ArcanumEnvironment.IsAllowHostProcessToolsEnabled();
         bool allowed = edition == ArcanumEdition.Development && envFlag && PermittedByStartupGate();
 
-        string detail = allowed
+        bool unrestricted = AllowsUnrestrictedForegroundExecution;
+
+        bool sandboxedCommand = !unrestricted && AllowsSandboxedExecuteCommand(edition);
+
+        string detail = unrestricted
+            ? "Unrestricted mode gives the primary model the host account's tool permissions. Covenant stays closed for this run."
+            : allowed
             ? "Host process tools enabled (Development edition + ARCANUM_ALLOW_HOST_PROCESS_TOOLS). "
               + "This is an unsafe escape hatch — process is Degraded."
-            : edition == ArcanumEdition.Development && envFlag
-                ? "The startup gate refused host process tools for this process: it published no decision "
-                  + "permitting them, and this installation has no completed host-process-tools "
-                  + "transition. Clear ARCANUM_ALLOW_HOST_PROCESS_TOOLS and start the host again."
-                : edition == ArcanumEdition.Development
+            : sandboxedCommand
+                ? "Development: read-only execute_command is enabled with the mandatory OS sandbox."
+                : edition == ArcanumEdition.Development && envFlag
+                    ? CommandDeniedMessage
+                    : edition == ArcanumEdition.Development
                     ? "Development edition: host process tools remain off until ARCANUM_ALLOW_HOST_PROCESS_TOOLS=1."
                     : "Local edition: host process tools disabled (execute_command / run_script).";
 
@@ -136,8 +150,10 @@ public static class HostProcessToolPolicy
             Edition: edition,
             Allowed: allowed,
             EscapeHatchEnvSet: envFlag,
-            IsHealthDegraded: allowed,
-            PublicMessage: detail);
+            IsHealthDegraded: allowed || unrestricted,
+            PublicMessage: detail,
+            SandboxedExecuteCommandAllowed: sandboxedCommand,
+            UnrestrictedMode: unrestricted);
     }
 }
 
@@ -146,9 +162,13 @@ public static class HostProcessToolPolicy
 /// <param name="EscapeHatchEnvSet">Whether <c>ARCANUM_ALLOW_HOST_PROCESS_TOOLS</c> is truthy.</param>
 /// <param name="IsHealthDegraded">True when the escape hatch is active.</param>
 /// <param name="PublicMessage">Operator-facing status text.</param>
+/// <param name="SandboxedExecuteCommandAllowed">Whether the mandatory-sandbox command is eligible.</param>
+/// <param name="UnrestrictedMode">Whether the running host opted into unrestricted primary tools.</param>
 public sealed record HostProcessToolPolicyStatus(
     ArcanumEdition Edition,
     bool Allowed,
     bool EscapeHatchEnvSet,
     bool IsHealthDegraded,
-    string PublicMessage);
+    string PublicMessage,
+    bool SandboxedExecuteCommandAllowed = false,
+    bool UnrestrictedMode = false);

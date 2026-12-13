@@ -52,7 +52,7 @@ public sealed class BackupArchiveCodecCleanupTests : IDisposable
             _root,
             "permission-failure.arcbackup");
 
-        FailStagedArchiveAfterCreation(archive);
+        FailStagedArchiveAfterCreation();
 
         IOException error = await Assert.ThrowsAsync<IOException>(
             () => CreateCodec().WriteAsync(
@@ -92,7 +92,7 @@ public sealed class BackupArchiveCodecCleanupTests : IDisposable
 
         await File.WriteAllBytesAsync(archive, previous);
 
-        FailStagedArchiveAfterCreation(archive);
+        FailStagedArchiveAfterCreation();
 
         IOException error = await Assert.ThrowsAsync<IOException>(
             () => CreateCodec().WriteAsync(
@@ -351,8 +351,8 @@ public sealed class BackupArchiveCodecCleanupTests : IDisposable
             sink.Events,
             static logEvent => logEvent.Level == LogEventLevel.Warning
                 && logEvent.MessageTemplate.Text.Contains(
-                    "owner-only",
-                    StringComparison.OrdinalIgnoreCase));
+                    "could not be verified with owner-only permissions after publication",
+                    StringComparison.Ordinal));
 
         Assert.Equal(
             archive,
@@ -946,7 +946,7 @@ public sealed class BackupArchiveCodecCleanupTests : IDisposable
 
         Assert.Empty(Directory.GetFiles(_root, ".*.payload.tmp.*"));
 
-        Assert.Empty(Directory.GetDirectories(_root, ".arcanum-backup-verify-*"));
+        Assert.Empty(Directory.GetDirectories(_root, ".verify-*"));
 
         Assert.Empty(Directory.GetDirectories(_root, ".arcanum-cleanup-*"));
     }
@@ -974,17 +974,15 @@ public sealed class BackupArchiveCodecCleanupTests : IDisposable
     /// Lets the staged temp archive pass owner-only verification when it is created and fail every
     /// later check, which is the one that runs immediately before publication.
     /// </summary>
-    private void FailStagedArchiveAfterCreation(string archive)
+    private static void FailStagedArchiveAfterCreation()
     {
-        string stagedPrefix = "." + Path.GetFileName(archive) + ".tmp.";
-
         Dictionary<string, int> checks = [];
 
         SecureFilePermissions.StrictOwnerOnlyVerificationForTests =
             (path, isDirectory) =>
             {
                 if (isDirectory
-                    || !Path.GetFileName(path).StartsWith(stagedPrefix, StringComparison.Ordinal))
+                    || !Path.GetFileName(path).StartsWith(".archive.tmp.", StringComparison.Ordinal))
                 {
                     return true;
                 }

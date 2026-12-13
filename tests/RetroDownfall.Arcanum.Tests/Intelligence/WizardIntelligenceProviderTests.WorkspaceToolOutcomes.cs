@@ -17,6 +17,128 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
 public sealed partial class WizardIntelligenceProviderTests
 {
+    [Theory]
+    [InlineData("missing-mode", "invalid_arguments", "mode", "literal", "regex")]
+    [InlineData("missing-pattern", "invalid_arguments", "pattern", "string", null)]
+    [InlineData("missing-case", "invalid_arguments", "caseSensitive", "boolean", null)]
+    [InlineData("wrong-type", "invalid_arguments", "caseSensitive", "boolean", null)]
+    [InlineData("wrong-extension-type", "invalid_arguments", "extensions", "strings", null)]
+    [InlineData("invalid-mode", "invalid_mode", "mode", "literal", "regex")]
+    public async Task Native_search_returns_bounded_argument_correction_and_accepts_corrected_call(
+        string scenario, string expectedCode, string field, string firstHint, string? secondHint)
+    {
+        using ArcanumTestHomeScope home = new("native-search-arguments");
+
+        _workspace.WriteFile("tests/pyreverse/example.py", "association = 'found'\n");
+
+        await using McpConnectionManager manager = McpConnectionManagerHarness.Create();
+
+        IReadOnlyList<AITool> tools = await manager.GetAvailableToolsAsync(_workspace.Root);
+
+        FakeMcpConnectionManager mcp = new();
+
+        mcp.Tools.Add(tools.Single(static tool => tool.Name == "search_workspace"));
+
+        Dictionary<string, object?> corrected = new()
+        {
+            ["pattern"] = "association",
+            ["mode"] = "literal",
+            ["caseSensitive"] = true,
+            ["root"] = "tests/pyreverse",
+            ["extensions"] = new[] { ".py" },
+        };
+
+        const string suppliedValue = "unsafe-argument-canary";
+
+        Dictionary<string, object?> invalid = new(corrected);
+
+        switch (scenario)
+        {
+            case "missing-mode":
+                invalid.Remove("mode");
+                break;
+            case "missing-pattern":
+                invalid.Remove("pattern");
+                break;
+            case "missing-case":
+                invalid.Remove("caseSensitive");
+                break;
+            case "wrong-type":
+                invalid["caseSensitive"] = suppliedValue;
+                break;
+            case "wrong-extension-type":
+                using (JsonDocument extensions = JsonDocument.Parse("""[".py",false]"""))
+                {
+                    invalid["extensions"] = extensions.RootElement.Clone();
+                }
+                break;
+            case "invalid-mode":
+                invalid["mode"] = suppliedValue + new string('x', 2_048);
+                break;
+        }
+
+        ScriptingChatClient chat = new();
+
+        chat.EnqueueStreamToolCall("search_workspace", "invalid-search", invalid);
+
+        chat.EnqueueStreamToolCall("search_workspace", "corrected-search", corrected);
+
+        chat.EnqueueStreamTokens("recovered after correcting search arguments");
+
+        List<IntelligenceEvent> frames = await CollectStreamAsync(
+            CreateWizard(chat, mcp: mcp), WorkspaceOutcomeRequest(_workspace.Root));
+
+        IntelligenceEvent rejected = Assert.Single(frames, static frame =>
+            frame.Type == IntelligenceEventType.ToolResult && frame.ToolCall?.CallId == "invalid-search");
+
+        TurnFailureEvidence evidence = Assert.IsType<TurnFailureEvidence>(rejected.FailureEvidence);
+
+        Assert.Equal(TurnFailurePhase.ToolArguments, evidence.Phase);
+
+        Assert.Equal(TurnEffectState.NotDispatched, evidence.Effect);
+
+        Assert.Equal(TurnRecoveryAction.CorrectArguments, evidence.NextAction);
+
+        string text = Assert.IsType<string>(rejected.Data);
+
+        Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(text), 1, 1_024);
+
+        Assert.DoesNotContain(suppliedValue, text, StringComparison.Ordinal);
+
+        using JsonDocument rejectedResult = JsonDocument.Parse(text);
+
+        Assert.Equal("invalid_request", rejectedResult.RootElement.GetProperty("status").GetString());
+
+        Assert.Equal(expectedCode, rejectedResult.RootElement.GetProperty("code").GetString());
+
+        string guidance = Assert.IsType<string>(rejectedResult.RootElement.GetProperty("message").GetString());
+
+        Assert.Contains(field, guidance, StringComparison.Ordinal);
+
+        Assert.Contains(firstHint, guidance, StringComparison.Ordinal);
+
+        if (secondHint is not null)
+        {
+            Assert.Contains(secondHint, guidance, StringComparison.Ordinal);
+        }
+
+        Assert.Contains(chat.AllStreamingCalls.SelectMany(static messages => messages)
+            .SelectMany(static message => message.Contents).OfType<FunctionResultContent>(), result =>
+                result.CallId == "invalid-search" && result.Result?.ToString()?.Contains(text, StringComparison.Ordinal) == true);
+
+        IntelligenceEvent searched = Assert.Single(frames, static frame =>
+            frame.Type == IntelligenceEventType.ToolResult && frame.ToolCall?.CallId == "corrected-search");
+
+        Assert.Null(searched.FailureEvidence);
+
+        Assert.Contains("tests/pyreverse/example.py", searched.Data!, StringComparison.Ordinal);
+
+        Assert.DoesNotContain(frames, static frame => frame.Type == IntelligenceEventType.ToolError);
+
+        Assert.Equal("recovered after correcting search arguments",
+            Assert.Single(frames, static frame => frame.Type == IntelligenceEventType.Result).Message);
+    }
+
     [SkippableTheory]
     [InlineData("absolute")]
     [InlineData("parent")]

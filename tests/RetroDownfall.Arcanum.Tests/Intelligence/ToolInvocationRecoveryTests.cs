@@ -39,7 +39,11 @@ public sealed partial class ToolInvocationRecoveryTests(GrimoireFixture database
         var check = Assert.Single(await native.GetToolsAsync(), static tool => tool.Name == "workspace_check")
             .WithTrustedStructuredResult(TrustedStructuredToolResultKind.WorkspaceCheck);
 
-        ChatOptions options = new() { Tools = [check] };
+        var reader = Assert.Single(await native.GetToolsAsync(), static tool => tool.Name == "read_tool_output");
+
+        ReadOnlyToolProvenance.IssueFinalInternalTool(reader);
+
+        ChatOptions options = new() { Tools = [check, reader] };
 
         FunctionCallContent call = new("failed-check-replay", "workspace_check",
             new Dictionary<string, object?> { ["profile"] = "dotnet-build" });
@@ -57,6 +61,14 @@ public sealed partial class ToolInvocationRecoveryTests(GrimoireFixture database
         Assert.Contains("\"status\":\"failed\"", replayed.ResultText, StringComparison.Ordinal);
 
         Assert.Contains("\"exitCode\":1", replayed.ResultText, StringComparison.Ordinal);
+
+        Assert.Contains("compiler fixture console", replayed.ResultText, StringComparison.Ordinal);
+
+        Assert.NotNull(first.ModelResultText);
+
+        Assert.DoesNotContain("compiler fixture console", first.ModelResultText, StringComparison.Ordinal);
+
+        Assert.Null(replayed.ModelResultText);
 
         Assert.Equal(TurnFailurePhase.ToolExecution, replayed.FailureEvidence?.Phase);
 
@@ -76,15 +88,38 @@ public sealed partial class ToolInvocationRecoveryTests(GrimoireFixture database
 
         FunctionCallContent externalCall = new("untrusted-check-replay", "workspace_check", call.Arguments);
 
-        var externalResult = await turn.InvokeAsync(externalCall, externalOptions, round: 2);
+        var externalResult = await turn.InvokeAsync(externalCall, externalOptions, round: 3);
 
-        var externalReplay = await turn.InvokeAsync(externalCall, externalOptions, round: 2);
+        var externalReplay = await turn.InvokeAsync(externalCall, externalOptions, round: 3);
 
         Assert.Equal(1, lookalike.Invocations);
 
         Assert.Equal(externalResult.ResultText, externalReplay.ResultText);
 
         Assert.Null(externalReplay.FailureEvidence);
+
+        Assert.Null(externalReplay.ModelResultText);
+
+        var rebound = await turn.InvokeAsync(externalCall, options, round: 3);
+
+        Assert.Equal(externalResult.ResultText, rebound.ResultText);
+
+        Assert.Null(rebound.ModelResultText);
+
+        var read = await turn.InvokeAsync(new("check-read", "read_tool_output", new Dictionary<string, object?>
+        {
+            ["handle"] = output.Handle,
+            ["stream"] = "diagnostics",
+            ["offset"] = 0,
+        }), options, round: 4);
+
+        Assert.Contains("compiler fixture console", read.ResultText, StringComparison.Ordinal);
+
+        var expired = await turn.InvokeAsync(call, options);
+
+        Assert.Equal(first.ResultText, expired.ResultText);
+
+        Assert.Null(expired.ModelResultText);
     });
 
     private sealed class CompletedFailedWorkspaceCheck : IWorkspaceCheckRuntime
@@ -108,7 +143,10 @@ public sealed partial class ToolInvocationRecoveryTests(GrimoireFixture database
                 Status = "failed",
                 Code = "check_failed",
                 ExitCode = 1,
-                StandardError = "error CS0029: project fixture",
+                Diagnostics = [new("Program.cs", 17, 2, "error", "CS0029", "Cannot convert string to int.")],
+                ErrorCount = 1,
+                TotalDiagnosticCount = 1,
+                StandardError = "compiler fixture console",
             });
         }
     }

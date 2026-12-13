@@ -1036,7 +1036,7 @@ public sealed class CovenantRestoreStagingTests : IDisposable
                 Paths(),
                 Codec(),
                 new HarnessSecretStore(GrimoireSecret),
-                safetyBackupFactory: null,
+                createSafetyBackup: null,
                 TimeProvider.System,
                 GrimoireSchemaTestInstaller.Create(),
                 new MemoryErasureKeyring(credentials),

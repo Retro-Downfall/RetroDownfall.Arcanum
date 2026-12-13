@@ -10,6 +10,7 @@ using RetroDownfall.Arcanum.Core.Storage;
 using RetroDownfall.Arcanum.Infrastructure.Hosting;
 using RetroDownfall.Arcanum.Infrastructure.InstallationReset;
 using RetroDownfall.Arcanum.Infrastructure.ProcessExecution;
+using RetroDownfall.Arcanum.Infrastructure.Security;
 using RetroDownfall.Arcanum.Infrastructure.Weave.Comprehension;
 
 namespace RetroDownfall.Arcanum.Cli;
@@ -79,7 +80,16 @@ internal static class Program
 
         bool resetResume = preflight.IsFactoryReset && preflight.Apply;
 
-        startupProbe ??= InstallationStartupProbe.CreateDefault();
+        try
+        {
+            startupProbe ??= InstallationStartupProbe.CreateDefault();
+        }
+        catch (InvalidTestCredentialIsolationException exception)
+        {
+            Console.Error.WriteLine(exception.Message);
+
+            return (int)CliExitCode.ConfigurationError;
+        }
 
         Result<ActiveInstallationReset?> activeRead = await startupProbe
             .ReadActiveResetAsync(CancellationToken.None)

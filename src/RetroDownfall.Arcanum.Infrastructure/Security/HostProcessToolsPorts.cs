@@ -131,7 +131,8 @@ internal interface IHostProcessToolsMarkerStore
 internal sealed record HostProcessToolsTransitionEnvironment(
     ArcanumEdition Edition,
     bool EscapeHatchOptIn,
-    bool CovenantOpenedInThisProcess);
+    bool CovenantOpenedInThisProcess,
+    bool UnrestrictedToolsOptIn = false);
 
 /// <summary>Reads the edition, opt-in, and Covenant-residue facts from trusted process state.</summary>
 /// <remarks>

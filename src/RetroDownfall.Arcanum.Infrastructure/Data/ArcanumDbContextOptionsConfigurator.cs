@@ -24,7 +24,8 @@ internal static class ArcanumDbContextOptionsConfigurator
         IGrimoireDbPassphraseSource passphraseSource,
         IGrimoireOrdinaryConnectionLifecycle lifecycle,
         ICovenantConnectionDrain drain,
-        ICovenantSqliteConnectionInitializer initializer)
+        ICovenantSqliteConnectionInitializer initializer,
+        bool poolConnections = true)
     {
         ArgumentNullException.ThrowIfNull(lifecycle);
 
@@ -32,7 +33,7 @@ internal static class ArcanumDbContextOptionsConfigurator
 
         ArgumentNullException.ThrowIfNull(initializer);
 
-        ConfigureProvider(optionsBuilder, passphraseSource);
+        ConfigureProvider(optionsBuilder, passphraseSource, poolConnections);
 
         _ = ConfigureServingEnrolment(optionsBuilder, lifecycle, drain, initializer);
     }
@@ -62,26 +63,32 @@ internal static class ArcanumDbContextOptionsConfigurator
         DbContextOptionsBuilder optionsBuilder,
         IGrimoireDbPassphraseSource passphraseSource)
     {
-        ConfigureProvider(optionsBuilder, passphraseSource);
+        ConfigureProvider(optionsBuilder, passphraseSource, poolConnections: true);
 
         _ = optionsBuilder.AddInterceptors(SqlitePragmaConnectionInterceptor.Instance);
     }
 
     private static void ConfigureProvider(
         DbContextOptionsBuilder optionsBuilder,
-        IGrimoireDbPassphraseSource passphraseSource)
+        IGrimoireDbPassphraseSource passphraseSource,
+        bool poolConnections)
     {
-        string connectionString = new SqliteConnectionStringBuilder
+        SqliteConnectionStringBuilder connectionString = new()
         {
             DataSource = ArcanumPaths.GrimoireDatabaseFile,
             Password = passphraseSource.Passphrase,
-        }.ToString();
+        };
+
+        if (!poolConnections)
+        {
+            connectionString.Pooling = false;
+        }
 
         // EF provider services read SQLite's version before any connection-open interceptor runs.
         SqliteNativeRuntime.Instance.Initialize();
 
         _ = optionsBuilder
-            .UseSqlite(connectionString)
+            .UseSqlite(connectionString.ToString())
             .UseModel(ArcanumDbContextModel.Instance);
     }
 }

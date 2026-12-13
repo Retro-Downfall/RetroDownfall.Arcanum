@@ -283,7 +283,7 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
 
             Result<CovenantDigest> inventoryDigest =
                 FullInstallationResetMarkerPairResetDigests.CampaignInventory(
-                    inventory.Value.Entries);
+                    inventory.Value.Entries, inventory.Value.AbsentCampaignMarkers);
 
             if (signedDigest.IsFailure
                 || pairDigest.IsFailure
@@ -345,7 +345,8 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
                 OrderedMarkerIntentIds: null,
                 MarkerIntentVectorDigest: null,
                 DeletedCount: null,
-                OrphanCount: null);
+                OrphanCount: null,
+                AbsentCampaignMarkers: inventory.Value.AbsentCampaignMarkers);
 
             InstallationResetActiveRecord next = current.Payload.ToRecord() with
             {
@@ -692,8 +693,9 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
             await using HostToolsMarkerPairResetDatabaseSession session =
                 databaseOpened.Value;
 
-            Result ready = await _readiness.RequireExactAsync(
+            Result ready = await RequireResumableCampaignSchemaAsync(
                 session.BorrowCoreConnection(),
+                currentCheckpoint,
                 deadline.Next("resume-schema-readiness", LocalEffectBound)).ConfigureAwait(false);
 
             if (ready.IsFailure)
@@ -935,8 +937,9 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
         await using HostToolsMarkerPairResetDatabaseSession session =
             databaseOpened.Value;
 
-        Result ready = await _readiness.RequireExactAsync(
+        Result ready = await RequireResumableCampaignSchemaAsync(
             session.BorrowCoreConnection(),
+            currentCheckpoint,
             deadline.Next("resume-database-deleted-schema-readiness", LocalEffectBound)).ConfigureAwait(false);
 
         if (ready.IsFailure)
@@ -1093,8 +1096,9 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
         await using HostToolsMarkerPairResetDatabaseSession session =
             databaseOpened.Value;
 
-        Result ready = await _readiness.RequireExactAsync(
+        Result ready = await RequireResumableCampaignSchemaAsync(
             session.BorrowCoreConnection(),
+            currentCheckpoint,
             deadline.Next("resume-pair-absent-schema-readiness", LocalEffectBound)).ConfigureAwait(false);
 
         if (ready.IsFailure)
@@ -1466,7 +1470,8 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
             CampaignPathFullInstallationResetInventory.Create(
                 state.Checkpoint.RestartProof.SignedAttestation.OperationId,
                 state.Checkpoint.CampaignInventory,
-                state.Checkpoint.CampaignMarkerInventoryDigest);
+                state.Checkpoint.CampaignMarkerInventoryDigest,
+                state.Checkpoint.AbsentCampaignMarkers);
 
         if (inventory.IsFailure)
         {
@@ -1628,7 +1633,7 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
 
             Result<CovenantDigest> inventoryDigest =
                 FullInstallationResetMarkerPairResetDigests.CampaignInventory(
-                    checkpoint.CampaignInventory);
+                    checkpoint.CampaignInventory, checkpoint.AbsentCampaignMarkers);
 
             Result<CovenantDigest> ownerEffect =
                 FullInstallationResetMarkerPairResetDigests.FullResetEffect(
@@ -1646,7 +1651,8 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
                 CampaignPathFullInstallationResetInventory.Create(
                     claim.OperationId,
                     checkpoint.CampaignInventory,
-                    checkpoint.CampaignMarkerInventoryDigest);
+                    checkpoint.CampaignMarkerInventoryDigest,
+                    checkpoint.AbsentCampaignMarkers);
 
             Result<FullInstallationResetRemediationAuthorization> verified =
                 _verifier.VerifyAtAcceptedTime(
@@ -1707,6 +1713,32 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
         InstallationResetActivePublication Publication,
         HostToolsMarkerPairResetCheckpointV1 Checkpoint);
 
+    private async Task<Result> RequireResumableCampaignSchemaAsync(
+        SqliteConnection connection,
+        HostToolsMarkerPairResetCheckpointV1 checkpoint,
+        CancellationToken cancellationToken)
+    {
+        Result ready = await _readiness.RequireExactForAuthenticatedResumeAsync(
+            connection, checkpoint.AbsentCampaignMarkers is not null, cancellationToken).ConfigureAwait(false);
+
+        if (ready.IsFailure || checkpoint.AbsentCampaignMarkers is null)
+        {
+            return ready;
+        }
+
+        Result<CampaignPathFullInstallationResetInventory> inventory =
+            CampaignPathFullInstallationResetInventory.Create(
+                checkpoint.RestartProof.SignedAttestation.OperationId,
+                checkpoint.CampaignInventory,
+                checkpoint.CampaignMarkerInventoryDigest,
+                checkpoint.AbsentCampaignMarkers);
+
+        return inventory.IsSuccess
+            ? await _lifecycle.RevalidateFullInstallationResetMarkerlessRegistrationsAsync(
+                inventory.Value, connection, cancellationToken).ConfigureAwait(false)
+            : Inert();
+    }
+
     private async Task<Result<FullInstallationResetMarkerCleanupAuthority>>
         MintCleanupAuthorityAsync(
             ArcanumMaintenanceLock heldInstallationLock,
@@ -1738,7 +1770,8 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
             CampaignPathFullInstallationResetInventory.Create(
                 checkpoint.RestartProof.SignedAttestation.OperationId,
                 checkpoint.CampaignInventory,
-                checkpoint.CampaignMarkerInventoryDigest);
+                checkpoint.CampaignMarkerInventoryDigest,
+                checkpoint.AbsentCampaignMarkers);
 
         Result<CampaignPathFullInstallationResetCleanupReceipt?> receipt =
             ReconstructCleanupReceipt(checkpoint);
@@ -1791,7 +1824,8 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
                 CampaignPathFullInstallationResetInventory.Create(
                     revalidated.Value.Checkpoint.RestartProof.SignedAttestation.OperationId,
                     revalidated.Value.Checkpoint.CampaignInventory,
-                    revalidated.Value.Checkpoint.CampaignMarkerInventoryDigest);
+                    revalidated.Value.Checkpoint.CampaignMarkerInventoryDigest,
+                    revalidated.Value.Checkpoint.AbsentCampaignMarkers);
 
             Result<CampaignPathFullInstallationResetCleanupReceipt?> receipt =
                 ReconstructCleanupReceipt(revalidated.Value.Checkpoint);
@@ -1930,6 +1964,8 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
         private readonly HostToolsMarkerPairResetCoordinator _owner;
 
         private readonly AuthenticatedFullInstallationResetJournalProof _proof;
+
+        internal CampaignPathFullInstallationResetInventory Inventory => _proof.Inventory;
 
         internal static FullInstallationResetMarkerCleanupAuthority Create(
             object mintTicket,
@@ -2349,6 +2385,7 @@ internal sealed class HostToolsMarkerPairResetCoordinator : IHostToolsMarkerPair
             && CampaignInventoryEquals(
                 left.CampaignInventory,
                 right.CampaignInventory)
+            && (left.AbsentCampaignMarkers ?? []).SequenceEqual(right.AbsentCampaignMarkers ?? [])
             && DigestEquals(
                 left.CampaignMarkerInventoryDigest,
                 right.CampaignMarkerInventoryDigest)

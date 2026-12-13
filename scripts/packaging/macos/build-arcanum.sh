@@ -202,12 +202,12 @@ if [[ "$SKIP_SIGN" -eq 0 ]]; then
   fi
 
   if [[ "$LOCAL_SIGN" -eq 1 ]]; then
-    echo "==> Signing publish tree Mach-Os (keychain identity, hardened runtime, no JIT entitlements)"
+    echo "==> Signing publish tree Mach-Os (keychain identity, no JIT entitlements)"
   else
     echo "==> Signing publish tree Mach-Os (Developer ID Application, hardened runtime, no JIT entitlements)"
   fi
 
-  sign_publish_dir "$STAGE_DIR" "$ENTITLEMENTS"
+  sign_publish_dir "$STAGE_DIR" "$ENTITLEMENTS" arcanum "$LOCAL_SIGN"
 else
   echo "==> --skip-sign: skipping codesign/notarization (local smoke only)"
 fi
@@ -221,9 +221,8 @@ rm -f "$ZIP_PATH"
 
 if [[ "$LOCAL_SIGN" -eq 1 ]]; then
   # No notarization: Apple notarizes Developer ID submissions only, and a development certificate
-  # is rejected outright. The launch smoke below is the part that actually matters locally — it is
-  # the only check that catches a hardened-runtime binary which aborts before Main because the JIT
-  # entitlements are wrong, while static codesign verification still passes on that binary.
+  # is rejected outright. The launch smoke checks basic executable startup. The separate
+  # verify-published-apphost.sh gate starts the host and exercises its native libraries.
   echo "==> Verifying the locally signed binary"
   codesign --verify --strict --verbose=4 "$STAGE_DIR/arcanum"
 

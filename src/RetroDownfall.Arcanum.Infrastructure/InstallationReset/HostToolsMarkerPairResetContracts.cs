@@ -30,6 +30,12 @@ internal interface IFullInstallationResetCampaignSchemaReadiness
         SqliteConnection liveCoreConnection,
         CancellationToken cancellationToken);
 
+    Task<Result> RequireExactForAuthenticatedResumeAsync(
+        SqliteConnection liveCoreConnection,
+        bool hasRecordedMarkerAbsence,
+        CancellationToken cancellationToken) =>
+        RequireExactAsync(liveCoreConnection, cancellationToken);
+
 }
 
 internal enum HostToolsMarkerPairResetOsOpenStatus : byte

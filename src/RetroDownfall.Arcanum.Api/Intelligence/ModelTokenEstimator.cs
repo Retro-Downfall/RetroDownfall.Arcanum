@@ -100,7 +100,7 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
         ResolveChatProfile(provider, canonicalModel, allowInstalledOllama: true, out _);
 
     public ResolvedModelTokenizationProfile ResolveEffectiveProfile(ModelTokenizationRequest request) =>
-        ResolveChatProfile(request.Provider, request.Model, OllamaQwenContextSupported(request), out _);
+        ResolveChatProfile(request, out _);
 
     public ContextTokenBreakdown EstimateContext(ModelTokenizationRequest request)
     {
@@ -109,10 +109,7 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
         ArgumentNullException.ThrowIfNull(request.Messages);
         ArgumentNullException.ThrowIfNull(request.Options);
 
-        ResolvedModelTokenizationProfile profile = ResolveChatProfile(
-            request.Provider, request.Model,
-            OllamaQwenContextSupported(request),
-            out InferenceTextCounter tokenizer);
+        ResolvedModelTokenizationProfile profile = ResolveChatProfile(request, out InferenceTextCounter tokenizer);
         Dictionary<ContextTokenSource, MutableEstimate> estimates = [];
         List<int> messageTokenCounts = new(request.Messages.Count);
         int finalUserIndex = FindFinalUserIndex(request.Messages);
@@ -226,10 +223,12 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
 
         long toolCatalogTokens = (estimates.TryGetValue(ContextTokenSource.Tools, out MutableEstimate? tools)
             ? tools.Count : 0) - toolExchangeTokens;
-        if (toolCatalogTokens > 0 && profile.TokenizerId == OllamaQwenTokenizer.EncodingId)
+        if (toolCatalogTokens > 0 && IsInstalledOllamaProfile(profile))
         {
             // The model template adds a tool protocol header with examples and handling instructions.
-            Add(estimates, ContextTokenSource.ProviderFraming, 192, TokenEstimateClassification.Estimated, profile.Confidence);
+            long header = UsesNativeToolFraming(profile.TokenizerId) ? 384 : 192;
+
+            Add(estimates, ContextTokenSource.ProviderFraming, header, TokenEstimateClassification.Estimated, profile.Confidence);
         }
 
         EstimateStructuredOutput(estimates, request.Options.ResponseFormat, profile, tokenizer);
@@ -358,27 +357,38 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
     }
 
     private ResolvedModelTokenizationProfile ResolveChatProfile(
+        ModelTokenizationRequest request,
+        out InferenceTextCounter tokenizer) =>
+        ResolveChatProfile(request.Provider, request.Model, InstalledOllamaContextSupported(request),
+            out tokenizer, request.Messages);
+
+    private ResolvedModelTokenizationProfile ResolveChatProfile(
         ProviderSettings provider,
         string model,
         bool allowInstalledOllama,
-        out InferenceTextCounter tokenizer)
+        out InferenceTextCounter tokenizer,
+        IReadOnlyList<ChatMessage>? messages = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
 
-        if (allowInstalledOllama && _tokenizerResolver.TryResolveInstalledOllama(provider, model) is { } installed)
+        if (allowInstalledOllama && _tokenizerResolver.TryResolveInstalledOllama(provider, model) is { } installed
+            && (!UsesNativeToolFraming(installed.TokenizerId) || messages is null || NativeToolArgumentsSupported(messages)))
         {
             tokenizer = installed;
 
+            bool nativeToolFraming = UsesNativeToolFraming(installed.TokenizerId);
+
             return new ResolvedModelTokenizationProfile
             {
-                ProfileId = $"catalog:ollama:{model}:{OllamaQwenTokenizer.EncodingId}",
+                ProfileId = $"catalog:ollama:{model}:{installed.TokenizerId}",
                 Type = ModelTokenizationProfileType.CalibratedApproximation,
-                TokenizerId = OllamaQwenTokenizer.EncodingId,
-                SafetyMarginPercent = ArcanumRuntimeDefaults.Intelligence.EstimatedTokenSafetyMarginPercent,
-                PerMessageOverheadTokens = 10,
-                PerToolOverheadTokens = 32,
-                ProviderFramingTokens = 96,
-                StopTokenOverheadTokens = 4,
+                TokenizerId = installed.TokenizerId,
+                SafetyMarginPercent = installed.TokenizerId == OllamaQwenTokenizer.GgufEncodingId
+                    ? 25 : ArcanumRuntimeDefaults.Intelligence.EstimatedTokenSafetyMarginPercent,
+                PerMessageOverheadTokens = nativeToolFraming ? 16 : 10,
+                PerToolOverheadTokens = nativeToolFraming ? 48 : 32,
+                ProviderFramingTokens = nativeToolFraming ? 192 : 96,
+                StopTokenOverheadTokens = nativeToolFraming ? 8 : 4,
                 UnknownImageReserveTokens = ResolveUnknownImageReserve(),
                 Confidence = 0.8d,
             };
@@ -387,7 +397,23 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
         return ResolveUsableProfile(ResolveBaseProfile(provider, model), out tokenizer);
     }
 
-    private static bool OllamaQwenContextSupported(ModelTokenizationRequest request)
+    private static bool IsInstalledOllamaProfile(ResolvedModelTokenizationProfile profile) =>
+        profile.TokenizerId == OllamaQwenTokenizer.EncodingId || UsesNativeToolFraming(profile.TokenizerId);
+
+    private static bool UsesNativeToolFraming(string tokenizerId) =>
+        tokenizerId is OllamaQwenTokenizer.GgufEncodingId or OllamaQwenTokenizer.OrnithEncodingId;
+
+    // The qualified native Ollama renderers use an outer tool_call/function block,
+    // one parameter block per argument, and a tool_response block per tool result. The
+    // allowances include separators and tokenizer boundaries. Role delimiters remain
+    // covered by PerMessageOverheadTokens even when Ollama groups adjacent tool results.
+    private const int NativeToolCallFramingTokens = 20;
+
+    private const int NativeToolParameterFramingTokens = 12;
+
+    private const int NativeToolResultFramingTokens = 12;
+
+    private static bool InstalledOllamaContextSupported(ModelTokenizationRequest request)
     {
         if (string.IsNullOrEmpty(request.Provider.LocalRuntimeId)
             || request.Options.RawRepresentationFactory is not null
@@ -398,7 +424,7 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
 
         foreach (ChatMessage message in request.Messages)
         {
-            if (message.RawRepresentation is not null || message.Contents.Any(static content =>
+            if (message.RawRepresentation is not null || message.Contents.Any(content =>
                 content.RawRepresentation is not null
                 || content is not (TextContent or TextReasoningContent { ProtectedData: null }
                     or FunctionCallContent or FunctionResultContent { Result: null or string or JsonElement or JsonDocument })))
@@ -408,6 +434,51 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
         }
 
         return true;
+    }
+
+    private static bool NativeToolArgumentsSupported(IReadOnlyList<ChatMessage> messages) =>
+        !messages.Any(static message => message.Contents.OfType<FunctionCallContent>().Any(static call =>
+            call.Arguments?.Values.Any(static value => !IsNativeToolArgumentSupported(value)) == true));
+
+    private static bool IsNativeToolArgumentSupported(object? value) => value switch
+    {
+        null or string or bool or byte or sbyte or short or ushort or int or uint or long or ulong or decimal => true,
+        float number => float.IsFinite(number),
+        double number => double.IsFinite(number),
+        JsonElement { ValueKind: not JsonValueKind.Undefined } => true,
+        _ => false,
+    };
+
+    private static long EstimateNativeToolArgumentEscaping(FunctionCallContent call)
+    {
+        if (call.Arguments is not { Count: > 0 } arguments)
+        {
+            return 0;
+        }
+
+        long overhead = 0;
+
+        foreach (object? value in arguments.Values)
+        {
+            if (value is not JsonElement { ValueKind: JsonValueKind.Object or JsonValueKind.Array } complex)
+            {
+                continue;
+            }
+
+            // Ollama renders scalar strings verbatim and marshals composite arguments
+            // through Go JSON. The raw JSON already includes quotes and existing escapes.
+            foreach (char character in complex.GetRawText())
+            {
+                overhead += character switch
+                {
+                    '<' or '>' or '&' => 5,
+                    '\u2028' or '\u2029' => 3,
+                    _ => 0,
+                };
+            }
+        }
+
+        return overhead;
     }
 
     private ResolvedModelTokenizationProfile ResolveUsableProfile(
@@ -749,7 +820,13 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
                 return;
 
             case FunctionCallContent functionCall:
-                AddText(estimates, ContextTokenSource.Tools, functionCall.CallId, profile, tokenizer);
+                bool nativeCall = UsesNativeToolFraming(profile.TokenizerId);
+
+                if (!nativeCall)
+                {
+                    AddText(estimates, ContextTokenSource.Tools, functionCall.CallId, profile, tokenizer);
+                }
+
                 AddText(estimates, ContextTokenSource.Tools, functionCall.Name, profile, tokenizer);
                 AddText(
                     estimates,
@@ -758,21 +835,30 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
                     profile,
                     tokenizer,
                     forceEstimated: true);
-                // Qwen emits XML tags around every named tool argument.
-                long argumentFraming = profile.TokenizerId == OllamaQwenTokenizer.EncodingId
-                    ? 12L * (functionCall.Arguments?.Count ?? 0)
-                    : 0L;
+                // The native renderer keeps transport correlation IDs outside the prompt.
+                int argumentCount = functionCall.Arguments?.Count ?? 0;
+
+                long framing = nativeCall
+                    ? NativeToolCallFramingTokens + (long)NativeToolParameterFramingTokens * argumentCount
+                        + EstimateNativeToolArgumentEscaping(functionCall)
+                    : profile.PerToolOverheadTokens + (IsInstalledOllamaProfile(profile) ? 12L * argumentCount : 0L);
 
                 Add(
                     estimates,
                     ContextTokenSource.ProviderFraming,
-                    profile.PerToolOverheadTokens + argumentFraming,
+                    framing,
                     TokenEstimateClassification.Estimated,
                     profile.Confidence);
                 return;
 
             case FunctionResultContent functionResult:
-                AddText(estimates, ContextTokenSource.Tools, functionResult.CallId, profile, tokenizer);
+                bool nativeResult = UsesNativeToolFraming(profile.TokenizerId);
+
+                if (!nativeResult)
+                {
+                    AddText(estimates, ContextTokenSource.Tools, functionResult.CallId, profile, tokenizer);
+                }
+
                 AddText(
                     estimates,
                     ContextTokenSource.Tools,
@@ -783,7 +869,7 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
                 Add(
                     estimates,
                     ContextTokenSource.ProviderFraming,
-                    profile.PerToolOverheadTokens,
+                    nativeResult ? NativeToolResultFramingTokens : profile.PerToolOverheadTokens,
                     TokenEstimateClassification.Estimated,
                     profile.Confidence);
                 return;

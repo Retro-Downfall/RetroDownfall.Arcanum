@@ -3120,6 +3120,88 @@ public sealed partial class BackupRestoreServiceTests : IDisposable
             static phase => phase.Phase == BackupRestorePhase.SafetyPoint);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_pre_commit_failure_reports_the_published_safety_backup_without_replacing_the_live_database(
+        bool createSafetyBackup)
+    {
+        Fixture fixture = await CreateFixtureAsync();
+
+        string archive = await fixture.CreateBackupAsync("pre-commit-source.arcbackup");
+
+        const string liveTitle = "Only in the live installation";
+
+        await using (SqliteConnection connection = await BackupRestoreDatabaseWorker.OpenAsync(
+            fixture.DatabasePath, fixture.GrimoireSecret, readOnly: false, CancellationToken.None))
+        {
+            await using SqliteCommand command = connection.CreateCommand();
+
+            command.CommandText = "UPDATE Sessions SET Title = $title WHERE Id = $id;";
+
+            command.Parameters.AddWithValue("$title", liveTitle);
+
+            command.Parameters.AddWithValue("$id", Fixture.SessionId);
+
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        }
+
+        BackupRestoreServiceOptions options = new()
+        {
+            BeforePhaseForTests = phase =>
+            {
+                if (phase == BackupRestorePhase.Commit)
+                {
+                    throw new UnauthorizedAccessException("Fixture refusal before installation swap.");
+                }
+            },
+        };
+
+        BackupRestoreResult result = await Restore(
+                new RecordingSecretStore { GrimoireSecret = fixture.GrimoireSecret },
+                options,
+                safetyBackups: fixture.BackupService)
+            .RestoreAsync(
+                new BackupRestoreRequest(archive, Confirmed: true, CreateSafetyBackup: createSafetyBackup),
+                Passphrase.AsMemory(),
+                CancellationToken.None);
+
+        Assert.Equal(BackupRestoreStatus.Rejected, result.Status);
+
+        BackupVerifyIssue issue = Assert.Single(result.Issues);
+
+        Assert.Equal("backup.restore_failed", issue.Code);
+
+        Assert.Contains(nameof(UnauthorizedAccessException), issue.Message, StringComparison.Ordinal);
+
+        Assert.DoesNotContain(result.Phases, phase => phase.Phase == BackupRestorePhase.Commit);
+
+        await using (SqliteConnection connection = await OpenRestoredAsync(fixture.GrimoireSecret))
+        {
+            Assert.Equal(liveTitle, await ScalarAsync(connection, "SELECT Title FROM Sessions;"));
+        }
+
+        if (createSafetyBackup)
+        {
+            Assert.Contains(result.Phases, phase => phase.Phase == BackupRestorePhase.SafetyPoint);
+
+            string safety = Assert.IsType<string>(result.SafetyBackupPath);
+
+            Assert.NotEqual(archive, safety);
+
+            BackupVerifyResult verified = await fixture.BackupService.VerifyAsync(
+                safety, Passphrase.AsMemory(), CancellationToken.None);
+
+            Assert.True(verified.IsValid, string.Join(", ", verified.Issues.Select(candidate => candidate.Code)));
+
+            Assert.True(verified.DatabaseReadable);
+        }
+        else
+        {
+            Assert.Null(result.SafetyBackupPath);
+        }
+    }
+
     /// <summary>
     /// The creation floor on a recovery passphrase is not a restore floor: an archive written under a
     /// shorter passphrase before the floor existed restores, safety backup included.
@@ -3653,7 +3735,9 @@ public sealed partial class BackupRestoreServiceTests : IDisposable
             Paths(),
             Codec(),
             secretStore,
-            safetyBackups is null ? null : () => safetyBackups,
+            safetyBackups is null ? null : (request, passphrase, token) => safetyBackups is BackupService physical
+                ? physical.CreateSafetyBackupAsync(request, passphrase, token)
+                : safetyBackups.CreateAsync(request, passphrase, token),
             TimeProvider.System,
             GrimoireSchemaTestInstaller.Create(),
             new MemoryErasureKeyring(new InMemoryOsCredentialStore()),

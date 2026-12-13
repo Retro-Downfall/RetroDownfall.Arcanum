@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.AI;
 using System.Text;
+using RetroDownfall.Arcanum.Infrastructure.Mcp.Protocol;
 
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
@@ -16,7 +17,13 @@ internal readonly record struct ToolLoopProgressEntry(
     string ResultText,
     TurnFailurePhase? FailurePhase = null,
     TurnEffectState? Effect = null,
-    TurnRecoveryAction? NextAction = null);
+    TurnRecoveryAction? NextAction = null,
+    NativeEditTransition? Edit = null,
+    bool? WorkspaceCheckPassed = null,
+    bool ChangedWorkspace = false,
+    bool CanRecheckAfterEdit = false);
+
+internal readonly record struct NativeEditTransition(string Digest, string InverseDigest);
 
 /// <summary>
 /// Detects repetition in the last eight completed tool rounds. An exact host-owned message witness
@@ -47,6 +54,10 @@ internal sealed class ToolLoopProgressDetector
     private int _nextSlot;
 
     private int _completedRounds;
+
+    private string? _restoredCheckRequest;
+
+    private int _freshEditOrdinal;
 
     private int _evictedExchanges;
 
@@ -107,7 +118,10 @@ internal sealed class ToolLoopProgressDetector
 
     /// <summary>Preserves equality within this turn without retaining protected text or a stable digest.</summary>
     public ToolLoopProgressEntry CreateEntry(string toolName, string argumentsJson, string resultText, bool protect,
-        TurnFailureEvidence? failure = null)
+        TurnFailureEvidence? failure = null,
+        IReadOnlyList<WorkspaceMutationFact>? mutations = null,
+        bool? workspaceCheckPassed = null,
+        bool completedObservation = false)
     {
         argumentsJson = CanonicalArguments(argumentsJson);
 
@@ -125,9 +139,61 @@ internal sealed class ToolLoopProgressDetector
             argumentsJson = Protect(argumentsJson);
 
             resultText = Protect(resultText);
+
+            return new(toolName, argumentsJson, resultText, failure?.Phase, failure?.Effect, failure?.NextAction);
         }
 
-        return new(toolName, argumentsJson, resultText, failure?.Phase, failure?.Effect, failure?.NextAction);
+        NativeEditTransition? edit = null;
+
+        bool changedWorkspace = toolName == "edit_file" && failure is null
+            && mutations is [{ Operation: WorkspaceMutationOperation.Edit, RelativePath: var path }]
+            && TryReadEditTransition(path, argumentsJson, out edit);
+
+        bool canRecheckAfterEdit = completedObservation
+            && (failure is null || workspaceCheckPassed.HasValue)
+            && (mutations is null or { Count: 0 });
+
+        return new(toolName, argumentsJson, resultText, failure?.Phase, failure?.Effect, failure?.NextAction,
+            edit, workspaceCheckPassed, changedWorkspace, canRecheckAfterEdit);
+    }
+
+    private static bool TryReadEditTransition(string path, string arguments, out NativeEditTransition? transition)
+    {
+        transition = null;
+
+        ReplaceTextBlockParams? edit;
+
+        try
+        {
+            edit = JsonSerializer.Deserialize(arguments, McpJsonSerializerContext.Default.ReplaceTextBlockParams);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        if (edit is not { ExactSearchText.Length: > 0, ReplacementText: not null }
+            || string.Equals(edit.ExactSearchText, edit.ReplacementText, StringComparison.Ordinal))
+            return false;
+
+        if (edit is { ReplacementText.Length: > 0, ReplaceAll: not true })
+        {
+            transition = new(EditDigest(path, edit.ExactSearchText, edit.ReplacementText),
+                EditDigest(path, edit.ReplacementText, edit.ExactSearchText));
+        }
+
+        return true;
+    }
+
+    private static string EditDigest(string path, string from, string to)
+    {
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+
+        AppendString(hash, path);
+        AppendString(hash, from);
+        AppendString(hash, to);
+
+        return Convert.ToHexString(hash.GetHashAndReset());
     }
 
     private static string CanonicalArguments(string json)
@@ -165,6 +231,8 @@ internal sealed class ToolLoopProgressDetector
         bool repeated = false;
         bool allEvidenceEvicted = true;
         bool reacquisitionUsed = false;
+        bool restorationUsed = false;
+        RoundEvidence? latestMatch = null;
 
         foreach (RoundEvidence? previous in _recentRounds)
         {
@@ -173,6 +241,9 @@ internal sealed class ToolLoopProgressDetector
                 repeated = true;
                 allEvidenceEvicted &= previous.EvidenceEvicted;
                 reacquisitionUsed |= previous.ReacquisitionUsed;
+                restorationUsed |= previous.RestorationUsed;
+
+                if (latestMatch is null || previous.Ordinal > latestMatch.Ordinal) latestMatch = previous;
             }
         }
 
@@ -193,12 +264,41 @@ internal sealed class ToolLoopProgressDetector
 
         _completedRounds = Increment(_completedRounds);
 
+        ToolLoopProgressEntry single = entries.Count == 1 ? entries[0] : default;
+
+        // A successful check against changed source can return exactly the earlier summary.
+        // Only a new, host-proved edit makes the immediately following recheck fresh.
+        bool rechecking = _protectedKey is null && single.CanRecheckAfterEdit && latestMatch is not null
+            && latestMatch.Ordinal < _freshEditOrdinal && _freshEditOrdinal == _completedRounds - 1;
+
+        _freshEditOrdinal = !repeated && single.ChangedWorkspace ? _completedRounds : 0;
+
+        string? checkRequest = single.WorkspaceCheckPassed.HasValue
+            ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(single.ArgumentsJson)))
+            : null;
+
+        bool confirming = checkRequest is not null && checkRequest == _restoredCheckRequest;
+
+        _restoredCheckRequest = latestMatch is not null && !reacquiring && !restorationUsed
+            && single.Edit is { } edit && latestMatch.Edit == edit
+            ? FindRestoredCheckRequest(latestMatch.Ordinal, edit)
+            : null;
+
+        bool restoring = _restoredCheckRequest is not null;
+
         int diagnostics = 0;
 
         foreach (ToolLoopProgressEntry entry in entries)
             diagnostics |= DiagnosticFlag(entry.ToolName);
 
-        RoundEvidence current = new(fingerprint, _completedRounds, diagnostics) { ReacquisitionUsed = reacquisitionUsed || reacquiring };
+        RoundEvidence current = new(fingerprint, _completedRounds, diagnostics)
+        {
+            ReacquisitionUsed = reacquisitionUsed || reacquiring,
+            RestorationUsed = restorationUsed || restoring,
+            Edit = single.Edit,
+            CheckRequest = checkRequest,
+            CheckPassed = single.WorkspaceCheckPassed,
+        };
         _recentRounds[_nextSlot] = current;
         _nextSlot = (_nextSlot + 1) % RecentRoundWindow;
 
@@ -211,12 +311,34 @@ internal sealed class ToolLoopProgressDetector
             }
         }
 
-        bool stopped = repeated && !reacquiring;
+        bool stopped = repeated && !reacquiring && !restoring && !confirming && !rechecking;
 
         if (stopped && _protectedKey is null)
             RepeatedSignature = Convert.ToHexString(fingerprint.AsSpan(0, 8));
 
         return stopped;
+    }
+
+    private string? FindRestoredCheckRequest(int earlierEdit, NativeEditTransition edit)
+    {
+        // An identical committed edit can return to a verified state after an inverse edit
+        // changed the result of the same check. Let the caller observe that state again once.
+        RoundEvidence? inverse = _recentRounds.OfType<RoundEvidence>()
+            .Where(round => round.Ordinal > earlierEdit && round.Edit?.Digest == edit.InverseDigest)
+            .MaxBy(round => round.Ordinal);
+
+        if (inverse is null) return null;
+
+        RoundEvidence? latestCheck = _recentRounds.OfType<RoundEvidence>()
+            .Where(round => round.Ordinal > inverse.Ordinal && round.CheckRequest is not null)
+            .MaxBy(round => round.Ordinal);
+
+        if (latestCheck is not { CheckPassed: false, CheckRequest: { } request }) return null;
+
+        return _recentRounds.Any(round => round is { CheckPassed: true } && round.CheckRequest == request
+            && round.Ordinal > earlierEdit && round.Ordinal < inverse.Ordinal)
+            ? request
+            : null;
     }
 
     internal ChatMessage? EnsureTrimNotice(List<ChatMessage> messages)
@@ -281,6 +403,10 @@ internal sealed class ToolLoopProgressDetector
         internal int Diagnostics { get; } = diagnostics;
         internal bool EvidenceEvicted { get; set; }
         internal bool ReacquisitionUsed { get; set; }
+        internal bool RestorationUsed { get; init; }
+        internal NativeEditTransition? Edit { get; init; }
+        internal string? CheckRequest { get; init; }
+        internal bool? CheckPassed { get; init; }
     }
 
     private static byte[] ComputeFingerprint(

@@ -74,6 +74,50 @@ public sealed class FullInstallationResetCampaignSchemaReadinessTests
 
     }
 
+    [Fact]
+    public async Task Exact_core42_can_resume_an_authenticated_reset_without_marker_absence()
+    {
+        await using CovenantSchemaScratchDatabase database = await ExactAsync();
+
+        // Restore the sole physical difference between Core42 and Core43 in this disposable catalog.
+        await database.ExecuteAsync("ALTER TABLE campaign_path_identities DROP COLUMN MarkerExpected;", Token);
+
+        CatalogSnapshot before = await CatalogSnapshot.CaptureAsync(database, Token);
+
+        FullInstallationResetCampaignSchemaReadiness readiness = Readiness();
+
+        AssertRefused(await readiness.RequireExactAsync(database.Connection, Token));
+
+        AssertRefused(await readiness.RequireExactForAuthenticatedResumeAsync(database.Connection, hasRecordedMarkerAbsence: true, Token));
+
+        Result legacy = await readiness.RequireExactForAuthenticatedResumeAsync(database.Connection, hasRecordedMarkerAbsence: false, Token);
+
+        Assert.True(legacy.IsSuccess, legacy.IsFailure ? legacy.Error.Message : null);
+
+        (await CatalogSnapshot.CaptureAsync(database, Token)).AssertUnchangedFrom(before);
+
+        await database.ExecuteAsync("ALTER TABLE campaign_path_identities ADD COLUMN DriftColumn TEXT;", Token);
+
+        AssertRefused(await readiness.RequireExactForAuthenticatedResumeAsync(database.Connection, hasRecordedMarkerAbsence: false, Token));
+    }
+
+    [Fact]
+    public async Task Campaign_marker_expectation_transition_converges_from_core42_to_the_current_catalog()
+    {
+        await using CovenantSchemaScratchDatabase database = await ExactAsync();
+
+        await database.ExecuteAsync("ALTER TABLE campaign_path_identities DROP COLUMN MarkerExpected;", Token);
+
+        GrimoireSchemaTransitionStatementResource migration = Assert.Single(GrimoireSchemaCatalog.TransitionStatements,
+            static statement => statement.TransactionTier == GrimoireSchemaTransactionTier.Core && statement.ToVersion == 43);
+
+        await database.ExecuteAsync(migration.Sql, Token);
+
+        Result current = await Readiness().RequireExactAsync(database.Connection, Token);
+
+        Assert.True(current.IsSuccess, current.IsFailure ? current.Error.Message : null);
+    }
+
     /// <summary>
     /// The predecessor shape: an installation whose core tier predates the kind-four cleanup
     /// objects entirely. It is refused rather than migrated, because this repository has no

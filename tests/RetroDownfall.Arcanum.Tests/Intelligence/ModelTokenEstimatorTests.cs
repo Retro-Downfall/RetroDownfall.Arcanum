@@ -15,6 +15,208 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 [Trait("Suite", "Dci")]
 public sealed class ModelTokenEstimatorTests
 {
+    private const string OrnithModel = "ornith1.5:122b";
+
+    private const string OrnithDigest = "f0df8c3e9efc1c5a583b03d4885a55a9695fef5a96e5eebca1e6abeb65ae3e0a";
+
+    [SkippableFact]
+    public void EstimateContext_QualifiedOrnithKeepsToolEvidenceUntilThePhysicalBoundary()
+    {
+        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_TOKENIZER") == "1",
+            "Set ARCANUM_TEST_OLLAMA_TOKENIZER=1 to qualify the actual installed Ollama tokenizer bundle.");
+
+        ProviderSettings provider = OrnithProvider();
+        ModelTokenEstimator estimator = CreateEstimator();
+
+        List<ChatMessage> messages = [new(ChatRole.User, "Inspect the editor source and explain the deletion behavior.")];
+
+        string response = string.Concat(Enumerable.Repeat(
+            "    cursor.movePosition(QTextCursor.MoveOperation.PreviousWord, QTextCursor.MoveMode.KeepAnchor)\n", 96));
+
+        for (int index = 0; index < 32; index++)
+        {
+            string id = $"record_call_{index:D4}";
+
+            messages.Add(new(ChatRole.Assistant, [new FunctionCallContent(id, "read_file",
+                new Dictionary<string, object?> { ["path"] = $"src/editor{index}.py" })]));
+
+            messages.Add(new(ChatRole.Tool, [new FunctionResultContent(id, response)]));
+        }
+
+        ModelTokenizationRequest request = new(provider, OrnithModel, messages, new ChatOptions(), 1_024, 0);
+
+        ContextTokenBreakdown beforeBoundary = estimator.EstimateContext(request);
+
+        Assert.True(TurnContextGuards.CheckContextBudget(beforeBoundary, provider.ContextWindowLimit).IsSuccess,
+            $"The retained tool history was estimated at {beforeBoundary.TotalTokens:N0} tokens.");
+        Assert.Equal(ModelTokenizationProfileType.CalibratedApproximation, beforeBoundary.Profile.Type);
+        Assert.InRange(beforeBoundary.InputTokens, 40_000, 100_000);
+
+        ContextTokenBreakdown unverified = estimator.EstimateContext(request with
+        {
+            Provider = provider with { LoadedOllamaModel = new(OrnithModel, new string('0', 64)) },
+        });
+
+        Assert.True(unverified.Profile.UsesUtf8ByteFloor);
+        Assert.True(TurnContextGuards.CheckContextBudget(unverified, provider.ContextWindowLimit).IsFailure);
+
+        messages.Add(new(ChatRole.User, new string('9', 224_000)));
+
+        ContextTokenBreakdown beyondBoundary = estimator.EstimateContext(request);
+
+        Assert.True(TurnContextGuards.CheckContextBudget(beyondBoundary, provider.ContextWindowLimit).IsFailure);
+        Assert.Equal(1_024, beyondBoundary.ReservedAnswerTokens);
+    }
+
+    [SkippableTheory]
+    [InlineData(false, 7957, 10_000)]
+    [InlineData(true, 41_062, 49_500)]
+    public void EstimateContext_OrnithFramingCoversObservedOllamaPromptTokens(
+        bool parallelCalls,
+        int observedPromptTokens,
+        int maximumEstimate)
+    {
+        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_TOKENIZER") == "1",
+            "Set ARCANUM_TEST_OLLAMA_TOKENIZER=1 to qualify the actual installed Ollama tokenizer bundle.");
+
+        // Measured through Ollama 0.40.21's OpenAI-compatible endpoint, with one completion token.
+        const string SequentialLine = "    var label = string.Join(\", \", items) + \" café e\u0301 😀\";\n";
+        const string ParallelLine = "  data = flatten({\"origin\": [left, right], \"limit\": 64})  # 𐐀字 café\n";
+
+        List<ChatMessage> messages =
+        [
+            new(ChatRole.System, "Review the synthetic fixture and answer with one short word."),
+            new(ChatRole.User, "Which component owns the synthetic change?"),
+        ];
+
+        string result = parallelCalls
+            ? string.Concat(Enumerable.Repeat(ParallelLine, 700))
+            : string.Concat(Enumerable.Repeat(SequentialLine, 145));
+
+        List<AIContent> calls = [];
+        List<ChatMessage> results = [];
+
+        for (int index = 0; index < (parallelCalls ? 2 : 3); index++)
+        {
+            using JsonDocument arguments = JsonDocument.Parse(
+                $$$"""{"name":"Source-{{{index}}}","options":{"escaped":"<>&\u2028\u2029","labels":["a","b","café"]}}""");
+
+            string id = $"fixture_{index}";
+
+            FunctionCallContent call = new(id, "read_example",
+                new Dictionary<string, object?> { ["part"] = arguments.RootElement.Clone() });
+
+            ChatMessage observation = new(ChatRole.Tool, [new FunctionResultContent(id, result)]);
+
+            if (parallelCalls)
+            {
+                calls.Add(call);
+                results.Add(observation);
+            }
+            else
+            {
+                messages.Add(new(ChatRole.Assistant, [call]));
+                messages.Add(observation);
+            }
+        }
+
+        if (parallelCalls)
+        {
+            messages.Add(new(ChatRole.Assistant, calls));
+            messages.AddRange(results);
+        }
+
+        using JsonDocument schema = JsonDocument.Parse(
+            """{"type":"object","properties":{"part":{"type":"object","properties":{"name":{"type":"string"}}}},"required":["part"]}""");
+
+        ChatOptions options = new() { Tools = [new OrnithFixtureReadFunction(schema.RootElement)] };
+        ModelTokenEstimator estimator = CreateEstimator();
+        ModelTokenizationRequest request = new(OrnithProvider(), OrnithModel, messages, options, 0, 0);
+        ContextTokenBreakdown breakdown = estimator.EstimateContext(request);
+
+        Assert.Equal(OllamaQwenTokenizer.OrnithEncodingId, breakdown.Profile.TokenizerId);
+        Assert.InRange(breakdown.InputTokens, observedPromptTokens, maximumEstimate);
+
+        messages.Add(new(ChatRole.Assistant, [new FunctionCallContent("fixture_unsupported", "read_example",
+            new Dictionary<string, object?> { ["part"] = new { name = "Source" } })]));
+
+        Assert.True(estimator.ResolveEffectiveProfile(request).UsesUtf8ByteFloor);
+    }
+
+    private static ProviderSettings OrnithProvider() => Provider(OrnithModel) with
+    {
+        Endpoint = "http://127.0.0.1:11434/v1",
+        LocalRuntimeId = "local-ollama",
+        LoadedOllamaModel = new(OrnithModel, OrnithDigest),
+        ContextWindowLimit = 262_144,
+    };
+
+    private sealed class OrnithFixtureReadFunction(JsonElement schema) : AIFunction
+    {
+        public override string Name => "read_example";
+
+        public override string Description => "Read a synthetic source example.";
+
+        public override JsonElement JsonSchema => schema;
+
+        protected override ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+
+    [SkippableFact]
+    public void EstimateContext_QualifiedGgufToolHistoryFitsBeforeThePhysicalBoundary()
+    {
+        const string Model = "Qwen3.8-Flash-Next-Abliterated:125b";
+
+        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_TOKENIZER") == "1",
+            "Set ARCANUM_TEST_OLLAMA_TOKENIZER=1 to qualify the actual installed Ollama tokenizer bundle.");
+
+        InferenceTokenizerResolver resolver = new(NullLogger<InferenceTokenizerResolver>.Instance);
+
+        string digest = Assert.IsType<string>(resolver.FindQualifiedOllamaManifestDigest(Model));
+
+        ProviderSettings provider = Provider(Model) with
+        {
+            Endpoint = "http://127.0.0.1:11434/v1",
+            LocalRuntimeId = "local-ollama",
+            LoadedOllamaModel = new(Model, digest),
+            ContextWindowLimit = 262_144,
+        };
+
+        ModelTokenEstimator estimator = new(resolver);
+
+        List<ChatMessage> messages = [new(ChatRole.User, "Inspect the returned counters and report their total.")];
+
+        // Qwen's numeric pre-tokenizer emits one token per digit. This supplies 168,750
+        // tokens of tool output before the arguments, tool framing, and answer reserve.
+        string response = new('7', 750);
+
+        for (int index = 0; index < 225; index++)
+        {
+            string id = $"record_call_{index:D4}";
+
+            messages.Add(new(ChatRole.Assistant, [new FunctionCallContent(id, "read_file",
+                new Dictionary<string, object?> { ["relativePath"] = $"records/{index}.txt", ["startLine"] = 1, ["endLine"] = 2 })]));
+
+            messages.Add(new(ChatRole.Tool, [new FunctionResultContent(id, response)]));
+        }
+
+        ModelTokenizationRequest request = new(provider, Model, messages, new ChatOptions(), 1_024, 0);
+
+        ContextTokenBreakdown beforeBoundary = estimator.EstimateContext(request);
+
+        Assert.Equal(OllamaQwenTokenizer.GgufEncodingId, beforeBoundary.Profile.TokenizerId);
+        Assert.True(TurnContextGuards.CheckContextBudget(beforeBoundary, provider.ContextWindowLimit).IsSuccess,
+            $"The known tool history was estimated at {beforeBoundary.TotalTokens:N0} tokens and would lose its cached prefix.");
+
+        messages.Add(new(ChatRole.User, new string('9', 100_000)));
+
+        ContextTokenBreakdown beyondBoundary = estimator.EstimateContext(request);
+
+        Assert.True(TurnContextGuards.CheckContextBudget(beyondBoundary, provider.ContextWindowLimit).IsFailure);
+        Assert.Equal(1_024, beyondBoundary.ReservedAnswerTokens);
+    }
+
     [SkippableFact]
     public async Task EstimateContext_VerifiedOllamaTokenizer_RetainsCodingEvidenceWithinConfiguredWindow()
     {
@@ -75,6 +277,60 @@ public sealed class ModelTokenEstimatorTests
 
         Assert.Equal(ModelTokenizationProfileType.CalibratedApproximation, breakdown.Profile.Type);
         Assert.False(breakdown.Profile.UsesUtf8ByteFloor);
+        if (model == "Qwen3.8-Flash-Next-Abliterated:125b")
+        {
+            Assert.Equal(OllamaQwenTokenizer.GgufEncodingId, breakdown.Profile.TokenizerId);
+            Assert.Equal(25, breakdown.Profile.SafetyMarginPercent);
+            Assert.Null(resolver.FindQualifiedOllamaManifestDigest(model.ToLowerInvariant()));
+
+            const string Unicode = "café e\u0301 🙂";
+            TokenEstimate unicode = estimator.EstimateText(qualified.Provider, model, Unicode);
+            Assert.Equal(System.Text.Encoding.UTF8.GetByteCount(Unicode), unicode.TokenCount - unicode.SafetyMarginTokens);
+
+            using JsonDocument asciiArgument = JsonDocument.Parse("""{"items":["abc"]}""");
+            using JsonDocument escapedArgument = JsonDocument.Parse("{\"items\":[\"<>&\u2028\u2029\"]}");
+
+            ContextTokenBreakdown WithArgument(object argument)
+            {
+                Dictionary<string, object?> args = new() { ["input"] = argument };
+                ChatMessage[] withArgument =
+                [
+                    messages[0],
+                    new(ChatRole.Assistant, [new FunctionCallContent("read-1", "read_file", args)]),
+                    messages[2],
+                ];
+
+                return estimator.EstimateContext(request with { Messages = withArgument });
+            }
+
+            int ArgumentFraming(object argument) => WithArgument(argument).Source(ContextTokenSource.ProviderFraming).TokenCount;
+
+            Assert.Equal(21, ArgumentFraming(escapedArgument.RootElement) - ArgumentFraming(asciiArgument.RootElement));
+            Assert.Equal(ArgumentFraming("abc"), ArgumentFraming("<>&\u2028\u2029"));
+            Assert.True(WithArgument(new { Unsupported = true }).Profile.UsesUtf8ByteFloor);
+
+            ChatMessage[] mixedMessages =
+            [
+                messages[0],
+                messages[1],
+                new(ChatRole.Tool, [new FunctionResultContent("read-1", codingEvidence + "// café\n")]),
+            ];
+
+            ContextTokenBreakdown mixed = estimator.EstimateContext(request with { Messages = mixedMessages });
+            Assert.True(TurnContextGuards.CheckContextBudget(mixed, provider.ContextWindowLimit).IsSuccess,
+                $"One accented comment increased the coding exchange to {mixed.TotalTokens:N0} tokens.");
+            Assert.InRange(mixed.ToolExchangeTokens - breakdown.ToolExchangeTokens, 1, 16);
+            Assert.InRange(mixed.SafetyMarginTokens - breakdown.SafetyMarginTokens, 0, 5);
+
+            ObservedOllamaRuntime versionDrift = new(model, manifestDigest, version: "0.40.22");
+            using ChatClientLease drifted = await Factory(new([versionDrift])).ResolveClientAsync(model, CancellationToken.None);
+            Assert.True(estimator.EstimateContext(request with { Provider = drifted.Provider }).Profile.UsesUtf8ByteFloor);
+        }
+        else
+        {
+            Assert.Equal(OllamaQwenTokenizer.EncodingId, breakdown.Profile.TokenizerId);
+        }
+
         Assert.Equal(32_768, breakdown.ContextWindowLimit);
         Assert.Equal(1_024, breakdown.ReservedAnswerTokens);
         Assert.True(breakdown.ToolExchangeTokens > 0);
@@ -103,7 +359,8 @@ public sealed class ModelTokenEstimatorTests
         Assert.Equal(1, equal.InspectionCount);
     }
 
-    private sealed class ObservedOllamaRuntime(string model, string? digest, bool delay = false) : ILocalRuntimeAdapter
+    private sealed class ObservedOllamaRuntime(
+        string model, string? digest, bool delay = false, string version = "0.40.21") : ILocalRuntimeAdapter
     {
         public string AdapterId => LocalRuntimeAdapterCatalog.Ollama;
 
@@ -118,7 +375,7 @@ public sealed class ModelTokenEstimatorTests
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             }
 
-            return Result<LocalRuntimeInspection>.Success(new("fixture-version", new(true, false, false),
+            return Result<LocalRuntimeInspection>.Success(new(version, new(true, false, false),
                 digest is null ? [] : [new(model, digest, null, null)]));
         }
 

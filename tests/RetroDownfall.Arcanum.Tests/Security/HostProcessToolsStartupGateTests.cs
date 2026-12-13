@@ -39,7 +39,7 @@ public sealed class HostProcessToolsStartupGateTests
     }
 
     [Fact]
-    public async Task The_escape_hatch_environment_without_a_completed_transition_blocks_startup()
+    public async Task Development_opt_in_keeps_a_clean_installation_and_its_Covenant_available()
     {
         Harness harness = Harness.Create();
 
@@ -48,22 +48,62 @@ public sealed class HostProcessToolsStartupGateTests
         Result<HostProcessToolsStartupDecision> result = await harness.Gate
             .ClassifyAndPublishAsync(CancellationToken.None);
 
-        Assert.True(result.IsFailure);
+        Assert.True(result.IsSuccess);
 
-        Assert.Equal(ErrorCodes.Covenant.HostToolsTransitionRequired, result.Error.Code);
+        Assert.Equal(HostProcessToolsMarkerPairDisposition.Clean, result.Value.Disposition);
 
-        Assert.Contains(
-            HostProcessToolsStartupGate.EscapeHatchRemediation,
-            result.Error.Message,
-            StringComparison.Ordinal);
+        Assert.True(harness.Policy.CovenantPermitted);
 
-        Assert.False(harness.Policy.CovenantPermitted);
+        Assert.False(harness.Policy.HostProcessToolsPermitted);
+    }
 
-        // The blocker is what lets the host tell "clean but armed" apart from "evidence disagrees":
-        // only the first is survivable, and only the first has a remedy the operator can act on.
-        Assert.Equal(
-            HostProcessToolsStartupBlocker.EscapeHatchWithoutTransition,
-            harness.Policy.Blocker);
+    [Theory]
+    [InlineData(ArcanumEdition.Development, true, true)]
+    [InlineData(ArcanumEdition.Development, false, false)]
+    [InlineData(ArcanumEdition.Local, true, false)]
+    public async Task Unrestricted_tools_suspend_Covenant_for_this_start_only(
+        ArcanumEdition edition,
+        bool environmentOptIn,
+        bool unrestricted)
+    {
+        Harness harness = Harness.Create(allowUnrestrictedTools: true);
+
+        HostProcessToolsAuthorityRow original = harness.Authority.Row;
+
+        harness.Environment.Edition = edition;
+
+        harness.Environment.EscapeHatchOptIn = environmentOptIn;
+
+        harness.Environment.UnrestrictedToolsOptIn = true;
+
+        Result<HostProcessToolsStartupDecision> result = await harness.Gate.ClassifyAndPublishAsync(CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+
+        Assert.Equal(HostProcessToolsMarkerPairDisposition.Clean, result.Value.Disposition);
+
+        Assert.Equal(unrestricted, harness.Policy.UnrestrictedToolsPermitted);
+
+        Assert.Equal(!unrestricted, harness.Policy.CovenantPermitted);
+
+        Assert.False(harness.Policy.HostProcessToolsPermitted);
+
+        Assert.Equal(original, harness.Authority.Row);
+
+        Assert.Equal(HostProcessToolsMarkerReadStatus.Absent, harness.Markers.Read().Status);
+
+        HostProcessToolsRuntimePolicy next = new();
+
+        harness.Environment.UnrestrictedToolsOptIn = false;
+
+        HostProcessToolsStartupGate restarted = new(harness.Markers, harness.Authority, harness.Environment,
+            new HostProcessToolsMarkerPairJoiner(), next, allowUnrestrictedTools: true);
+
+        Assert.True((await restarted.ClassifyAndPublishAsync(CancellationToken.None)).IsSuccess);
+
+        Assert.True(next.CovenantPermitted);
+
+        Assert.False(next.UnrestrictedToolsPermitted);
     }
 
     [Fact]
@@ -333,61 +373,12 @@ public sealed class HostProcessToolsStartupGateTests
         Assert.Contains("Grimoire", invalid.Error.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The denial a tool call hands back has to describe the process the operator is actually in.
-    /// </summary>
-    /// <remarks>
-    /// <see cref="HostProcessToolPolicy.DeniedMessage"/> used to tell them that setting Development
-    /// edition plus <c>ARCANUM_ALLOW_HOST_PROCESS_TOOLS</c> enables these tools and that
-    /// <c>GET /api/health</c> would then report Degraded. Both became the startup gate's decision.
-    /// On an installation with no completed transition that exact pair is what the gate refuses to
-    /// start on - asserted here through the gate's own entry point rather than assumed - so the
-    /// message was directing the operator into the one state that stops their host, and promising a
-    /// health status only the permitted path ever produces. The remedy it gives now is the gate's
-    /// own, held to the same sentence so the two cannot drift apart.
-    /// </remarks>
     [Fact]
-    public async Task The_tool_denial_gives_the_same_remedy_the_startup_gate_gives()
+    public void Tool_denials_distinguish_the_required_sandbox_from_the_legacy_transition()
     {
-        const string Remedy =
-            "Clear the ARCANUM_ALLOW_HOST_PROCESS_TOOLS environment variable and start the host again.";
+        Assert.Contains("completed offline host-process-tools transition", HostProcessToolPolicy.DeniedMessage, StringComparison.Ordinal);
 
-        Harness harness = Harness.Create();
-
-        harness.Environment.EscapeHatchOptIn = true;
-
-        Result<HostProcessToolsStartupDecision> blocked = await harness.Gate
-            .ClassifyAndPublishAsync(CancellationToken.None);
-
-        // The premise: the pair the old denial called the way to turn these tools on is the pair
-        // this gate refuses to start with, and it publishes that refusal rather than permitting.
-        Assert.True(blocked.IsFailure);
-
-        Assert.True(harness.Policy.IsPublished);
-
-        Assert.False(harness.Policy.HostProcessToolsPermitted);
-
-        Assert.EndsWith(Remedy, HostProcessToolsStartupGate.EscapeHatchRemediation, StringComparison.Ordinal);
-
-        Assert.Contains(
-            HostProcessToolsStartupGate.EscapeHatchRemediation,
-            blocked.Error.Message,
-            StringComparison.Ordinal);
-
-        // The denial an operator reads from a refused tool call has to end on that same remedy.
-        Assert.EndsWith(Remedy, HostProcessToolPolicy.DeniedMessage, StringComparison.Ordinal);
-
-        // It may not offer the pair as a way to enable anything, and it may not promise a health
-        // status that only the permitted path produces.
-        Assert.DoesNotContain(
-            "to enable",
-            HostProcessToolPolicy.DeniedMessage,
-            StringComparison.OrdinalIgnoreCase);
-
-        Assert.DoesNotContain(
-            "Degraded",
-            HostProcessToolPolicy.DeniedMessage,
-            StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("applied OS sandbox", HostProcessToolPolicy.CommandDeniedMessage, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -450,14 +441,6 @@ public sealed class HostProcessToolsStartupGateTests
     private static async Task<IReadOnlyList<string>> RefusalMessagesAsync()
     {
         List<string> messages = [];
-
-        Harness escapeHatch = Harness.Create();
-
-        escapeHatch.Environment.EscapeHatchOptIn = true;
-
-        messages.Add(RefusalMessage(
-            await escapeHatch.Gate.ClassifyAndPublishAsync(CancellationToken.None),
-            HostProcessToolsStartupGate.EscapeHatchRemediation));
 
         Harness pending = Harness.Create();
 
@@ -580,7 +563,7 @@ public sealed class HostProcessToolsStartupGateTests
 
         internal HostProcessToolsRuntimePolicy Policy { get; }
 
-        internal static Harness Create()
+        internal static Harness Create(bool allowUnrestrictedTools = false)
         {
             CountingHostProcessToolsAuthorityStore authority = new();
 
@@ -600,7 +583,8 @@ public sealed class HostProcessToolsStartupGateTests
                 authority,
                 environment,
                 new HostProcessToolsMarkerPairJoiner(),
-                policy);
+                policy,
+                allowUnrestrictedTools);
 
             return new Harness(gate, authority, markers, environment, policy);
         }

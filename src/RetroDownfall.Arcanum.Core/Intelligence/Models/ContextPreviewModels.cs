@@ -47,7 +47,10 @@ public sealed record ContextPreviewRequest(
 
     float? PresencePenalty = null,
 
-    float? FrequencyPenalty = null);
+    float? FrequencyPenalty = null,
+
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool VerifyCodingChanges = false);
 
 public sealed record ContextPreviewTool(
 

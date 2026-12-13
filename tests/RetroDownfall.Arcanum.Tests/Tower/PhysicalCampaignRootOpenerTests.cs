@@ -64,6 +64,28 @@ public sealed class PhysicalCampaignRootOpenerTests : IDisposable
     }
 
     [Fact]
+    public void Replacing_the_marker_directory_during_absence_proof_is_refused()
+    {
+        string markerDirectory = Directory.CreateDirectory(Path.Combine(_root, ".arcanum")).FullName;
+
+        Assert.True(FileHandleIdentityInterop.TryOpenDirectoryMetadata(_root, out SafeFileHandle root, out _));
+
+        using (root)
+        {
+            _opener.BeforeMarkerChildOpenForTests = () =>
+            {
+                Directory.Move(markerDirectory, markerDirectory + "-moved");
+
+                Directory.CreateDirectory(markerDirectory);
+
+                File.WriteAllText(Path.Combine(markerDirectory, "campaign-root.marker"), "competing marker");
+            };
+
+            Assert.False(_opener.IsMarkerAbsent(root));
+        }
+    }
+
+    [Fact]
     public void A_regular_file_invalid_or_disposed_handle_cannot_derive_a_directory_identity()
     {
         string file = Path.Combine(_root, "regular-file.txt");
@@ -173,6 +195,65 @@ public sealed class PhysicalCampaignRootOpenerTests : IDisposable
         // The no-follow query returns the link itself, which is not a directory, so the link
         // contributes no candidate at all rather than borrowing the target's registration.
         Assert.Empty(_opener.EnumerateAncestorIdentities(link));
+    }
+
+    [SkippableFact]
+    public void Resolving_an_ancestor_alias_keeps_only_the_actual_physical_ancestors()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Creating a directory symlink on Windows needs elevation.");
+
+        string lexicalParent = Directory.CreateDirectory(Path.Combine(_root, "lexical-parent")).FullName;
+
+        string actualParent = Directory.CreateDirectory(Path.Combine(_root, "actual-parent")).FullName;
+
+        string actualChild = Directory.CreateDirectory(Path.Combine(actualParent, "child")).FullName;
+
+        string link = Path.Combine(lexicalParent, "link");
+
+        Directory.CreateSymbolicLink(link, actualParent);
+
+        string aliasedChild = Path.Combine(link, "child");
+
+        Assert.Null(_opener.IdentifyExact(aliasedChild));
+
+        IReadOnlyList<CampaignRootCandidate> candidates = _opener.EnumerateAncestorIdentities(
+            aliasedChild, allowSymlinkedAncestors: true);
+
+        Assert.Equal(_opener.IdentifyExact(actualChild), candidates[0].PhysicalIdentityDigest);
+
+        Assert.Equal(_opener.IdentifyExact(actualParent), candidates[1].PhysicalIdentityDigest);
+
+        Assert.DoesNotContain(candidates, candidate => candidate.PhysicalIdentityDigest == _opener.IdentifyExact(lexicalParent));
+    }
+
+    [SkippableFact]
+    public void Replacing_the_kernel_named_directory_during_alias_resolution_refuses_its_identity()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Creating a directory symlink on Windows needs elevation.");
+
+        string actualParent = Directory.CreateDirectory(Path.Combine(_root, "actual-parent")).FullName;
+
+        string actualChild = Directory.CreateDirectory(Path.Combine(actualParent, "child")).FullName;
+
+        string link = Path.Combine(_root, "link");
+
+        Directory.CreateSymbolicLink(link, actualParent);
+
+        bool replaced = false;
+
+        _opener.BeforeReopenAliasedDirectoryForTests = () =>
+        {
+            Directory.Move(actualChild, actualChild + "-moved");
+
+            Directory.CreateDirectory(actualChild);
+
+            replaced = true;
+        };
+
+        Assert.Empty(_opener.EnumerateAncestorIdentities(
+            Path.Combine(link, "child"), allowSymlinkedAncestors: true));
+
+        Assert.True(replaced);
     }
 
     [Fact]

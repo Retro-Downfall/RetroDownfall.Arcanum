@@ -124,7 +124,20 @@ public sealed partial class ArcanumInternalToolServerTests
         Assert.True((await session.CallToolAsync("read_tool_output", firstPage)).IsError);
         runtime.Status = new WorkspaceCheckExecutionStatus(true, false, "available");
 
-        string complete = await ReadCompleteCommandOutputAsync(session, handle, "diagnostics", maxBytes: 1024, toolName: "read_tool_output");
+        JsonElement defaultPageArguments = JsonSerializer.SerializeToElement(
+            new ReadCommandOutputParams { Handle = handle, Stream = "diagnostics", Offset = 0 },
+            McpJsonSerializerContext.Default.ReadCommandOutputParams);
+        McpToolsCallResultWire defaultPage = await session.CallToolAsync("read_tool_output", defaultPageArguments);
+        Assert.False(defaultPage.IsError);
+        using JsonDocument defaultPageJson = JsonDocument.Parse(Assert.Single(defaultPage.Content).Text);
+        Assert.InRange(defaultPageJson.RootElement.GetProperty("nextOffset").GetInt64(), 1021, 1024);
+
+        JsonElement aboveTransportAllocation = JsonSerializer.SerializeToElement(
+            new ReadCommandOutputParams { Handle = handle, Stream = "diagnostics", Offset = 0, MaxBytes = 65_536 },
+            McpJsonSerializerContext.Default.ReadCommandOutputParams);
+        Assert.True((await session.CallToolAsync("read_tool_output", aboveTransportAllocation)).IsError);
+
+        string complete = await ReadCompleteCommandOutputAsync(session, handle, "diagnostics", maxBytes: 4096, toolName: "read_tool_output");
         using JsonDocument archived = JsonDocument.Parse(complete);
         Assert.Equal(messages, archived.RootElement.GetProperty("diagnostics").EnumerateArray()
             .Select(diagnostic => diagnostic.GetProperty("message").GetString()));

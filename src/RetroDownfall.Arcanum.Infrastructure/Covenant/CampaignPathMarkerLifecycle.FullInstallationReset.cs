@@ -2,12 +2,14 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 
 using Microsoft.Data.Sqlite;
+using Microsoft.Win32.SafeHandles;
 
 using RetroDownfall.Arcanum.Core.Covenant;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Data.Covenant;
 using RetroDownfall.Arcanum.Infrastructure.InstallationReset;
+using RetroDownfall.Arcanum.Infrastructure.Security;
 using RetroDownfall.Arcanum.Infrastructure.Tower;
 
 using FullInstallationResetMarkerCleanupAuthority =
@@ -73,8 +75,25 @@ internal sealed partial class CampaignPathMarkerLifecycle
                 ImmutableArray.CreateBuilder<CampaignMarkerInventoryEntryV1>(
                     registered.Value.Count);
 
+            ImmutableArray<CampaignMarkerAbsenceEntryV1>.Builder absent = ImmutableArray.CreateBuilder<CampaignMarkerAbsenceEntryV1>();
+
             foreach (FullResetRegisteredRoot root in registered.Value)
             {
+                if (!root.MarkerExpected)
+                {
+                    Result<CampaignMarkerAbsenceEntryV1> observed = ProveMarkerlessRegistration(
+                        root, CampaignMarkerFailureStage.FullResetInventory, ownerOperationId, cancellationToken);
+
+                    if (observed.IsFailure)
+                    {
+                        return observed.Error;
+                    }
+
+                    absent.Add(observed.Value);
+
+                    continue;
+                }
+
                 Result<CampaignPathMarkerRootAuthority> opened = await OpenRegisteredRootExactAsync(
                     root.CampaignId,
                     root.Revision,
@@ -136,17 +155,20 @@ internal sealed partial class CampaignPathMarkerLifecycle
             }
 
             ImmutableArray<CampaignMarkerInventoryEntryV1> orderedEntries =
-                entries.MoveToImmutable();
+                entries.ToImmutable();
+
+            ImmutableArray<CampaignMarkerAbsenceEntryV1>? absentEntries = absent.Count == 0 ? null : absent.ToImmutable();
 
             Result<CovenantDigest> inventoryDigest =
-                FullInstallationResetMarkerPairResetDigests.CampaignInventory(orderedEntries);
+                FullInstallationResetMarkerPairResetDigests.CampaignInventory(orderedEntries, absentEntries);
 
             Result<CampaignPathFullInstallationResetInventory> inventory =
                 inventoryDigest.IsSuccess
                     ? CampaignPathFullInstallationResetInventory.Create(
                         ownerOperationId,
                         orderedEntries,
-                        inventoryDigest.Value)
+                        inventoryDigest.Value,
+                        absentEntries)
                     : Inert<CampaignPathFullInstallationResetInventory>(CampaignMarkerFailureStage.FullResetInventory, CampaignMarkerFailureReason.InventoryInvalid, ownerOperationId);
 
             retainRoots = inventory.IsSuccess;
@@ -201,6 +223,49 @@ internal sealed partial class CampaignPathMarkerLifecycle
             displayPath,
             cancellationToken);
 
+    private Result<CampaignMarkerAbsenceEntryV1> ProveMarkerlessRegistration(
+        FullResetRegisteredRoot root,
+        CampaignMarkerFailureStage stage,
+        Guid ownerOperationId,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        using SafeFileHandle? opened = PhysicalCampaignRootOpener.OpenDirectory(root.DisplayPath, out _);
+
+        if (root.MarkerExpected
+            || opened is null
+            || _rootOpener.IdentifyOpenedDirectory(opened) != root.IndexedIdentityDigest)
+        {
+            return Inert<CampaignMarkerAbsenceEntryV1>(
+                stage, CampaignMarkerFailureReason.RootIdentificationUnproved, ownerOperationId, root.CampaignId);
+        }
+
+        if (!_rootOpener.IsMarkerAbsent(opened))
+        {
+            return Inert<CampaignMarkerAbsenceEntryV1>(
+                stage, CampaignMarkerFailureReason.MarkerOwnershipUnproved, ownerOperationId, root.CampaignId);
+        }
+
+        using SafeFileHandle? named = PhysicalCampaignRootOpener.OpenDirectory(root.DisplayPath, out _);
+
+        if (named is null
+            || !FileHandleIdentityInterop.TryGetHandleMetadata(opened, out FileHandleMetadata original)
+            || !FileHandleIdentityInterop.TryGetHandleMetadata(named, out FileHandleMetadata current)
+            || !FileHandleIdentity.IdentitiesMatch(original.Identity, current.Identity))
+        {
+            return Inert<CampaignMarkerAbsenceEntryV1>(
+                stage, CampaignMarkerFailureReason.RootIdentificationUnproved, ownerOperationId, root.CampaignId);
+        }
+
+        Result<CovenantDigest> pathDigest = FullInstallationResetMarkerPairResetDigests.CampaignDisplayPath(root.DisplayPath);
+
+        return pathDigest.IsSuccess
+            ? new CampaignMarkerAbsenceEntryV1(root.CampaignId, root.Revision, root.IndexedIdentityDigest, pathDigest.Value)
+            : Inert<CampaignMarkerAbsenceEntryV1>(
+                stage, CampaignMarkerFailureReason.InventoryInvalid, ownerOperationId, root.CampaignId);
+    }
+
     private bool TryPreflightExistingRootIdentityKey()
     {
         Span<byte> key = stackalloc byte[32];
@@ -233,10 +298,15 @@ internal sealed partial class CampaignPathMarkerLifecycle
         // difference between reading the registry inside the preparation and not reading it at all.
         command.Transaction = transaction;
 
-        command.CommandText = """
-            SELECT CampaignId, PolicyVersion, Revision, DisplayPath, PhysicalIdentityDigest
-            FROM campaign_path_identities;
-            """;
+        // A legacy Core schema may finish its already-authenticated reset before schema migration.
+        // The legacy layout gave every registration marker-expected semantics.
+        command.CommandText = "SELECT count(*) FROM pragma_table_info('campaign_path_identities') WHERE name = 'MarkerExpected';";
+
+        bool hasMarkerExpected = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is 1L;
+
+        command.CommandText = hasMarkerExpected
+            ? "SELECT CampaignId, PolicyVersion, Revision, DisplayPath, PhysicalIdentityDigest, MarkerExpected FROM campaign_path_identities;"
+            : "SELECT CampaignId, PolicyVersion, Revision, DisplayPath, PhysicalIdentityDigest, 1 FROM campaign_path_identities;";
 
         await using SqliteDataReader reader =
             await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -259,7 +329,9 @@ internal sealed partial class CampaignPathMarkerLifecycle
                 || reader.GetValue(3) is not string displayPath
                 || !IsCanonicalDisplayPath(displayPath)
                 || reader.GetValue(4) is not byte[] identityBytes
-                || identityBytes.Length != CovenantLimits.DigestBytes)
+                || identityBytes.Length != CovenantLimits.DigestBytes
+                || reader.GetValue(5) is not long markerExpected
+                || markerExpected is not (0 or 1))
             {
                 return Inert<List<FullResetRegisteredRoot>>(CampaignMarkerFailureStage.FullResetInventory, CampaignMarkerFailureReason.InventoryInvalid, ownerOperationId);
             }
@@ -268,7 +340,8 @@ internal sealed partial class CampaignPathMarkerLifecycle
                 campaignId,
                 revision,
                 displayPath,
-                new CovenantDigest(identityBytes)));
+                new CovenantDigest(identityBytes),
+                markerExpected == 1));
         }
 
         roots.Sort(static (left, right) =>
@@ -322,7 +395,8 @@ internal sealed partial class CampaignPathMarkerLifecycle
                 CampaignPathFullInstallationResetInventory.Create(
                     inventory.OwnerOperationId,
                     inventory.Entries,
-                    inventory.InventoryDigest);
+                    inventory.InventoryDigest,
+                    inventory.AbsentCampaignMarkers);
 
             if (frozen.IsFailure)
             {
@@ -335,20 +409,28 @@ internal sealed partial class CampaignPathMarkerLifecycle
                     cancellationToken, ownerOperationId: ownerOperationId).ConfigureAwait(false);
 
             if (registered.IsFailure
-                || registered.Value.Count != frozen.Value.Entries.Length)
+                || registered.Value.Count != frozen.Value.Entries.Length + (frozen.Value.AbsentCampaignMarkers?.Length ?? 0))
             {
                 return Inert(CampaignMarkerFailureStage.FullResetRevalidation, CampaignMarkerFailureReason.InventoryChanged, ownerOperationId, null, registered.IsFailure ? registered.Error : null);
             }
 
             ImmutableArray<CampaignMarkerInventoryEntryV1>.Builder reproducedEntries =
                 ImmutableArray.CreateBuilder<CampaignMarkerInventoryEntryV1>(
-                    registered.Value.Count);
+                    frozen.Value.Entries.Length);
 
-            for (int index = 0; index < registered.Value.Count; index++)
+            Result absence = RevalidateMarkerlessRegistrations(
+                frozen.Value, registered.Value, CampaignMarkerFailureStage.FullResetRevalidation, cancellationToken);
+
+            if (absence.IsFailure)
             {
-                FullResetRegisteredRoot root = registered.Value[index];
+                return absence;
+            }
 
-                CampaignMarkerInventoryEntryV1 expected = frozen.Value.Entries[index];
+            int index = 0;
+
+            foreach (FullResetRegisteredRoot root in registered.Value.Where(static root => root.MarkerExpected))
+            {
+                CampaignMarkerInventoryEntryV1 expected = frozen.Value.Entries[index++];
 
                 Result<CovenantDigest> displayPathDigest =
                     FullInstallationResetMarkerPairResetDigests.CampaignDisplayPath(
@@ -412,14 +494,15 @@ internal sealed partial class CampaignPathMarkerLifecycle
                 reproducedEntries.MoveToImmutable();
 
             Result<CovenantDigest> inventoryDigest =
-                FullInstallationResetMarkerPairResetDigests.CampaignInventory(entries);
+                FullInstallationResetMarkerPairResetDigests.CampaignInventory(entries, frozen.Value.AbsentCampaignMarkers);
 
             Result<CampaignPathFullInstallationResetInventory> reproduced =
                 inventoryDigest.IsSuccess
                     ? CampaignPathFullInstallationResetInventory.Create(
                         ownerOperationId,
                         entries,
-                        inventoryDigest.Value)
+                        inventoryDigest.Value,
+                        frozen.Value.AbsentCampaignMarkers)
                     : Inert<CampaignPathFullInstallationResetInventory>(CampaignMarkerFailureStage.FullResetRevalidation, CampaignMarkerFailureReason.InventoryInvalid, ownerOperationId);
 
             if (reproduced.IsFailure
@@ -546,6 +629,104 @@ internal sealed partial class CampaignPathMarkerLifecycle
         }
     }
 
+    public async Task<Result> RevalidateFullInstallationResetMarkerlessRegistrationsAsync(
+        CampaignPathFullInstallationResetInventory inventory,
+        SqliteConnection liveCoreConnection,
+        CancellationToken cancellationToken)
+    {
+        const CampaignMarkerFailureStage stage = CampaignMarkerFailureStage.FullResetRevalidation;
+
+        if (_recoveryKeys is null || inventory is null || liveCoreConnection is null)
+        {
+            return Inert(stage, CampaignMarkerFailureReason.InvalidFacts, inventory?.OwnerOperationId);
+        }
+
+        try
+        {
+            return await RevalidatePreparedMarkerlessRegistrationsAsync(
+                inventory, liveCoreConnection, null, stage, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (
+            exception is SqliteException
+                or IOException
+                or InvalidOperationException
+                or ArgumentException
+                or NotSupportedException
+                or OverflowException)
+        {
+            return Inert(stage, CampaignMarkerFailureReason.OperationFailed, inventory.OwnerOperationId);
+        }
+    }
+
+    private async Task<Result> RevalidatePreparedMarkerlessRegistrationsAsync(
+        CampaignPathFullInstallationResetInventory inventory,
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        CampaignMarkerFailureStage stage,
+        CancellationToken cancellationToken)
+    {
+        if (inventory.AbsentCampaignMarkers is null)
+        {
+            return Result.Success();
+        }
+
+        Result<List<FullResetRegisteredRoot>> registered = await ReadFullResetRegisteredRootsAsync(
+            connection, cancellationToken, transaction, inventory.OwnerOperationId).ConfigureAwait(false);
+
+        return registered.IsSuccess
+            ? RevalidateMarkerlessRegistrations(inventory, registered.Value, stage, cancellationToken)
+            : Inert(stage, CampaignMarkerFailureReason.InventoryChanged, inventory.OwnerOperationId, source: registered.Error);
+    }
+
+    private Result RevalidateMarkerlessRegistrations(
+        CampaignPathFullInstallationResetInventory inventory,
+        List<FullResetRegisteredRoot> registered,
+        CampaignMarkerFailureStage stage,
+        CancellationToken cancellationToken)
+    {
+        ImmutableArray<CampaignMarkerAbsenceEntryV1> absent = inventory.AbsentCampaignMarkers ?? [];
+
+        FullResetRegisteredRoot[] markerless = registered.Where(static root => !root.MarkerExpected).ToArray();
+
+        if (absent.Length != markerless.Length)
+        {
+            return Inert(stage, CampaignMarkerFailureReason.InventoryChanged, inventory.OwnerOperationId);
+        }
+
+        if (absent.Length > 0 && !TryPreflightExistingRootIdentityKey())
+        {
+            return Inert(stage, CampaignMarkerFailureReason.ExistingRootKeyUnavailable, inventory.OwnerOperationId);
+        }
+
+        for (int index = 0; index < absent.Length; index++)
+        {
+            FullResetRegisteredRoot root = markerless[index];
+
+            CampaignMarkerAbsenceEntryV1 expected = absent[index];
+
+            Result<CovenantDigest> displayPath = FullInstallationResetMarkerPairResetDigests.CampaignDisplayPath(root.DisplayPath);
+
+            if (root.CampaignId != expected.CampaignId
+                || root.Revision != expected.PriorPathRevision
+                || root.IndexedIdentityDigest != expected.IndexedPhysicalIdentityDigest
+                || displayPath.IsFailure
+                || displayPath.Value != expected.CanonicalDisplayPathDigest)
+            {
+                return Inert(stage, CampaignMarkerFailureReason.InventoryChanged, inventory.OwnerOperationId, expected.CampaignId);
+            }
+
+            Result<CampaignMarkerAbsenceEntryV1> observed = ProveMarkerlessRegistration(
+                root, stage, inventory.OwnerOperationId, cancellationToken);
+
+            if (observed.IsFailure)
+            {
+                return observed.Error;
+            }
+        }
+
+        return Result.Success();
+    }
+
     private async Task<Result<CampaignPathFullInstallationResetCleanupReceipt>>
         PrepareCleanupChildrenAsync(
             CampaignPathFullInstallationResetCleanupPreparation preparation,
@@ -555,6 +736,14 @@ internal sealed partial class CampaignPathMarkerLifecycle
             CancellationToken cancellationToken)
     {
         Guid owner = preparation.OwnerOperationId;
+
+        Result markerless = await RevalidatePreparedMarkerlessRegistrationsAsync(
+            preparation.Inventory, connection, transaction, CampaignMarkerFailureStage.FullResetPreparation, cancellationToken).ConfigureAwait(false);
+
+        if (markerless.IsFailure)
+        {
+            return markerless.Error;
+        }
 
         ImmutableArray<CampaignMarkerInventoryEntryV1> entries = preparation.Inventory.Entries;
 
@@ -789,6 +978,7 @@ internal sealed partial class CampaignPathMarkerLifecycle
             FullInstallationResetMarkerPairResetDigests.CampaignDisplayPath(root.DisplayPath);
 
         if (displayPathDigest.IsFailure
+            || !root.MarkerExpected
             || root.Revision != entry.PriorPathRevision
             || root.IndexedIdentityDigest != entry.IndexedPhysicalIdentityDigest
             || displayPathDigest.Value != entry.CanonicalDisplayPathDigest)
@@ -1233,6 +1423,14 @@ internal sealed partial class CampaignPathMarkerLifecycle
                 return Inert<CampaignPathFullInstallationResetCleanupReceipt>(CampaignMarkerFailureStage.FullResetReconciliation, CampaignMarkerFailureReason.AuthorityUnproved, prepared.OwnerOperationId);
             }
 
+            Result absent = await RevalidatePreparedMarkerlessRegistrationsAsync(
+                authority.Inventory, liveCoreConnection, null, CampaignMarkerFailureStage.FullResetReconciliation, cancellationToken).ConfigureAwait(false);
+
+            if (absent.IsFailure)
+            {
+                return absent.Error;
+            }
+
             Result<List<CampaignPathFullResetCleanupChildRow>> ordered =
                 await ReadOrderedCleanupChildrenAsync(
                     prepared,
@@ -1244,12 +1442,26 @@ internal sealed partial class CampaignPathMarkerLifecycle
                 return Inert<CampaignPathFullInstallationResetCleanupReceipt>(CampaignMarkerFailureStage.FullResetReconciliation, CampaignMarkerFailureReason.ChildVectorMismatch, prepared.OwnerOperationId, null, ordered.Error);
             }
 
-            return await TerminalizeCleanupChildrenAsync(
-                prepared,
-                ordered.Value,
-                authority,
-                liveCoreConnection,
-                cancellationToken).ConfigureAwait(false);
+            Result<CampaignPathFullInstallationResetCleanupReceipt> terminal = await TerminalizeCleanupChildrenAsync(
+                prepared, ordered.Value, authority, liveCoreConnection, cancellationToken).ConfigureAwait(false);
+
+            if (terminal.IsFailure || authority.Inventory.AbsentCampaignMarkers is null)
+            {
+                return terminal;
+            }
+
+            Result stillCurrent = await authority.RevalidateReceiptAsync(prepared, cancellationToken).ConfigureAwait(false);
+
+            if (stillCurrent.IsFailure)
+            {
+                return Inert<CampaignPathFullInstallationResetCleanupReceipt>(
+                    CampaignMarkerFailureStage.FullResetReconciliation, CampaignMarkerFailureReason.AuthorityUnproved, prepared.OwnerOperationId);
+            }
+
+            Result beforePublication = await RevalidatePreparedMarkerlessRegistrationsAsync(
+                authority.Inventory, liveCoreConnection, null, CampaignMarkerFailureStage.FullResetReconciliation, cancellationToken).ConfigureAwait(false);
+
+            return beforePublication.IsSuccess ? terminal : beforePublication.Error;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1762,7 +1974,8 @@ internal sealed partial class CampaignPathMarkerLifecycle
         Guid CampaignId,
         long Revision,
         string DisplayPath,
-        CovenantDigest IndexedIdentityDigest);
+        CovenantDigest IndexedIdentityDigest,
+        bool MarkerExpected);
 
     /// <summary>
     /// One decided observation, complete enough to write a child from and holding no capability.

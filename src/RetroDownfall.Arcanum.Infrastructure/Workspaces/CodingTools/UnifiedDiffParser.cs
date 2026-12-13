@@ -358,14 +358,18 @@ internal static class UnifiedDiffParser
                     continue;
                 }
 
+                bool isHunkLine = line.Length > 0 && line[0] is ' ' or '-' or '+';
+
                 if (observedOld == oldCount
-                    && observedNew == newCount)
+                    && observedNew == newCount
+                    && (!isHunkLine
+                        || line.StartsWith("--- ", StringComparison.Ordinal)
+                        || line.StartsWith("+++ ", StringComparison.Ordinal)))
                 {
                     break;
                 }
 
-                if (line.Length == 0
-                    || line[0] is not (' ' or '-' or '+'))
+                if (!isHunkLine)
                 {
                     throw Invalid(
                         "invalid_patch",

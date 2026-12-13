@@ -7,13 +7,121 @@ using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Storage;
+using RetroDownfall.Arcanum.Core.Storage.Entities;
+using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Core.Weave;
+using RetroDownfall.Arcanum.Tests.Fixtures;
 using RetroDownfall.Arcanum.Tests.Support;
 
 namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
 public sealed partial class WizardIntelligenceProviderTests
 {
+    [Fact]
+    public async Task ContextCompression_AccountsOnlyForAcceptedCurrentAttachments()
+    {
+        Guid sessionId = Guid.NewGuid();
+
+        DateTimeOffset coveredAt = new(2026, 12, 12, 0, 0, 0, TimeSpan.Zero);
+
+        const string summary = "A concise description of the older work.";
+
+        Session session = new()
+        {
+            Id = sessionId,
+            Summary = summary,
+            LastSummarizedMessageAt = coveredAt.UtcDateTime,
+            Entries =
+            [
+                new Entry { Role = MessageRole.User, Content = new string('x', 9_000), CreatedAt = coveredAt, Sequence = 1 },
+                new Entry { Role = MessageRole.Assistant, Content = new string('y', 6_000), CreatedAt = coveredAt.AddMinutes(1), Sequence = 2 },
+            ],
+        };
+
+        const string attachmentMarker = "Unique attachment evidence.";
+
+        string attachmentText = attachmentMarker + new string('z', 18_000);
+
+        SessionAttachmentRecord persisted = new(Guid.NewGuid(), sessionId, null, null,
+            SessionAttachmentState.Bound, "notes", "notes.txt", 1, "noop/notes.txt", "attachment-hash",
+            "text/plain", attachmentText.Length, SessionAttachmentKind.Text, coveredAt.AddMinutes(2));
+
+        NoOpSessionAttachmentStore store = new(persistedRecord: persisted);
+
+        ArcanumSettings settings = DefaultSettings();
+
+        settings.Features.Attachments = true;
+
+        settings.Providers = [DefaultProvider() with { ContextWindowLimit = 32_768 }];
+
+        ScriptingChatClient chat = new();
+
+        chat.EnqueueText("Reviewed the attachment.");
+
+        WizardIntelligenceProvider wizard = CreateWizard(chat, settings,
+            grimoire: new FakeGrimoireRepository { Session = session }, sessionAttachmentStore: store);
+
+        Result<PromptTurnResult> result = await wizard.ExecutePromptAsync(
+            BaseRequest() with
+            {
+                SessionId = sessionId,
+                Prompt = "Review the notes.",
+                AttachedFiles = [new("notes.txt", attachmentText), new("docs/notes.txt", attachmentText)],
+                SkipSpellRouting = true,
+                DisableAllTools = true,
+            },
+            InvocationContexts.AttendedGlobalOnlySession(), CancellationToken.None);
+
+        Assert.Equal(2, store.PersistNewCallCount);
+
+        Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
+
+        string system = Assert.Single(chat.LastBufferedMessages, static message => message.Role == ChatRole.System).Text;
+
+        Assert.Contains(summary, system, StringComparison.Ordinal);
+
+        Assert.Contains(attachmentMarker, system, StringComparison.Ordinal);
+
+        Assert.Equal(system.IndexOf(attachmentMarker, StringComparison.Ordinal), system.LastIndexOf(attachmentMarker, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ContextPreview_CompressedSessionSummary_IsCountedAsSessionRollup()
+    {
+        Guid sessionId = Guid.NewGuid();
+
+        FakeGrimoireRepository grimoire = new() { Session = BuildHeavySession(sessionId) };
+
+        ArcanumSettings settings = DefaultSettings();
+
+        settings.Features.CampaignRollups = true;
+
+        settings.Providers = [DefaultProvider() with { ContextWindowLimit = 32_768 }];
+
+        ScriptingChatClient chat = new();
+
+        WizardIntelligenceProvider wizard = CreateWizard(chat, settings, grimoire);
+
+        Result<ContextPreviewResult> preview = await wizard.PreviewContextAsync(
+            new ContextPreviewRequest(Prompt: "Continue", Model: ModelName, SessionId: sessionId,
+                NoRetrieval: true, ShowContent: true, DisableAllTools: true),
+            InvocationContexts.AttendedSession(CanonicalCampaignContext.GlobalOnly), CancellationToken.None);
+
+        Assert.True(preview.IsSuccess, preview.IsFailure ? preview.Error.Message : null);
+
+        Assert.True(preview.Value.Compression.Applied);
+
+        Assert.Contains("rolled-up campaign memory", preview.Value.Content?.SystemPrompt, StringComparison.Ordinal);
+
+        ContextPreviewSource summary = Assert.Single(preview.Value.Sources, static source => source.Source is ContextTokenSource.SessionRollup);
+
+        Assert.True(summary.Included);
+
+        Assert.True(summary.TokenCount > 0);
+
+        Assert.Equal(0, chat.BufferedCallCount + chat.StreamingCallCount);
+    }
+
     /// <summary>
     /// The context preview publishes no turn accounting, so the embeddings the semantic Spell router
     /// makes each take <see cref="WeaveService"/>'s own-run branch: a run row on the <c>embedding</c>

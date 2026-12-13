@@ -3,6 +3,7 @@ using Microsoft.Extensions.AI;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Api.Intelligence;
+using RetroDownfall.Arcanum.Infrastructure.Mcp.Protocol;
 
 namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
@@ -12,6 +13,32 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 /// </summary>
 public sealed class ToolLoopProgressDetectorTests
 {
+    [Theory]
+    [InlineData(true, "check_fixture", "changed", true, false)]
+    [InlineData(true, "check_fixture", "", true, false)]
+    [InlineData(true, "check_fixture", "old assertion", true, true)]
+    [InlineData(false, "check_fixture", "changed", true, true)]
+    [InlineData(true, "send_notification", "changed", true, true)]
+    [InlineData(true, "check_fixture", "changed", false, true)]
+    public void ObserveCompletedRound_allows_a_matching_recheck_only_after_a_proven_edit(
+        bool ownerProvedEdit, string checkTool, string replacement, bool completedSuccessfully, bool shouldStop)
+    {
+        ToolLoopProgressDetector detector = new();
+        ToolLoopProgressEntry check = detector.CreateEntry(checkTool, "{}", "Same summary", protect: false,
+            completedObservation: completedSuccessfully && checkTool == "check_fixture");
+        ToolLoopProgressEntry edit = detector.CreateEntry(
+            "edit_file",
+            $$"""{"relativePath":"tests/test_example.py","exactSearchText":"old assertion","replacementText":"{{replacement}}"}""",
+            "Replaced one occurrence",
+            protect: false,
+            mutations: ownerProvedEdit ? [new("tests/test_example.py", WorkspaceMutationOperation.Edit)] : null);
+
+        Assert.False(detector.ObserveCompletedRound([check]));
+        Assert.False(detector.ObserveCompletedRound([edit]));
+        Assert.Equal(shouldStop, detector.ObserveCompletedRound([check]));
+        Assert.True(detector.ObserveCompletedRound([check]));
+    }
+
     [Fact]
     public void Owner_facts_can_change_progress_when_only_a_new_output_locator_cannot()
     {

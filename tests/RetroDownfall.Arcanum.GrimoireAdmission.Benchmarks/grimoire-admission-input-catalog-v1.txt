@@ -2348,6 +2348,7 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V41/020_sessi
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V42/010_session_recovery_checkpoints.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V42/020_session_recovery_checkpoints_guard_update.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V42/030_idx_session_recovery_checkpoints_pending.sql
+R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V43/010_campaign_path_marker_expectation.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V5/010_Sessions_Id_guard_identity_insert.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V5/020_Sessions_Id_guard_identity_update.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V5/030_Sessions_CampaignId_guard_identity_insert.sql
@@ -3270,6 +3271,7 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/PersistedToolInvocationContext.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/Protocol/JsonRpcModels.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/Protocol/McpWireDtos.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/Protocol/WorkspaceMutationFact.cs
+R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/ReadOnlyMcpStdioTransport.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/SandboxedFileIo.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/SdkMcpClientWrapper.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/SessionAttachmentAmbientSend.cs
@@ -3347,6 +3349,7 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/ApprenticeRepository.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/CampaignPathIdentityReader.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/CampaignRepository.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/CampaignRootContainment.cs
+R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/CampaignRootRegistration.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/EntryTemporalQueries.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/EntryWindowPolicy.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/GrimoireLimits.cs
@@ -3377,6 +3380,7 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Security/ArcanumMasterKeyBootstrapper
 R	src/RetroDownfall.Arcanum.Infrastructure/Security/AttachmentSourceResolver.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Security/CampaignRootIdentityKeyProvider.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Security/CampaignRootIdentityKeyRegistration.cs
+R	src/RetroDownfall.Arcanum.Infrastructure/Security/CampaignRootIdentityReadProgress.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Security/CovenantAuthorityBootstrapper.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Security/CovenantAuthoritySnapshotProvider.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Security/CovenantAuthorityStartupReconciler.cs
@@ -3450,6 +3454,7 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Theme/IThemeDetector.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Theme/MacOsThemeInterop.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Theme/ThemeDetector.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Tower/CampaignPathMarkerCodec.cs
+R	src/RetroDownfall.Arcanum.Infrastructure/Tower/PhysicalCampaignRootOpener.Directory.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Tower/PhysicalCampaignRootOpener.MarkerCapabilities.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Tower/PhysicalCampaignRootOpener.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Tower/PromptRenderer.cs

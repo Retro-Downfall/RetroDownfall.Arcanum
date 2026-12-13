@@ -135,19 +135,21 @@ public sealed partial class McpConnectionManager
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(scrubbedEnvironment, StringComparer.Ordinal);
 
-        StdioClientTransport transport = new(new StdioClientTransportOptions
-        {
-            Command = command.Trim(),
-            Arguments = args.ToList(),
-            WorkingDirectory = cwdResult.Value,
-            InheritEnvironmentVariables = false,
-            EnvironmentVariables = environmentVariables!,
-            StandardErrorLines = line => logger.LogDebug(
-                "MCP server {ServerName} ({Scope}) stderr: {Line}",
-                entry.Name,
-                logScope,
-                line),
-        });
+        IClientTransport transport = cfg.ReadOnlySandbox && !HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution
+            ? new ReadOnlyMcpStdioTransport(command.Trim(), args, cwdResult.Value, environmentVariables, logger)
+            : new StdioClientTransport(new StdioClientTransportOptions
+            {
+                Command = command.Trim(),
+                Arguments = args.ToList(),
+                WorkingDirectory = cwdResult.Value,
+                InheritEnvironmentVariables = false,
+                EnvironmentVariables = environmentVariables!,
+                StandardErrorLines = line => logger.LogDebug(
+                    "MCP server {ServerName} ({Scope}) stderr: {Line}",
+                    entry.Name,
+                    logScope,
+                    line),
+            });
 
         SdkMcpClientWrapper sdkClient =
             CreateSdkMcpClientWrapper(transport);
@@ -167,6 +169,11 @@ public sealed partial class McpConnectionManager
         long transportGeneration,
         CancellationToken cancellationToken)
     {
+        if (cfg.ReadOnlySandbox)
+        {
+            return new Error("Mcp.InvalidIsolation", "readOnlySandbox applies only to local stdio MCP servers.");
+        }
+
         Result<Uri> endpointResult = await ResolveValidatedHttpEndpointAsync(cfg, cancellationToken).ConfigureAwait(false);
 
         if (endpointResult.IsFailure)
@@ -722,7 +729,8 @@ public sealed partial class McpConnectionManager
                     workspaceCheck,
                     scopeFactory,
                     currentSettingsProvider: () =>
-                        settings.CurrentValue.ResolveWorkspaceChecks()));
+                        settings.CurrentValue.ResolveWorkspaceChecks()),
+                allowSandboxedExecuteCommand: HostProcessToolPolicy.AllowsSandboxedExecuteCommand(edition));
 
         // The server's own RunAsync loop terminates when the client-to-server channel completes
         // (ChannelClientTransport session dispose calls toServer.TryComplete() on client disposal).

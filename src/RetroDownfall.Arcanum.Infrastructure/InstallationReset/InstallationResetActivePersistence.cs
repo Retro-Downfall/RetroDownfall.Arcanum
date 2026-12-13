@@ -400,7 +400,14 @@ internal sealed record InstallationResetActivePayloadV3(
             CopyManagedFileCheckpoint(checkpoint.ManagedFile),
             CopyRestoreTerminal(checkpoint.RestoreTerminal),
             checkpoint.RestoreCredentialCleanup,
-            CopyTransitionTerminal(checkpoint.TransitionTerminal));
+            CopyTransitionTerminal(checkpoint.TransitionTerminal),
+            checkpoint.AbsentCampaignMarkers is { } absent
+                ? [.. absent.Select(static entry => new CampaignMarkerAbsenceEntryV1(
+                    entry.CampaignId,
+                    entry.PriorPathRevision,
+                    CopyDigest(entry.IndexedPhysicalIdentityDigest),
+                    CopyDigest(entry.CanonicalDisplayPathDigest)))]
+                : null);
 
     }
 
@@ -564,6 +571,7 @@ internal sealed record InstallationResetActivePayloadV3(
 [JsonSerializable(typeof(FullInstallationResetRestartProofV1))]
 [JsonSerializable(typeof(FullInstallationResetSignedAttestationProjectionV1))]
 [JsonSerializable(typeof(CampaignMarkerInventoryEntryV1))]
+[JsonSerializable(typeof(CampaignMarkerAbsenceEntryV1))]
 [JsonSerializable(typeof(HostProcessToolsDatabaseMarkerEvidence))]
 [JsonSerializable(typeof(HostProcessToolsOsMarkerEvidence))]
 [JsonSerializable(typeof(CovenantHostToolsState))]

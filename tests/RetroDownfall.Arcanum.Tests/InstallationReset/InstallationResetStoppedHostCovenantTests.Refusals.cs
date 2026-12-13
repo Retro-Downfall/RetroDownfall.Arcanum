@@ -1,14 +1,22 @@
+using System.Security.Cryptography;
+
 using System.Text.Json;
 
 using Microsoft.Extensions.DependencyInjection;
 
 using RetroDownfall.Arcanum.Cli.Infrastructure;
 
+using RetroDownfall.Arcanum.Core.Covenant;
+
 using RetroDownfall.Arcanum.Core.DataLifecycle;
 
 using RetroDownfall.Arcanum.Core.Primitives;
 
+using RetroDownfall.Arcanum.Core.Security;
+
 using RetroDownfall.Arcanum.Infrastructure.InstallationReset;
+
+using RetroDownfall.Arcanum.Infrastructure.Security;
 
 using RetroDownfall.Arcanum.Tests.Cli;
 
@@ -24,10 +32,6 @@ namespace RetroDownfall.Arcanum.Tests.InstallationReset;
 /// </summary>
 public sealed partial class InstallationResetStoppedHostCovenantTests
 {
-    private const string HostToolsVariable = "ARCANUM_ALLOW_HOST_PROCESS_TOOLS";
-
-    private const string EditionVariable = "ARCANUM_EDITION";
-
     private const string Now = "2026-10-16T00:00:00.0000000Z";
 
     private const string Later = "2099-01-01T00:00:00.0000000Z";
@@ -42,8 +46,6 @@ public sealed partial class InstallationResetStoppedHostCovenantTests
         StateRowDeleted = 3,
 
         CredentialStoreThrows = 4,
-
-        HostToolsEscapeHatchArmed = 5,
 
         ExposureReaderFailsAfterAdmission = 6,
     }
@@ -137,8 +139,6 @@ public sealed partial class InstallationResetStoppedHostCovenantTests
                 (ErrorCodes.Data.InventoryUnavailable, "The Grimoire holds no Covenant state row"),
             UnmeasurableInventory.CredentialStoreThrows =>
                 (ErrorCodes.Covenant.Unavailable, "The master API key could not be read from the operating-system credential store"),
-            UnmeasurableInventory.HostToolsEscapeHatchArmed =>
-                (ErrorCodes.Covenant.HostToolsTransitionRequired, "The host-process-tools state is not a settled clean pair."),
             _ =>
                 (ErrorCodes.Data.InventoryUnavailable, "The local Covenant inventory is unavailable."),
         };
@@ -182,34 +182,80 @@ public sealed partial class InstallationResetStoppedHostCovenantTests
 
         Dictionary<string, string> credentialsBefore = StoppedHostResetTestSupport.CredentialDigests(_credentials);
 
-        string? previousHostTools = global::System.Environment.GetEnvironmentVariable(HostToolsVariable);
-
-        string? previousEdition = global::System.Environment.GetEnvironmentVariable(EditionVariable);
-
-        CliTestResult result;
-
-        try
-        {
-            if (kind is UnmeasurableInventory.HostToolsEscapeHatchArmed)
-            {
-                // The escape hatch is armed only in the Development edition, and on an installation
-                // with no completed host-process-tools transition that is a state the startup gate
-                // refuses to run Covenant beside.
-                global::System.Environment.SetEnvironmentVariable(EditionVariable, "Development");
-
-                global::System.Environment.SetEnvironmentVariable(HostToolsVariable, "1");
-            }
-
-            result = await RunAsync(covenantFeature, configure, GlobalArguments(apply));
-        }
-        finally
-        {
-            global::System.Environment.SetEnvironmentVariable(HostToolsVariable, previousHostTools);
-
-            global::System.Environment.SetEnvironmentVariable(EditionVariable, previousEdition);
-        }
+        CliTestResult result = await RunAsync(covenantFeature, configure, GlobalArguments(apply));
 
         AssertRefusedWithoutEffect(result, before, expected.Code, expected.Message);
+
+        Assert.Equal(0, _mutations.Calls);
+
+        Assert.Equal(credentialsBefore, StoppedHostResetTestSupport.CredentialDigests(_credentials));
+    }
+
+    [SkippableTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_mismatched_host_tools_marker_blocks_global_reset_before_any_effect(
+        bool covenantFeature, bool apply)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        await InstallPriorGrimoireAsync(covenantFeature);
+
+        // A valid OS marker beside the clean database row is a durable mismatch.
+        HostProcessToolsMarkerStore markers = new(_credentials);
+
+        Assert.Equal(
+            HostProcessToolsMarkerWriteStatus.Written,
+            markers.Write(
+                Guid.NewGuid().ToString("D").ToUpperInvariant(),
+                Guid.NewGuid(),
+                taintMasterKeyVersion: 1,
+                new CovenantDigest(SHA256.HashData("foreign host-tools fixture"u8))));
+
+        Assert.Equal(HostProcessToolsMarkerReadStatus.Present, markers.Read().Status);
+
+        await StoppedHostResetTestSupport.UseWriteAheadLoggingAsync(_fixture);
+
+        Dictionary<string, string> before = CaptureStableFiles();
+
+        Dictionary<string, string> credentialsBefore = StoppedHostResetTestSupport.CredentialDigests(_credentials);
+
+        const string remedy = "The host-process-tools marker pair requires external remediation.";
+
+        CliTestResult result = await RunAsync(covenantFeature, GlobalArguments(apply));
+
+        if (apply)
+        {
+            AssertRefusedWithoutEffect(result, before, ErrorCodes.Data.Blocked, remedy);
+        }
+        else
+        {
+            Assert.True(result.ExitCode == (int)CliExitCode.Success, result.Output + result.Error);
+
+            using JsonDocument document = JsonDocument.Parse(result.Output);
+
+            JsonElement plan = document.RootElement;
+
+            Assert.False(plan.GetProperty("dataInventoryAvailable").GetBoolean());
+
+            Assert.False(plan.TryGetProperty("covenantInventory", out _));
+
+            JsonElement blocker = Assert.Single(
+                plan.GetProperty("blockers").EnumerateArray(),
+                candidate => candidate.GetProperty("code").GetString() == ErrorCodes.Data.ExternalRemediationRequired);
+
+            Assert.Equal(remedy, blocker.GetProperty("message").GetString());
+
+            AssertUnchanged(before);
+
+            AssertNoSidecars();
+
+            AssertNoActiveResetOrJournal();
+        }
+
+        Assert.DoesNotContain(CovenantExternalRetentionDisclosure.DestructiveOperationText, result.Error, StringComparison.Ordinal);
 
         Assert.Equal(0, _mutations.Calls);
 

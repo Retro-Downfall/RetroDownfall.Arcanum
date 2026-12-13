@@ -114,14 +114,14 @@ public sealed class ToolLoopEvidenceTests
         ToolLoopProgressDetector detector = new();
         ProviderSettings provider = new() { Name = "test", Models = ["unlisted-evidence-model"], ContextWindowLimit = 4096 };
         ModelTokenEstimator estimator = new(new InferenceTokenizerResolver(NullLogger<InferenceTokenizerResolver>.Instance));
-        int Count(IReadOnlyList<ChatMessage> messages) => estimator.EstimateContext(new(provider, "unlisted-evidence-model", messages, new ChatOptions(), 64, 32)).TotalTokens;
+        long Count(IReadOnlyList<ChatMessage> messages) => estimator.EstimateContext(new(provider, "unlisted-evidence-model", messages, new ChatOptions(), 64, 32)).TotalTokensForAdmission;
         ChatMessage user = new(ChatRole.User, "request");
         List<ChatMessage> messages = [new(ChatRole.System, "fixed system"), user];
-        int withoutNotice = Count(messages);
+        long withoutNotice = Count(messages);
         messages.AddRange(Exchange());
-        int budget = withoutNotice + 1;
+        long budget = withoutNotice + 1;
         Assert.True(Count(messages) > budget);
-        Assert.False(TurnContextGuards.TryTrimOldestToolExchanges(messages, Count, budget, detector));
+        Assert.False(TurnContextGuards.TryTrimOldestToolExchanges(messages, candidate => new(Count(candidate)), budget, detector));
         Assert.True(Count(messages) > budget);
         Assert.DoesNotContain(messages.SelectMany(m => m.Contents), c => c is FunctionCallContent or FunctionResultContent);
         Assert.Equal(2, user.Contents.OfType<TextContent>().Count());

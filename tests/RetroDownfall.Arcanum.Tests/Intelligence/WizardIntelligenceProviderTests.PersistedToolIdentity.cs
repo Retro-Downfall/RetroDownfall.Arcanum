@@ -32,7 +32,7 @@ public sealed partial class WizardIntelligenceProviderTests
 
         List<MeAiChatMessage> messages = InferenceContextBuilder.MapGrimoireToMeAiMessages(session, "next");
 
-        Assert.False(TurnContextGuards.TryTrimOldestToolExchanges(messages, CountHistoryText, 100));
+        Assert.False(TurnContextGuards.TryTrimOldestToolExchanges(messages, candidate => new(CountHistoryText(candidate)), 100));
 
         Assert.Contains(messages, static message => message.Text.Contains("long-evidence", StringComparison.Ordinal));
     }
@@ -56,7 +56,7 @@ public sealed partial class WizardIntelligenceProviderTests
             case "role": messages[0].Role = ChatRole.User; break;
         }
 
-        Assert.False(TurnContextGuards.TryTrimOldestToolExchanges(messages, CountHistoryText, 100));
+        Assert.False(TurnContextGuards.TryTrimOldestToolExchanges(messages, candidate => new(CountHistoryText(candidate)), 100));
 
         Assert.Contains(messages, static message => message.Text.Contains("long-evidence", StringComparison.Ordinal));
     }
@@ -78,9 +78,9 @@ public sealed partial class WizardIntelligenceProviderTests
 
         List<MeAiChatMessage> messages = InferenceContextBuilder.MapGrimoireToMeAiMessages(session, "next");
 
-        int remainingBudget = CountHistoryText(messages) - CountHistoryText(messages.Take(2).ToList()) + 1;
+        long remainingBudget = CountHistoryText(messages) - CountHistoryText(messages.Take(2).ToList()) + 1;
 
-        Assert.True(TurnContextGuards.TryTrimOldestToolExchanges(messages, CountHistoryText, remainingBudget));
+        Assert.True(TurnContextGuards.TryTrimOldestToolExchanges(messages, candidate => new(CountHistoryText(candidate)), remainingBudget));
 
         Assert.DoesNotContain(messages, static message => message.Text.Contains("long-evidence", StringComparison.Ordinal));
 
@@ -104,6 +104,6 @@ public sealed partial class WizardIntelligenceProviderTests
         return (new Session { Id = id, Entries = [call, result] }, call, result);
     }
 
-    private static int CountHistoryText(IReadOnlyList<MeAiChatMessage> messages) =>
-        messages.SelectMany(static message => message.Contents).OfType<TextContent>().Sum(static content => content.Text.Length);
+    private static long CountHistoryText(IReadOnlyList<MeAiChatMessage> messages) =>
+        messages.SelectMany(static message => message.Contents).OfType<TextContent>().Sum(static content => (long)content.Text.Length);
 }

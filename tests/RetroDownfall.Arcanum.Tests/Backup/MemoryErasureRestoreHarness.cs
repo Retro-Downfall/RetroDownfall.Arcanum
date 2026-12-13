@@ -341,7 +341,7 @@ internal sealed class MemoryErasureRestoreHarness : IAsyncDisposable
             Paths(),
             Codec(),
             secrets ?? new FixedGrimoireSecretStore(GrimoireFixture.TestGrimoireSecret),
-            safetyBackups,
+            safetyBackups is null ? null : (request, passphrase, token) => safetyBackups().CreateAsync(request, passphrase, token),
             TimeProvider.System,
             installer ?? GrimoireSchemaTestInstaller.Create(),
             erasureKeys ?? new MemoryErasureKeyring(credentials ?? Credentials),

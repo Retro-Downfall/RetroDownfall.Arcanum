@@ -246,7 +246,7 @@ public sealed partial class InstallationResetIdentityContinuityTests : IAsyncLif
             paths,
             codec,
             secrets,
-            safetyBackupFactory: null,
+            createSafetyBackup: null,
             TimeProvider.System,
             GrimoireSchemaTestInstaller.Create(),
             new MemoryErasureKeyring(new InMemoryOsCredentialStore()),

@@ -316,7 +316,8 @@ public sealed class SanctumGuard(
             return;
         }
 
-        Campaign? campaign = await FindWorkspaceCampaignAsync(workspaceRoot, ct).ConfigureAwait(false);
+        Campaign? campaign = await FindWorkspaceCampaignAsync(workspaceRoot, ct, auditOnly: true)
+            .ConfigureAwait(false);
 
         if (campaign is null)
         {
@@ -383,7 +384,8 @@ public sealed class SanctumGuard(
     /// it), and neither is better evidence of where the directory belongs. The stricter Sanctum governs, because applying too much
     /// containment is the safe error; on equal strictness the identity answer wins, since it is the one that does not depend on a spelling.
     /// </remarks>
-    private async Task<Campaign?> FindWorkspaceCampaignAsync(string workspaceRoot, CancellationToken ct)
+    private async Task<Campaign?> FindWorkspaceCampaignAsync(
+        string workspaceRoot, CancellationToken ct, bool auditOnly = false)
     {
         string trimmed = workspaceRoot.Trim();
 
@@ -401,6 +403,12 @@ public sealed class SanctumGuard(
         }
         else if (identity.IsFailure)
         {
+            if (!auditOnly && identity.Error.Code is
+                ErrorCodes.Campaign.RootIdentityKeyLost or ErrorCodes.Campaign.RootIdentityKeyUnavailable)
+            {
+                throw new InvalidOperationException(identity.Error.Message);
+            }
+
             logger.LogWarning(
                 "The registered Campaign root identity of a workspace could not be read ({ErrorCode}); using the registered root that contains it.",
                 identity.Error.Code);

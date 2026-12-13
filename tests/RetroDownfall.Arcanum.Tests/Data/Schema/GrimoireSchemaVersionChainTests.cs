@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using RetroDownfall.Arcanum.Infrastructure.Data.Schema;
 using RetroDownfall.Arcanum.Tests.Fixtures;
 
@@ -23,7 +24,7 @@ public sealed class GrimoireSchemaVersionChainTests
 
     /// <summary>
     /// Core left version 1 for Campaign-scoped recall, the Annals, Saga curation, canonical identity
-    /// spelling, retention/indexing support, the Saga extraction cursor, and exact Session cost storage;
+    /// spelling, retention/indexing support, the Saga extraction cursor, exact Session cost storage, and Campaign marker expectations;
     /// Covenant canonical left it for curation and receipt-free agent retirement; the Covenant
     /// accelerator has not moved.
     /// </summary>
@@ -35,13 +36,49 @@ public sealed class GrimoireSchemaVersionChainTests
     [Fact]
     public void The_shipped_head_versions_are_the_ones_this_binary_declares()
     {
-        Assert.Equal(42, GrimoireSchemaVersionChains.CoreSchemaVersion);
+        Assert.Equal(43, GrimoireSchemaVersionChains.CoreSchemaVersion);
 
         Assert.Equal(7, GrimoireSchemaVersionChains.CovenantCanonicalSchemaVersion);
 
         Assert.Equal(1, GrimoireSchemaVersionChains.CovenantAcceleratorSchemaVersion);
 
         Assert.Equal(19, GrimoireSchemaVersionChains.GuildCanonicalSchemaVersion);
+    }
+
+    [Fact]
+    public async Task Core43_upgrade_preserves_the_marker_expectation_for_existing_campaign_paths()
+    {
+        Assert.Equal(CoreSchemaVersionFortyTwoFixture.PublishedFingerprint, CoreSchemaVersionFortyTwoFixture.Fingerprint);
+
+        using var file = EvolutionScratchDatabase.Create();
+
+        await using SqliteConnection connection = await file.OpenAsync(CancellationToken.None);
+
+        var prior = await GrimoireSchemaTestInstaller.InstallAndDrainCoreAsync(
+            connection, 64, CancellationToken.None, CoreSchemaVersionFortyTwoFixture.ChainSet());
+
+        Assert.Equal(42, prior.Core.SchemaVersion);
+
+        await using SqliteCommand command = connection.CreateCommand();
+
+        command.CommandText = """
+            INSERT INTO Campaigns(Id,Name,NameLower,Path,Type,Settings,CreatedAt,UpdatedAt)
+            VALUES('40000000-0000-0000-0000-000000000021','Fixture','fixture','/fixture',0,'{}',
+                '2026-11-20T01:00:00.0000000Z','2026-11-20T01:00:00.0000000Z');
+            INSERT INTO campaign_path_identities(CampaignId,PolicyVersion,Revision,DisplayPath,Depth,
+                PhysicalIdentityDigest,UpdatedAtUtc)
+            VALUES('40000000-0000-0000-0000-000000000021',1,3,'/fixture',1,zeroblob(32),'2026-11-20T01:00:00.0000000Z');
+            """;
+
+        await command.ExecuteNonQueryAsync();
+
+        var upgraded = await GrimoireSchemaTestInstaller.InstallAndDrainCoreAsync(connection, 64, CancellationToken.None);
+
+        Assert.Equal(43, upgraded.Core.SchemaVersion);
+
+        command.CommandText = "SELECT MarkerExpected FROM campaign_path_identities WHERE Revision = 3";
+
+        Assert.Equal(1L, await command.ExecuteScalarAsync());
     }
 
     [Fact]

@@ -185,39 +185,51 @@ internal static class TurnContextGuards
     /// </summary>
     public static bool TryTrimOldestToolExchanges(
         List<MeAiChatMessage> messages,
-        Func<IReadOnlyList<MeAiChatMessage>, int> countTokens,
-        int maxTokens,
-        ToolLoopProgressDetector? progress = null)
+        Func<IReadOnlyList<MeAiChatMessage>, TrimMeasurement> measure,
+        long maxTokens,
+        ToolLoopProgressDetector? progress = null,
+        TrimMeasurement? initialMeasurement = null)
     {
-        int currentTokens = countTokens(messages);
+        TrimMeasurement measured = initialMeasurement ?? measure(messages);
 
-        if (currentTokens <= maxTokens)
+        if (measured.TokenCount <= maxTokens)
         {
             return true;
         }
 
-        int guard = messages.Count;
-
-        // Track the running total and subtract each removed run's own marginal
-        // contribution instead of re-estimating the whole, still-largely-untrimmed transcript on
-        // every iteration — an N-pair trim then costs N small estimates rather than N
-        // full-transcript ones, so it no longer scales with the size of the conversation being
-        // trimmed. countTokens(slice) also carries the estimator's per-call fixed overhead
-        // (reserved answer/reasoning tokens, the tool schema, provider framing) — the same
-        // overhead already counted once in currentTokens above — so that fixed amount is measured
-        // once against an empty message list and subtracted back out of every slice estimate
-        // before it is applied to the running total.
-        int fixedOverhead = countTokens([]);
-
-        // A notice is fixed host text. Estimate its own framed slice, subtracting the fixed
-        // call overhead already counted above, rather than rescanning the whole transcript.
-        // Framing it separately is conservative when it was appended to an existing user message;
-        // the final full estimate below is authoritative for actual admission and ceiling margins.
-        if (progress?.EnsureTrimNotice(messages) is { } notice)
-            currentTokens += countTokens([notice]) - fixedOverhead;
-
-        while (currentTokens > maxTokens && guard-- > 0)
+        // The notice can attach to an existing message, so measure its actual framing once.
+        if (progress?.EnsureTrimNotice(messages) is not null)
         {
+            measured = measure(messages);
+        }
+
+        TrimMeasurement fixedOverhead = measure([]);
+
+        Int128 currentTokens = measured.TokenCount;
+
+        int slicesSinceMeasurement = 0;
+
+        while (true)
+        {
+            // Each marginal slice with the same profile may drift by one token from safety-margin
+            // rounding. Check the actual transcript before that drift can hide a potential fit.
+            if (currentTokens <= (Int128)maxTokens + slicesSinceMeasurement)
+            {
+                if (slicesSinceMeasurement > 0)
+                {
+                    measured = measure(messages);
+
+                    currentTokens = measured.TokenCount;
+
+                    slicesSinceMeasurement = 0;
+                }
+
+                if (currentTokens <= maxTokens)
+                {
+                    return true;
+                }
+            }
+
             int removeAt = -1;
 
             bool historical = false;
@@ -259,7 +271,7 @@ internal static class TurnContextGuards
 
             if (removeAt < 0)
             {
-                break;
+                return (slicesSinceMeasurement == 0 ? measured : measure(messages)).TokenCount <= maxTokens;
             }
 
             // A stateless transcript maps N parallel tool calls to ONE assistant message followed by
@@ -276,20 +288,36 @@ internal static class TurnContextGuards
 
             List<MeAiChatMessage> removed = messages.GetRange(removeAt, removeCount);
 
-            currentTokens -= countTokens(removed) - fixedOverhead;
-
             progress?.ObserveTrimmedExchanges(removed);
 
             messages.RemoveRange(removeAt, removeCount);
-        }
 
-        // Measured, not accumulated. currentTokens is a running approximation - the estimator
-        // applies its safety margin as a ceiling over the whole input, and a ceiling does not
-        // distribute over addition, so the removed runs' own margins never sum to exactly the share
-        // they contributed - and a verdict answered from it can disagree with the authoritative
-        // breakdown the caller takes on the very next line. One more estimate settles it against
-        // the list that was actually left, and it is one, not one per removed run.
-        return countTokens(messages) <= maxTokens;
+            // The run and its duplicate fixed call overhead can only be subtracted if they used
+            // the same profile as the full transcript. Removing an unsupported payload can also
+            // change that full profile, so a mismatch warrants an exact count after removal.
+            TrimMeasurement? slice = fixedOverhead.Profile == measured.Profile ? measure(removed) : null;
+
+            if (slice is { } removedMeasurement && removedMeasurement.Profile == measured.Profile)
+            {
+                currentTokens -= (Int128)removedMeasurement.TokenCount - fixedOverhead.TokenCount;
+
+                slicesSinceMeasurement++;
+            }
+            else
+            {
+                measured = measure(messages);
+
+                currentTokens = measured.TokenCount;
+
+                slicesSinceMeasurement = 0;
+            }
+        }
+    }
+
+    internal readonly record struct TrimMeasurement(long TokenCount, ResolvedModelTokenizationProfile? Profile = null)
+    {
+        internal static TrimMeasurement FromBreakdown(ContextTokenBreakdown breakdown) =>
+            new(breakdown.TotalTokensForAdmission, breakdown.Profile);
     }
 
     public static Result CheckContextBudget(

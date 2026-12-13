@@ -3,6 +3,7 @@ using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using RetroDownfall.Arcanum.Infrastructure.DependencyInjection;
 using RetroDownfall.Arcanum.Infrastructure.InstallationReset;
+using RetroDownfall.Arcanum.Infrastructure.Security;
 using RetroDownfall.Arcanum.Secrets.Security;
 using RetroDownfall.Arcanum.Tests.Fixtures;
 
@@ -66,6 +67,16 @@ public sealed class TestCredentialStorePolicyTests
 
         try
         {
+            if (exactOptIn && (!testingEnvironment || !isolatedHome))
+            {
+                AssertRejected(() => ResolveCredentialStore(
+                    testingEnvironment ? TestingEnvironment : Environments.Production,
+                    isolatedHome ? testHome : null,
+                    "1"));
+
+                return;
+            }
+
             Type selectedType = ResolveCredentialStoreType(
                 testingEnvironment ? TestingEnvironment : Environments.Production,
                 isolatedHome ? testHome : null,
@@ -94,6 +105,13 @@ public sealed class TestCredentialStorePolicyTests
 
         try
         {
+            if (optIn == "1")
+            {
+                AssertRejected(() => ResolveCredentialStore(environmentName, testHome, optIn));
+
+                return;
+            }
+
             Type selectedType = ResolveCredentialStoreType(environmentName, testHome, optIn);
 
             Assert.Equal(typeof(OsCredentialStore), selectedType);
@@ -114,17 +132,11 @@ public sealed class TestCredentialStorePolicyTests
 
         try
         {
-            Assert.Equal(
-                typeof(OsCredentialStore),
-                ResolveCredentialStoreType(TestingEnvironment, testRoot, "1"));
+            AssertRejected(() => ResolveCredentialStore(TestingEnvironment, testRoot, "1"));
 
-            Assert.Equal(
-                typeof(OsCredentialStore),
-                ResolveCredentialStoreType(TestingEnvironment, missingHome, "1"));
+            AssertRejected(() => ResolveCredentialStore(TestingEnvironment, missingHome, "1"));
 
-            Assert.Equal(
-                typeof(OsCredentialStore),
-                ResolveCredentialStoreType(TestingEnvironment, outsideHome, "1"));
+            AssertRejected(() => ResolveCredentialStore(TestingEnvironment, outsideHome, "1"));
         }
         finally
         {
@@ -226,9 +238,7 @@ public sealed class TestCredentialStorePolicyTests
                 AspNetCoreEnvironmentVariable,
                 aspNetCoreEnvironment);
 
-            InstallationStartupProbe probe = InstallationStartupProbe.CreateDefault();
-
-            Assert.IsType<OsCredentialStore>(probe.CredentialStore);
+            AssertRejected(() => InstallationStartupProbe.CreateDefault());
         }
         finally
         {
@@ -296,6 +306,13 @@ public sealed class TestCredentialStorePolicyTests
 
             using ServiceProvider provider = services.BuildServiceProvider();
 
+            if (exactOptIn && !expectedInMemory)
+            {
+                AssertRejected(() => provider.GetRequiredService<IOsCredentialStore>());
+
+                return;
+            }
+
             IOsCredentialStore credentials = provider.GetRequiredService<IOsCredentialStore>();
 
             if (!expectedInMemory)
@@ -326,6 +343,15 @@ public sealed class TestCredentialStorePolicyTests
 
             Directory.Delete(testHome, recursive: true);
         }
+    }
+
+    private static void AssertRejected(Action resolve)
+    {
+        InvalidTestCredentialIsolationException rejection = Assert.Throws<InvalidTestCredentialIsolationException>(resolve);
+
+        Assert.Contains("ARCANUM_TEST_HOME", rejection.Message, StringComparison.Ordinal);
+
+        Assert.Contains("arcanum-tests", rejection.Message, StringComparison.Ordinal);
     }
 
     private static Type ResolveCredentialStoreType(

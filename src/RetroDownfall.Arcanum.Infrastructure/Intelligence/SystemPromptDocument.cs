@@ -36,6 +36,8 @@ public enum PromptSegmentKind
     CampaignRollup = 17,
 
     SessionRollup = 18,
+
+    CodingVerification = 19,
 }
 
 public enum PromptSegmentStability
@@ -125,7 +127,8 @@ public sealed record PromptCacheSegmentDescriptor(
             or PromptSegmentKind.CampaignSummary
             or PromptSegmentKind.CampaignRollup
             or PromptSegmentKind.SessionRollup
-            or PromptSegmentKind.AdditionalInstructions => PromptCacheSourceClass.Dynamic,
+            or PromptSegmentKind.AdditionalInstructions
+            or PromptSegmentKind.CodingVerification => PromptCacheSourceClass.Dynamic,
         _ => PromptCacheSourceClass.Unclassified,
     };
 }
