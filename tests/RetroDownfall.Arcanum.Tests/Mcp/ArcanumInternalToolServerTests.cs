@@ -2842,17 +2842,14 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
         Assert.DoesNotContain("private-fixture", output, StringComparison.Ordinal);
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData(false, 126)]
     [InlineData(true, 127)]
     public async Task ExecuteCommand_explains_literal_executable_and_arguments_after_a_combined_command_cannot_start(
         bool unrestricted,
         int expectedExitCode)
     {
-        if (!OperatingSystem.IsMacOS())
-        {
-            return;
-        }
+        Skip.IfNot(OperatingSystem.IsMacOS(), "Requires macOS command launch diagnostics.");
 
         using HostProcessToolsEscapeHatchScope? hatch = unrestricted ? new() : null;
 
@@ -2882,9 +2879,11 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
         Assert.True(output.Contains("argumentList", StringComparison.Ordinal), output);
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task ExecuteCommand_preserves_a_real_child_exit_127_for_an_executable_with_spaces_in_its_path()
     {
+        Skip.IfNot(OperatingSystem.IsMacOS(), "Requires a macOS executable fixture.");
+
         if (!OperatingSystem.IsMacOS())
         {
             return;
