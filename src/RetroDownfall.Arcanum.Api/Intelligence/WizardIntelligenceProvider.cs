@@ -4365,6 +4365,8 @@ public sealed partial class WizardIntelligenceProvider(
 
                     int externalOperationErrors = 0;
 
+                    bool roundCompletedSuccessfully = true;
+
                     streamToolRoundCount++;
 
                     streamTurnAmbients.SetProviderRound(streamToolRoundCount);
@@ -4641,6 +4643,8 @@ public sealed partial class WizardIntelligenceProvider(
 
                                 if (toolFailure is not null) (roundFailures ??= []).Add(toolFailure);
 
+                                roundCompletedSuccessfully &= !processed.Failed && !processed.Denied && toolFailure is null;
+
                                 if (processed.ToolOutcome?.Code == ToolOutcomeCode.ExternalToolError) externalOperationErrors++;
 
                                 if (processed.CanReadWorkspaceCheckOutput && toolFailure?.Output is { } checkOutput)
@@ -4847,6 +4851,7 @@ public sealed partial class WizardIntelligenceProvider(
                         roundFailures,
                         readableCheckOutputs,
                         externalOperationErrors == toolCalls.Count,
+                        roundCompletedSuccessfully,
                         repeatedRound,
                         covenantScope?.Protection is not null || covenantScope?.DerivedSensitivity?.Level is ContentSensitivity.CovenantDerived);
 

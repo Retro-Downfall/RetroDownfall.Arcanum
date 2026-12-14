@@ -118,6 +118,7 @@ public sealed partial class WizardIntelligenceProvider
             IReadOnlyList<TurnFailureEvidence>? observations,
             IReadOnlyDictionary<string, bool>? readableCheckOutputs,
             bool externalOperationErrorsOnly,
+            bool roundCompletedSuccessfully,
             bool repeated,
             bool protectedContent)
         {
@@ -140,6 +141,9 @@ public sealed partial class WizardIntelligenceProvider
 
                 if (diagnostic is not null)
                     advice = $"Use {diagnostic} for a different authorized workspace observation. Identify any information or authority needed to continue.";
+                else if (roundCompletedSuccessfully
+                    && round.All(entry => IsWorkspaceTool(entry.ToolName) && IsNativeObservation(options, entry.ToolName)))
+                    advice = "Continue the task with the evidence already available. If you need more information, inspect a different path or range, or refine your search.";
             }
 
             string prefix = repeated
@@ -256,7 +260,8 @@ public sealed partial class WizardIntelligenceProvider
         }
 
         private static bool IsNativeObservation(ChatOptions options, string name) =>
-            options.Tools?.Any(tool => tool.Name == name && ReadOnlyToolProvenance.IsCurrent(tool)) == true;
+            ToolExecutionPipeline.ResolveRegisteredFunction(options, name) is { } function
+            && ReadOnlyToolProvenance.IsCurrent(function);
 
         private static bool IsWorkspaceTool(string name) => name is
             "read_file" or "list_directory" or "write_file" or "edit_file" or ToolRiskClassifier.SearchWorkspaceToolName

@@ -352,15 +352,23 @@ public sealed partial class WizardIntelligenceProviderTests
 
         EnqueueRecoveryTool(chat, streaming, "read_file", "first-read", WorkspaceReadArguments("present.txt"));
         EnqueueRecoveryTool(chat, streaming, "read_file", "repeat-read", WorkspaceReadArguments("present.txt"));
-        EnqueueRecoveryTool(chat, streaming, "list_directory", "different-observation", new() { ["relativePath"] = "." });
+
+        if (nativeAlternative)
+            EnqueueRecoveryTool(chat, streaming, "list_directory", "different-observation", new() { ["relativePath"] = "." });
+
         EnqueueRecoveryAnswer(chat, streaming, "verified different evidence");
 
         var outcome = await RunRecoveryTurnAsync(chat, tools, streaming);
 
         if (!nativeAlternative)
         {
-            Assert.Equal(ErrorCodes.Hub.NoProgressDetected, outcome.Error);
-            Assert.Equal(2, outcome.Calls.Count);
+            Assert.Null(outcome.Error);
+            Assert.Equal("verified different evidence", outcome.Answer);
+            Assert.Equal(3, outcome.Calls.Count);
+            string fallback = Assert.Single(outcome.Calls[^1].SelectMany(message => message.Contents)
+                .OfType<TextContent>().Select(content => content.Text),
+                text => text.StartsWith("Arcanum recovery guidance", StringComparison.Ordinal));
+            Assert.DoesNotContain("list_directory", fallback, StringComparison.Ordinal);
 
             return;
         }
@@ -372,6 +380,41 @@ public sealed partial class WizardIntelligenceProviderTests
                 && item.Result!.ToString()!.Contains("different.txt", StringComparison.Ordinal));
         Assert.DoesNotContain(outcome.Calls[^1].SelectMany(message => message.Contents)
             .OfType<TextContent>(), item => item.Text.StartsWith("Arcanum recovery guidance", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Strategy_recovery_lets_native_reads_advance_after_all_observation_tools_are_recent(
+        bool streaming, bool repeatsAfterAdvisory)
+    {
+        using ArcanumTestHomeScope home = new("strategy-recent-tools");
+        await using McpConnectionManager manager = McpConnectionManagerHarness.Create();
+
+        _workspace.WriteFile("present.txt", "workspace evidence");
+        FakeMcpConnectionManager tools = await WorkspaceOutcomeToolsAsync(manager, _workspace.Root);
+        ScriptingChatClient chat = new();
+
+        EnqueueRecoveryTool(chat, streaming, "list_directory", "list", new() { ["relativePath"] = "." });
+        EnqueueRecoveryTool(chat, streaming, "read_file", "first-read", WorkspaceReadArguments("present.txt"));
+        EnqueueRecoveryTool(chat, streaming, "read_file", "repeat-read", WorkspaceReadArguments("present.txt"));
+
+        if (repeatsAfterAdvisory)
+            EnqueueRecoveryTool(chat, streaming, "read_file", "continued-repeat", WorkspaceReadArguments("present.txt"));
+        else
+            EnqueueRecoveryAnswer(chat, streaming, "Continued with the workspace evidence.");
+
+        var outcome = await RunRecoveryTurnAsync(chat, tools, streaming);
+
+        Assert.Equal(repeatsAfterAdvisory ? ErrorCodes.Hub.NoProgressDetected : null, outcome.Error);
+        Assert.Equal(repeatsAfterAdvisory ? null : "Continued with the workspace evidence.", outcome.Answer);
+        Assert.Equal(4, outcome.Calls.Count);
+        Assert.Contains(outcome.Calls[^1].SelectMany(message => message.Contents).OfType<FunctionResultContent>(),
+            result => result.CallId == "repeat-read" && Equals(result.Result, "workspace evidence"));
+        Assert.Contains(outcome.Calls[^1].SelectMany(message => message.Contents).OfType<TextContent>(),
+            text => text.Text.Contains("evidence already available", StringComparison.Ordinal));
     }
 
     [Theory]
