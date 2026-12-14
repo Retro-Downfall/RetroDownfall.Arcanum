@@ -157,6 +157,15 @@ public sealed partial class WizardIntelligenceProvider
                 advice = "Do not repeat the same URL request. Continue with authorized workspace evidence if relevant, or answer with the evidence already available and report any missing external evidence.";
             }
 
+            if (repeated && advice is null && roundCompletedSuccessfully
+                && round.All(static entry => entry.CompletedObservation && entry.WorkspaceCheckPassed is not false))
+            {
+                // MCP completion and the read-only hint support advice about repetition. The
+                // tool's text does not establish that the tests it ran passed.
+                prefix = "Arcanum recovery guidance. The repeated tool results are unchanged.";
+                advice = "Use the existing result to continue the task or finish your response. If you need more evidence, choose a different check or verify a new change.";
+            }
+
             if (repeated && advice is null && externalOperationErrorsOnly)
             {
                 prefix = "Arcanum recovery guidance. The external operation returned the same error.";

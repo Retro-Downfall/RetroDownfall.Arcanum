@@ -186,6 +186,72 @@ public sealed partial class WizardIntelligenceProviderTests
         }
     }
 
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    public async Task Strategy_recovery_continues_after_a_repeated_passing_mcp_check(
+        bool streaming, bool reportsReadOnly, bool repeatsAfterGuidance)
+    {
+        const string toolName = "python_test";
+        const string answer = "The public checks passed. The patch is ready.";
+        using JsonDocument schema = JsonDocument.Parse("""{"type":"object","properties":{},"additionalProperties":false}""");
+        await using NoArgumentCheckClient check = new();
+        using ArcanumTestHomeScope home = new("strategy-repeat-passing-check");
+        await using McpConnectionManager manager = McpConnectionManagerHarness.Create();
+
+        _workspace.WriteFile("parser.py", "def parse(): pass\n");
+        FakeMcpConnectionManager tools = await WorkspaceOutcomeToolsAsync(manager, _workspace.Root);
+        tools.Tools.Add(new McpBridgeTool(toolName, "Run the public tests.", schema.RootElement, check, 4096,
+            reportsReadOnly: reportsReadOnly));
+
+        ScriptingChatClient chat = new();
+        EnqueueRecoveryTool(chat, streaming, toolName, "passing-check", new());
+        EnqueueRecoveryTool(chat, streaming, "read_file", "inspect-parser", WorkspaceReadArguments("parser.py"));
+        EnqueueRecoveryTool(chat, streaming, toolName, "repeated-check", new());
+
+        if (repeatsAfterGuidance)
+        {
+            EnqueueRecoveryTool(chat, streaming, toolName, "check-again", new());
+        }
+
+        EnqueueRecoveryAnswer(chat, streaming, answer);
+
+        var outcome = await RunRecoveryTurnAsync(chat, tools, streaming);
+
+        if (reportsReadOnly && !repeatsAfterGuidance)
+        {
+            Assert.Null(outcome.Error);
+            Assert.Equal(answer, outcome.Answer);
+        }
+        else
+        {
+            Assert.Equal(ErrorCodes.Hub.NoProgressDetected, outcome.Error);
+        }
+
+        Assert.Equal(reportsReadOnly ? 4 : 3, outcome.Calls.Count);
+        Assert.Equal(repeatsAfterGuidance ? 3 : 2, check.DispatchedArgumentCounts.Count);
+
+        var content = outcome.Calls[^1].SelectMany(message => message.Contents);
+        string resultCallId = reportsReadOnly ? "repeated-check" : "passing-check";
+        Assert.Equal("Public checks passed.", Assert.Single(content.OfType<FunctionResultContent>(),
+            result => result.CallId == resultCallId).Result);
+
+        string[] guidance = content.OfType<TextContent>().Select(text => text.Text)
+            .Where(text => text.StartsWith("Arcanum recovery guidance", StringComparison.Ordinal)).ToArray();
+        if (reportsReadOnly)
+        {
+            Assert.Contains("existing result", Assert.Single(guidance), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(guidance);
+        }
+    }
+
     private sealed class StrategyExternalTool(string name, object result) : AIFunction
     {
         public override string Name => name;
