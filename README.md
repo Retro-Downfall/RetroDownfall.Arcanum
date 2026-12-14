@@ -32,11 +32,14 @@ On macOS, run `arcanum` after setup to open Command Center. Choose your model en
 
 ## About Arcanum
 
-Arcanum is a local-first AI assistant and inference hub. The native executable provides an interactive terminal, a CLI, and an OpenAI-compatible Chat Completions API. Connect to Ollama or another local model server, or configure a hosted provider.
+Arcanum is a local-first AI assistant for your terminal. Use the interactive Command Center, CLI, or OpenAI-compatible Chat Completions API with Ollama, another local model server, or a hosted provider.
 
-- The agent loop calls models and tools across multiple steps. Use it for coding, workspace search, and repeatable workflows.
-- The encrypted local Grimoire stores Sessions and attachments. Opt-in memory can retrieve relevant context and preserve its provenance.
-- Campaigns organize work by project. The opt-in Guild coordinates work across local and remote agents.
+- **Work through coding tasks.** Give the agent tools to search and edit project files, run checks, and use MCP servers. Send a correction during an active turn or stop it from Command Center.
+- **Find and reuse context.** Find exact terms or use optional semantic search to find related passages. The encrypted local Grimoire stores Sessions and attachments. Opt-in memory records where recalled information came from.
+- **Organize projects and repeat workflows.** Group Sessions in Campaigns, save repeatable workflows as Spells, and coordinate local and remote agents with the opt-in Guild.
+- **Back up and restore your work.** Verify encrypted backups of Sessions, memories, attachments, and settings before restoring them on this computer or moving to another.
+
+[Learn more at retrodownfall.com](https://retrodownfall.com/).
 
 ## Documentation
 
