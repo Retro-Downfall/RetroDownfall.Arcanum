@@ -403,6 +403,9 @@ public sealed class InferenceContextBuilder(
                         && TryMapRecoveryQuestion(entry, result) is { } native
                         ? native : (MapHistoryEntry(entry), MapHistoryEntry(result));
 
+                    if (recoveryResult.Role == ChatRole.System)
+                        TurnContextGuards.RegisterHistoricalToolExchange(recoveryCall, recoveryResult, canEvict: false);
+
                     TurnContextGuards.PreserveRecoveryQuestion(recoveryCall, recoveryResult);
 
                     messages.Add(recoveryCall);
@@ -424,8 +427,8 @@ public sealed class InferenceContextBuilder(
 
                 messages.Add(resultMessage);
 
-                if (!preserveToolHistory && !entry.IsPinned && !result.IsPinned)
-                    TurnContextGuards.RegisterHistoricalToolExchange(callMessage, resultMessage);
+                TurnContextGuards.RegisterHistoricalToolExchange(callMessage, resultMessage,
+                    canEvict: !preserveToolHistory && !entry.IsPinned && !result.IsPinned);
             }
             else if (Included(entry))
             {

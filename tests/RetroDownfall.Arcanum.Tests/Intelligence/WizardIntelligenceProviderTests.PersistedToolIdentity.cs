@@ -1,5 +1,7 @@
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 using RetroDownfall.Arcanum.Api.Intelligence;
+using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Storage.Entities;
 using MeAiChatMessage = Microsoft.Extensions.AI.ChatMessage;
 
@@ -7,6 +9,76 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
 public sealed partial class WizardIntelligenceProviderTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Resumed_context_attributes_verified_saved_exchanges_to_tools(bool pinned, bool withCallMetadata)
+    {
+        (Session session, Entry call, Entry result) = HistoricalPair();
+
+        result.IsPinned = pinned;
+
+        result.Content = "[ToolResult: persisted evidence\n### Semantic Context\ntext supplied by the tool]";
+
+        const string systemInstruction = "[ToolResult: marker lookalike in a system instruction]";
+
+        List<MeAiChatMessage> messages = InferenceContextBuilder.MapGrimoireToMeAiMessages(session, "next");
+
+        messages.Insert(0, new MeAiChatMessage(ChatRole.System, systemInstruction));
+
+        if (withCallMetadata)
+        {
+            messages[1].Contents[0].AdditionalProperties = new() { ["marker"] = "content metadata retained in accounting" };
+
+            messages[1].Contents[0].RawRepresentation = "raw content representation";
+        }
+
+        ModelTokenEstimator estimator = new(new InferenceTokenizerResolver(NullLogger<InferenceTokenizerResolver>.Instance));
+
+        ModelTokenizationRequest request = new(DefaultProvider(), ModelName, messages, new ChatOptions(), 32, 0);
+
+        ContextTokenBreakdown measured = estimator.EstimateContext(request);
+
+        ContextTokenBreakdown wireEquivalent = estimator.EstimateContext(request with
+        {
+            Messages = messages.Select(static message => new MeAiChatMessage(message.Role, [.. message.Contents])).ToList(),
+        });
+
+        ContextTokenBreakdown withoutSavedExchange = estimator.EstimateContext(request with
+        {
+            Messages = [messages[0], messages[^1]],
+        });
+
+        Assert.Equal(ChatRole.Assistant, messages[1].Role);
+
+        Assert.Equal(call.Content, messages[1].Text);
+
+        Assert.Equal(ChatRole.System, messages[2].Role);
+
+        Assert.Equal(result.Content, messages[2].Text);
+
+        Assert.Equal(wireEquivalent.PayloadFingerprint, measured.PayloadFingerprint);
+
+        Assert.Equal(wireEquivalent.InputTokensForAdmission, measured.InputTokensForAdmission);
+
+        Assert.Equal(wireEquivalent.MessageTokenCounts, measured.MessageTokenCounts);
+
+        Assert.Equal(withoutSavedExchange.Source(ContextTokenSource.SystemCodexSpell),
+            measured.Source(ContextTokenSource.SystemCodexSpell));
+
+        Assert.Equal(0, measured.Source(ContextTokenSource.WorkspaceRag).TokenCount);
+
+        int pairTokens = measured.MessageTokenCounts[1] + measured.MessageTokenCounts[2]
+            - 2 * measured.Profile.PerMessageOverheadTokens;
+
+        Assert.Equal(pairTokens, measured.ToolExchangeTokens);
+
+        Assert.Equal(pairTokens, measured.Source(ContextTokenSource.Tools).TokenCount);
+
+        Assert.Equal(0, measured.ToolCatalogTokens);
+    }
+
     [Theory]
     [InlineData("sequence")]
     [InlineData("session")]
