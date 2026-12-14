@@ -6,6 +6,8 @@ using RetroDownfall.Arcanum.Cli.Infrastructure;
 using RetroDownfall.Arcanum.Cli.Services;
 using RetroDownfall.Arcanum.Cli.UX;
 using RetroDownfall.Arcanum.Core.Configuration;
+using RetroDownfall.Arcanum.Core.Intelligence;
+using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 using Terminal.Gui.App;
 using Terminal.Gui.Drivers;
@@ -437,24 +439,7 @@ internal sealed class CommandCenterHost(
                         return;
                     }
 
-                    bool modelPicker = state.Overlay == CommandCenterOverlayKind.ModelPicker;
-
-                    if (e == Key.CursorUp || e == Key.CursorDown)
-                    {
-                        e.Handled = true;
-                        int delta = e == Key.CursorUp ? -1 : 1;
-
-                        if (modelPicker)
-                        {
-                            window.MoveModelSelection(delta, state);
-                        }
-                        else
-                        {
-                            window.MoveSessionSelection(delta, state);
-                        }
-
-                        return;
-                    }
+                    _ = TryHandleOverlayFilterNavigationKey(e, state, window, HandleAction);
 
                     // Anything else is the field's own edit. KeyDown runs before the field inserts the key,
                     // so the list follows the edit through TextChanged below instead of from here.
@@ -1019,27 +1004,7 @@ internal sealed class CommandCenterHost(
                     break;
                 }
 
-                state.FocusRegion = CommandCenterFocusRegion.Sessions;
-                state.FooterHint = null;
-                // Prefer the left Sessions pane when visible (Claude Code–style).
-                // Only open the overlay picker when the sidebar is collapsed (<100 cols).
-                app.Invoke(() =>
-                {
-                    window.FocusSessions(forceOverlay: !window.SidebarVisible);
-                    if (!window.SidebarVisible)
-                    {
-                        state.Overlay = CommandCenterOverlayKind.SessionPicker;
-                        state.SessionFilter = string.Empty;
-                        window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshSidebar);
-                    }
-                    else
-                    {
-                        state.Overlay = CommandCenterOverlayKind.None;
-                        window.EnsureSessionSelection(state);
-                    }
-
-                    window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshFooter);
-                });
+                app.Invoke(() => FocusSessionNavigation(state, window));
                 break;
 
             case CommandCenterAction.NewSession:
@@ -1391,14 +1356,19 @@ internal sealed class CommandCenterHost(
             return;
         }
 
-        state.SessionFilter = string.Empty;
-
         state.FooterHint = older
             ? "Loaded older sessions · Ctrl+PgUp returns toward recent sessions"
             : "Loaded newer sessions · Ctrl+PgDn continues toward older sessions";
 
         app.Invoke(() =>
         {
+            state.SessionFilter = string.Empty;
+
+            if (state.Overlay == CommandCenterOverlayKind.SessionPicker)
+            {
+                window.OverlayFilter.Text = string.Empty;
+            }
+
             window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshSidebar);
 
             window.EnsureSessionSelection(state);
@@ -1434,16 +1404,13 @@ internal sealed class CommandCenterHost(
             return;
         }
 
-        // Transcript Guid fallback (legacy log pick).
-        if (state.FocusRegion == CommandCenterFocusRegion.Transcript
-            && state.Overlay == CommandCenterOverlayKind.None)
+        // The captured log index is valid only when the transcript owned focus at keypress.
+        if (SessionIdLineParser.TryExtractNear(input.LogLines, input.SelectedLogIndex, out Guid logId))
         {
-            if (SessionIdLineParser.TryExtractNear(input.LogLines, input.SelectedLogIndex, out Guid logId))
-            {
-                await ResumeWithConfirmCoreAsync(state, window, app, ui, logId, input.ComposerHasText, cancellationToken)
-                    .ConfigureAwait(false);
-                return;
-            }
+            await ResumeWithConfirmCoreAsync(state, window, app, ui, logId, input.ComposerHasText, cancellationToken)
+                .ConfigureAwait(false);
+
+            return;
         }
 
         if (input.SelectedSessionId is not { } id)
@@ -2154,33 +2121,129 @@ internal sealed class CommandCenterHost(
         }
     }
 
-    private static void CloseOverlay(CommandCenterState state, CommandCenterWindow window, IApplication app)
+    internal static void FocusSessionNavigation(CommandCenterState state, CommandCenterWindow window)
     {
-        state.Overlay = CommandCenterOverlayKind.None;
-        state.SessionFilter = string.Empty;
+        state.FocusRegion = CommandCenterFocusRegion.Sessions;
+
         state.FooterHint = null;
-        app.Invoke(() =>
+
+        // Prefer the sidebar when it fits. Open a fresh filter on narrow terminals.
+        if (!window.SidebarVisible)
         {
-            window.HideOverlayVisual();
-            window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshFooter);
-        });
+            state.Overlay = CommandCenterOverlayKind.SessionPicker;
+
+            state.SessionFilter = string.Empty;
+
+            window.FocusSessions();
+
+            window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshSidebar);
+        }
+        else
+        {
+            bool leavingPicker = state.Overlay == CommandCenterOverlayKind.SessionPicker;
+
+            state.Overlay = CommandCenterOverlayKind.None;
+
+            window.FocusSessions();
+
+            if (leavingPicker)
+            {
+                state.SessionFilter = string.Empty;
+
+                window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshSidebar);
+            }
+
+            window.EnsureSessionSelection(state);
+        }
+
+        window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshFooter);
     }
 
-    private static void CloseOverlayAndFocusInput(
+    internal static bool TryHandleOverlayFilterNavigationKey(
+        Key e,
         CommandCenterState state,
         CommandCenterWindow window,
-        IApplication app)
+        Action<CommandCenterAction> handle)
     {
+        if (state.Overlay == CommandCenterOverlayKind.SessionPicker
+            && (e == Key.PageUp.WithCtrl || e == Key.PageDown.WithCtrl))
+        {
+            return TryMapAndHandle(e, CommandCenterFocusRegion.Sessions, state, window, handle);
+        }
+
+        if (e != Key.CursorUp && e != Key.CursorDown)
+        {
+            return false;
+        }
+
+        e.Handled = true;
+        int delta = e == Key.CursorUp ? -1 : 1;
+
+        if (state.Overlay == CommandCenterOverlayKind.ModelPicker)
+        {
+            window.MoveModelSelection(delta, state);
+        }
+        else
+        {
+            window.MoveSessionSelection(delta, state);
+        }
+
+        return true;
+    }
+
+    private static void CloseOverlay(CommandCenterState state, CommandCenterWindow window, IApplication app) =>
+        CloseOverlayCore(state, window, app, focusInput: false);
+
+    internal static void CloseOverlayAndFocusInput(
+        CommandCenterState state,
+        CommandCenterWindow window,
+        IApplication? app = null) =>
+        CloseOverlayCore(state, window, app, focusInput: true);
+
+    private static void CloseOverlayCore(
+        CommandCenterState state,
+        CommandCenterWindow window,
+        IApplication? app,
+        bool focusInput)
+    {
+        bool refreshSessions = state.SessionFilter.Length > 0;
+
         state.Overlay = CommandCenterOverlayKind.None;
+
         state.SessionFilter = string.Empty;
+
         state.FooterHint = null;
-        state.FocusRegion = CommandCenterFocusRegion.Composer;
-        app.Invoke(() =>
+
+        if (focusInput)
+        {
+            state.FocusRegion = CommandCenterFocusRegion.Composer;
+        }
+
+        void Close()
         {
             window.HideOverlayVisual();
-            window.FocusInput();
+
+            if (refreshSessions)
+            {
+                window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshSidebar);
+            }
+
+            if (focusInput)
+            {
+                window.FocusInput();
+            }
+
             window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshFooter);
-        });
+        }
+
+        if (app is null)
+        {
+            Close();
+        }
+        else
+        {
+            app.Invoke(Close);
+        }
     }
 
     private static void CycleFocus(
@@ -2286,6 +2349,175 @@ internal sealed class CommandCenterHost(
         _ = Interlocked.Exchange(ref _thinkingCallbackQueued, 0);
     }
 
+    private async Task SubmitWorkMessageAsync(
+        string composerText,
+        string prompt,
+        CommandCenterState state,
+        ChannelWriter<CommandCenterUiUpdate> ui,
+        IApplication app,
+        CommandCenterWindow window,
+        CancellationToken cancellationToken)
+    {
+        if (!state.TryBeginWorkMessageSend())
+        {
+            return;
+        }
+
+        void Show(string message)
+        {
+            state.FooterHint = message;
+
+            _ = ui.TryWrite(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshFooter));
+        }
+
+        try
+        {
+            long composerRevision = window.ComposerRevision;
+
+            StagedAttachmentSnapshot staged = state.SnapshotStaged();
+
+            CommandCenterWorkMessageDraft? draft = state.WorkMessageDraft;
+
+            if (draft is { Acknowledged: true })
+            {
+                return;
+            }
+
+            if (draft is not null && !draft.Matches(composerText, staged))
+            {
+                Result<InferenceWorkMessageReceiptDto> lookup = await apiClient.GetInferenceWorkMessageAsync(
+                    draft.WorkId, draft.Request.MessageId, cancellationToken).ConfigureAwait(false);
+
+                if (lookup.IsSuccess && IsReceiptFor(lookup.Value, draft))
+                {
+                    _ = state.TryClearWorkMessageDraft(draft);
+
+                    Show($"{CommandCenterWorkMessageDraft.DescribeState(lookup.Value.State)} Your edited draft is ready to send.");
+                }
+                else
+                {
+                    Show("The earlier send is unconfirmed. Restore its draft and attachments to retry it.");
+                }
+
+                return;
+            }
+
+            if (draft is null)
+            {
+                if (state.GetSteeringWorkId() is not { } workId)
+                {
+                    Show("No active host turn is ready for another message. Your draft is still here.");
+
+                    return;
+                }
+
+                string workingDirectory = state.WorkingDirectory;
+
+                ArcanumSettings settings = settingsMonitor.CurrentValue;
+
+                TurnAttachmentBuildResult attachments = await AbandonableBlockingWork.RunAsync(
+                    () => CommandCenterTurnAttachmentBuilder.BuildAsync(
+                        prompt, workingDirectory, staged.Paths, settings, cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
+
+                foreach (string line in attachments.StatusLines)
+                {
+                    state.Log.Append(SessionLogEntryKind.Status, line);
+                }
+
+                if (attachments.StatusLines.Count > 0)
+                {
+                    _ = ui.TryWrite(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshLog));
+                }
+
+                PingRequest input = new(
+                    Prompt: attachments.Prompt,
+                    AttachedFiles: attachments.AttachedFiles?.ToList(),
+                    ScryingFoci: attachments.ScryingFoci?.ToList(),
+                    AttachmentReferences: staged.References.Length == 0 ? null : staged.References.ToList());
+
+                draft = new CommandCenterWorkMessageDraft(
+                    workId, composerText, staged, new InferenceWorkMessageRequest(Guid.NewGuid(), input));
+
+                state.WorkMessageDraft = draft;
+            }
+
+            Show("Sending message to the active turn…");
+
+            // Serializing retained attachment bytes on a retry must not block the terminal thread.
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+
+            Result<InferenceWorkMessageReceiptDto> result = await apiClient.SendInferenceWorkMessageAsync(
+                draft.WorkId, draft.Request, cancellationToken).ConfigureAwait(false);
+
+            if (result.IsFailure)
+            {
+                if (result.Error.Code.StartsWith("Connection.", StringComparison.Ordinal)
+                    || result.Error.Code.StartsWith("Api.", StringComparison.Ordinal))
+                {
+                    Show("Send is unconfirmed. Press Send again to retry the same message.");
+                }
+                else
+                {
+                    _ = state.TryClearWorkMessageDraft(draft);
+
+                    Show(result.Error.Message);
+                }
+
+                return;
+            }
+
+            InferenceWorkMessageReceiptDto receipt = result.Value;
+
+            if (!IsReceiptFor(receipt, draft))
+            {
+                Show("Send is unconfirmed. Press Send again to retry the same message.");
+
+                return;
+            }
+
+            CommandCenterWorkMessageDraft acknowledged = draft with { Acknowledged = true };
+
+            state.WorkMessageDraft = acknowledged;
+
+            Show(CommandCenterWorkMessageDraft.DescribeState(receipt.State));
+
+            app.Invoke(() =>
+            {
+                if (state.TryClearWorkMessageDraft(acknowledged)
+                    && receipt.State is "pending" or "consumed"
+                    && composerRevision == window.ComposerRevision
+                    && string.Equals(composerText, window.GetComposerText(), StringComparison.Ordinal)
+                    && state.TryClearStagedIfUnchanged(staged))
+                {
+                    window.ClearComposer();
+                }
+
+                window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshAll);
+            });
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning("Preparing or sending work input failed ({ExceptionType}).", exception.GetType().Name);
+
+            Show("The message could not be confirmed. Your draft and attachments are still here.");
+        }
+        finally
+        {
+            state.EndWorkMessageSend();
+        }
+    }
+
+    private static bool IsReceiptFor(InferenceWorkMessageReceiptDto? receipt, CommandCenterWorkMessageDraft draft) =>
+        receipt is not null
+        && receipt.WorkId == draft.WorkId
+        && receipt.MessageId == draft.Request.MessageId
+        && receipt.Order > 0
+        && receipt.State is "pending" or "consumed" or "held" or "failed" or "interrupted";
+
     private async Task HandleSubmitAsync(
         string text,
         CommandCenterState state,
@@ -2345,6 +2577,14 @@ internal sealed class CommandCenterHost(
             return;
         }
 
+        if (state.Generating || state.WorkMessageDraft is not null)
+        {
+            await SubmitWorkMessageAsync(text, payload, state, ui, app, window, linked.Token)
+                .ConfigureAwait(false);
+
+            return;
+        }
+
         if (!_actionGate.Wait(0))
         {
             state.FooterHint = "A session action is still in progress. Send again when it finishes.";
@@ -2378,9 +2618,8 @@ internal sealed class CommandCenterHost(
 
         if (!admitted)
         {
-            // Admission denied — preserve composer text and staged attachments.
-            state.Log.Append(SessionLogEntryKind.Status, "Already generating — Ctrl+C to cancel.");
-            _ = ui.TryWrite(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshLog));
+            await SubmitWorkMessageAsync(text, payload, state, ui, app, window, linked.Token)
+                .ConfigureAwait(false);
             return;
         }
 

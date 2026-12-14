@@ -109,11 +109,29 @@ public sealed partial class GrimoireRepository : ISessionTurnBeginStore
         }
     }
 
-    public async ValueTask<Result<AssistantReplyBeginReceipt>> BeginAssistantReplyAsync(
+    public ValueTask<Result<AssistantReplyBeginReceipt>> BeginAssistantReplyAsync(
         Guid existingSessionId,
         CanonicalCampaignContext campaign,
         string prompt,
         string model,
+        CancellationToken cancellationToken) =>
+        BeginAssistantReplyCoreAsync(existingSessionId, campaign, prompt, model, null, cancellationToken);
+
+    public ValueTask<Result<AssistantReplyBeginReceipt>> BeginAssistantReplyFromInputAsync(
+        Guid existingSessionId,
+        CanonicalCampaignContext campaign,
+        string prompt,
+        string model,
+        SessionInputConsumption input,
+        CancellationToken cancellationToken) =>
+        BeginAssistantReplyCoreAsync(existingSessionId, campaign, prompt, model, input, cancellationToken);
+
+    private async ValueTask<Result<AssistantReplyBeginReceipt>> BeginAssistantReplyCoreAsync(
+        Guid existingSessionId,
+        CanonicalCampaignContext campaign,
+        string prompt,
+        string model,
+        SessionInputConsumption? input,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(prompt);
@@ -200,6 +218,19 @@ public sealed partial class GrimoireRepository : ISessionTurnBeginStore
                 ],
                 cancellationToken).ConfigureAwait(false);
 
+            if (input is not null)
+            {
+                var sqlite = (SqliteTransaction)transaction.GetDbTransaction();
+
+                Result consumed = await ConsumeSessionInputWithinAsync(sqlite.Connection!, sqlite, input, existingSessionId,
+                    userEntryId, prompt, cancellationToken).ConfigureAwait(false);
+
+                if (consumed.IsFailure)
+                {
+                    return consumed.Error;
+                }
+            }
+
             await _entryPersistence
                 .BumpSessionUpdatedAtAsync(existingSessionId, now, cancellationToken)
                 .ConfigureAwait(false);
@@ -235,6 +266,11 @@ public sealed partial class GrimoireRepository : ISessionTurnBeginStore
             return new Error(ErrorCodes.Grimoire.WriteFailed, "The conversation turn could not be started.");
         }
     }
+
+    private Task<Result> ConsumeSessionInputWithinAsync(SqliteConnection connection, SqliteTransaction transaction,
+        SessionInputConsumption input, Guid sessionId, Guid userEntryId, string prompt, CancellationToken cancellationToken) =>
+        SessionInputStore.ConsumeWithinAsync(connection, transaction, input, sessionId, userEntryId, prompt,
+            _inputBoot.BootId, cancellationToken);
 
     /// <summary>
     /// Proves the Session exists, its binding matches the canonical context, and the Campaign is live.

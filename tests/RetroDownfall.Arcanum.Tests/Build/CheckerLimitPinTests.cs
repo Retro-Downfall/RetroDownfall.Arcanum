@@ -1045,8 +1045,8 @@ public sealed class CheckerLimitPinTests(ITestOutputHelper output) : IClassFixtu
     [
         (P + "Api.Intelligence.ChatClientFactory.CompletionCheckedChatClient", [P + "Api.Intelligence.ChatClientFactory.CreateOpenAiCompatibleLease"],
             "Validates completion metadata while forwarding the existing classified streaming model call. The runtime identity wrapper delegates that same call through this wrapper; neither adds an independent provider effect."),
-        (P + "Api.Intelligence.OllamaReasoningChatClient", [P + "Api.Intelligence.ChatClientFactory.CreateOpenAiCompatibleLease"],
-            "Preserves Ollama reasoning within the existing classified chat call; it grants no authority and creates no independent provider effect."),
+        (P + "Api.Intelligence.OpenAiReasoningReplayChatClient", [P + "Api.Intelligence.ChatClientFactory.CreateOpenAiCompatibleLease"],
+            "Preserves provider reasoning within the existing classified chat call; it grants no authority and creates no independent provider effect."),
         (P + "Api.Intelligence.OpenAiRequestAugmentingHandler", [],
             "A message handler of the OpenAI-compatible provider client, built by the client factory. It forwards the request the classified model call makes, so its send is that call."),
         (P + "Api.Intelligence.OpenAiRequestAugmentingHandler.PrefixedStream", [P + "Api.Intelligence.OpenAiRequestAugmentingHandler.ResponseMentionsStrictAsync"],
@@ -1099,6 +1099,9 @@ public sealed class CheckerLimitPinTests(ITestOutputHelper output) : IClassFixtu
             "Bounds the body of an MCP HTTP response inside the handler's send, which is an MCP client call the inventory classifies."),
         (P + "Infrastructure.Mcp.McpHttpResponseBoundHandler.BoundedReadStream", [P + "Infrastructure.Mcp.McpHttpResponseBoundHandler.BoundedContent.CreateContentReadStreamAsync"],
             "Bounds the read of that body, inside the same send."),
+        (P + "Infrastructure.Mcp.ReadOnlyMcpStdioTransport.McpLineReadStream",
+            [P + "Infrastructure.Mcp.ReadOnlyMcpStdioTransport.ProcessSession.ConnectAsync"],
+            "Wraps the already-started read-only MCP session stdout and counts bytes per JSON-RPC line. Reads and disposal delegate to the existing transport stream."),
         (P + "Infrastructure.Storage.EncryptedBlobStore.EncryptedBlobReadStream", [P + "Infrastructure.Storage.EncryptedBlobStore.OpenReadCoreAsync"],
             "Returned only by the encrypted blob store's open-for-read slot, a classified site."),
         (P + "Infrastructure.Storage.EncryptedBlobStore.StreamingEncryptedBlobWriter", [P + "Infrastructure.Storage.EncryptedBlobStore.CreateWriterCoreAsync"],
@@ -1198,6 +1201,8 @@ public sealed class CheckerLimitPinTests(ITestOutputHelper output) : IClassFixtu
     /// <summary>The factories whose product the scan cannot list, and why none of them builds a service the container owns.</summary>
     private static readonly (string Finding, string Reason)[] ReviewedUnlistedFactoryProducts =
     [
+        ("factory delegate invoked by " + P + "Infrastructure.Security.SecureFilePermissions.CreateOwnerOnlyStream for a registration in " + P + "Infrastructure.DependencyInjection.ServiceCollectionExtensions.AddArcanumBackup",
+            "The backup registration reaches the owner-only file writer's WindowsOwnerOnlyTempFileCreateForTests delegate. Its FileStream is scoped to the file write; the registration owns the backup service."),
         ("factory delegate invoked by " + P + "Infrastructure.Security.SecureFilePermissions.CreateOwnerOnlyStream for a registration in " + P + "Infrastructure.DependencyInjection.ServiceCollectionExtensions.AddArcanumInfrastructure",
             "The test seam WindowsOwnerOnlyTempFileCreateForTests, a static delegate that only the tests assign, returns the FileStream the secure file writer uses as a local handle while it writes a file. It is a resource of that call, not the service a registration builds."),
     ];

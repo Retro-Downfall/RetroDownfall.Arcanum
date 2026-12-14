@@ -42,13 +42,7 @@ public sealed class BackupSnapshotGuardCompositionTests : IDisposable
 
         await using (ServiceProvider seed = CreateServices(secrets))
         {
-            IGrimoireDbPassphraseSource source = seed.GetRequiredService<IGrimoireDbPassphraseSource>();
-
-            await GrimoireDatabaseBootstrapper.EnsureInitializedWithoutInstallationLockForTestsAsync(
-                secrets, source, seed.GetRequiredService<IServiceScopeFactory>(),
-                ArcanumPaths.GrimoireDatabaseFile, ArcanumPaths.GrimoireDirectory, CancellationToken.None);
-
-            passphrase = source.Passphrase;
+            passphrase = await InitializeStoppedInstallationAsync(secrets, seed);
         }
 
         await using (SqliteConnection seed = await OpenAsync(ArcanumPaths.GrimoireDatabaseFile, passphrase))
@@ -178,10 +172,7 @@ public sealed class BackupSnapshotGuardCompositionTests : IDisposable
 
         await using ServiceProvider provider = CreateServices(secrets);
 
-        await GrimoireDatabaseBootstrapper.EnsureInitializedWithoutInstallationLockForTestsAsync(
-            secrets, provider.GetRequiredService<IGrimoireDbPassphraseSource>(),
-            provider.GetRequiredService<IServiceScopeFactory>(), ArcanumPaths.GrimoireDatabaseFile,
-            ArcanumPaths.GrimoireDirectory, CancellationToken.None);
+        _ = await InitializeStoppedInstallationAsync(secrets, provider);
 
         string archive = Path.Combine(_home.Root, "portable.arcbackup");
 
@@ -218,6 +209,29 @@ public sealed class BackupSnapshotGuardCompositionTests : IDisposable
         Assert.True(safety.IsValid, string.Join(", ", safety.Issues.Select(issue => issue.Code)));
 
         Assert.True(safety.DatabaseReadable);
+    }
+
+    private static async Task<string> InitializeStoppedInstallationAsync(
+        SyntheticSecrets secrets,
+        ServiceProvider provider)
+    {
+        IGrimoireDbPassphraseSource source = provider.GetRequiredService<IGrimoireDbPassphraseSource>();
+
+        await GrimoireDatabaseBootstrapper.EnsureInitializedWithoutInstallationLockForTestsAsync(
+            secrets, source, provider.GetRequiredService<IServiceScopeFactory>(), ArcanumPaths.GrimoireDatabaseFile,
+            ArcanumPaths.GrimoireDirectory, CancellationToken.None);
+
+        // Bootstrap and backup share this test process. Release the bootstrap pool to model the
+        // setup process exiting before a stopped-host command opens the same installation.
+        using SqliteConnection bootstrapConnection = new(new SqliteConnectionStringBuilder
+        {
+            DataSource = ArcanumPaths.GrimoireDatabaseFile,
+            Password = source.Passphrase,
+        }.ToString());
+
+        SqliteConnection.ClearPool(bootstrapConnection);
+
+        return source.Passphrase;
     }
 
     private static ServiceProvider CreateServices(SyntheticSecrets secrets)

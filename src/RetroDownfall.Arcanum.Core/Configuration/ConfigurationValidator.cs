@@ -1986,6 +1986,13 @@ public sealed class ConfigurationValidator(
                 "Output-limit wire dialect applies only to HTTP providers. Remove the non-default value."));
         }
 
+        if (provider.ReplayReasoningContent)
+        {
+            errors.Add(new ConfigurationValidationError(
+                $"{providerPointer}.replayReasoningContent",
+                "Reasoning content replay applies only to OpenAI-compatible HTTP providers."));
+        }
+
         ValidateHiddenModels(provider, providerPointer, errors);
     }
 

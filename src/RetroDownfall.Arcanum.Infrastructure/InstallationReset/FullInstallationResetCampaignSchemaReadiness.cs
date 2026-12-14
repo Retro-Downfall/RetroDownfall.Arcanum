@@ -17,8 +17,8 @@ namespace RetroDownfall.Arcanum.Infrastructure.InstallationReset;
 /// rebuild — it is a gate, not an installer.
 ///
 /// <para>An installation that predates the cleanup objects must be brought forward through ordinary
-/// schema upgrade before beginning a reset. An authenticated checkpoint that predates markerless
-/// registration may finish on the exact Core42 catalog where it journaled its cleanup children.</para>
+/// schema upgrade before beginning a reset. Authenticated checkpoints may finish on the exact Core43
+/// catalog, or on the exact Core42 catalog when they predate markerless registration.</para>
 ///
 /// <para>Every rejection collapses to one content-free failure. Naming the object that was missing
 /// or drifted would turn a refusal into an oracle over the installed catalog, readable by anyone who
@@ -28,7 +28,21 @@ internal sealed class FullInstallationResetCampaignSchemaReadiness
     : IFullInstallationResetCampaignSchemaReadiness
 {
 
-    private static readonly Lazy<GrimoireSchemaManifest> LegacyResetManifest = new(BuildCore42Manifest);
+    private static readonly string[] Core44InboxObjects =
+    [
+        "inference_work_inboxes",
+        "inference_work_messages",
+        "idx_inference_work_inboxes_session",
+    ];
+
+    private static readonly Lazy<GrimoireSchemaObject[]> Core43Objects = new(() =>
+        [.. GrimoireSchemaCatalog.CoreObjects.Where(
+            static definition => !Core44InboxObjects.Contains(definition.Name, StringComparer.Ordinal))]);
+
+    private static readonly Lazy<GrimoireSchemaManifest> Core43ResetManifest = new(() =>
+        BuildLegacyResetManifest(43, GrimoireSchemaVersionChains.Core43SourceFingerprint, Core43Objects.Value));
+
+    private static readonly Lazy<GrimoireSchemaManifest> Core42ResetManifest = new(BuildCore42Manifest);
 
     private readonly GrimoireSchemaManifestInspector _inspector;
 
@@ -49,17 +63,17 @@ internal sealed class FullInstallationResetCampaignSchemaReadiness
     public Task<Result> RequireExactAsync(
         SqliteConnection liveCoreConnection,
         CancellationToken cancellationToken) =>
-        InspectAsync(liveCoreConnection, allowCore42: false, cancellationToken);
+        InspectAsync(liveCoreConnection, authenticatedResumeHasRecordedMarkerAbsence: null, cancellationToken);
 
     public Task<Result> RequireExactForAuthenticatedResumeAsync(
         SqliteConnection liveCoreConnection,
         bool hasRecordedMarkerAbsence,
         CancellationToken cancellationToken) =>
-        InspectAsync(liveCoreConnection, allowCore42: !hasRecordedMarkerAbsence, cancellationToken);
+        InspectAsync(liveCoreConnection, hasRecordedMarkerAbsence, cancellationToken);
 
     private async Task<Result> InspectAsync(
         SqliteConnection liveCoreConnection,
-        bool allowCore42,
+        bool? authenticatedResumeHasRecordedMarkerAbsence,
         CancellationToken cancellationToken)
     {
 
@@ -84,10 +98,23 @@ internal sealed class FullInstallationResetCampaignSchemaReadiness
 
             if (IsProven(inspection)) return Result.Success();
 
-            if (!allowCore42) return Unready();
+            if (authenticatedResumeHasRecordedMarkerAbsence is not bool hasRecordedMarkerAbsence
+                || !await Core44InboxObjectsAreAbsentAsync(liveCoreConnection, cancellationToken).ConfigureAwait(false))
+            {
+                return Unready();
+            }
+
+            GrimoireSchemaInspectionResult previous = await _inspector.InspectAsync(
+                liveCoreConnection, transaction: null, Core43ResetManifest.Value, cancellationToken).ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (IsProven(previous)) return Result.Success();
+
+            if (hasRecordedMarkerAbsence) return Unready();
 
             GrimoireSchemaInspectionResult legacy = await _inspector.InspectAsync(
-                liveCoreConnection, transaction: null, LegacyResetManifest.Value, cancellationToken).ConfigureAwait(false);
+                liveCoreConnection, transaction: null, Core42ResetManifest.Value, cancellationToken).ConfigureAwait(false);
 
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -119,11 +146,29 @@ internal sealed class FullInstallationResetCampaignSchemaReadiness
     private static bool IsProven(GrimoireSchemaInspectionResult inspection) =>
         inspection.IsValid && !string.IsNullOrEmpty(inspection.InstalledCatalogFingerprint);
 
+    private static async Task<bool> Core44InboxObjectsAreAbsentAsync(
+        SqliteConnection connection, CancellationToken cancellationToken)
+    {
+        // Inspection ignores already-known objects from other catalog shapes. An authenticated
+        // legacy resume must also prove that this later Core transition left none of its objects.
+        using SqliteCommand command = connection.CreateCommand();
+
+        command.CommandText = "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name COLLATE NOCASE IN ($inbox, $messages, $index));";
+
+        command.Parameters.AddWithValue("$inbox", Core44InboxObjects[0]);
+
+        command.Parameters.AddWithValue("$messages", Core44InboxObjects[1]);
+
+        command.Parameters.AddWithValue("$index", Core44InboxObjects[2]);
+
+        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is 0L;
+    }
+
     private static GrimoireSchemaManifest BuildCore42Manifest()
     {
         const string AddedColumn = ", MarkerExpected INTEGER NOT NULL DEFAULT 1 CHECK (MarkerExpected IN (0, 1))";
 
-        GrimoireSchemaObject[] definitions = GrimoireSchemaCatalog.CoreObjects
+        GrimoireSchemaObject[] definitions = Core43Objects.Value
             .Select(static definition => definition.Name == "campaign_path_identities"
                 ? definition with
                 {
@@ -133,13 +178,19 @@ internal sealed class FullInstallationResetCampaignSchemaReadiness
                 : definition)
             .ToArray();
 
+        return BuildLegacyResetManifest(42, GrimoireSchemaVersionChains.Core42SourceFingerprint, definitions);
+    }
+
+    private static GrimoireSchemaManifest BuildLegacyResetManifest(
+        int version, string expectedFingerprint, IReadOnlyList<GrimoireSchemaObject> definitions)
+    {
         string fingerprint = GrimoireSchemaCatalog.ComputeSourceFingerprint(definitions);
 
-        if (!string.Equals(fingerprint, GrimoireSchemaVersionChains.Core42SourceFingerprint, StringComparison.Ordinal))
-            throw new InvalidOperationException("The reconstructed Core42 schema definitions differ from the frozen source.");
+        if (!string.Equals(fingerprint, expectedFingerprint, StringComparison.Ordinal))
+            throw new InvalidOperationException($"The reconstructed Core{version} schema definitions differ from the frozen source.");
 
         return GrimoireSchemaManifestBuilder.Build(
-            GrimoireSchemaFamily.Core, GrimoireSchemaTransactionTier.Core, 42, fingerprint, definitions);
+            GrimoireSchemaFamily.Core, GrimoireSchemaTransactionTier.Core, version, fingerprint, definitions);
     }
 
     private static Result Unready() =>

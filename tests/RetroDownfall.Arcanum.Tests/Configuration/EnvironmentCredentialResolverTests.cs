@@ -26,6 +26,7 @@ public sealed class EnvironmentCredentialResolverTests : IDisposable
                 nameof(ProviderSettings.Models),
                 nameof(ProviderSettings.Name),
                 nameof(ProviderSettings.OutputTokenLimitWireDialect),
+                nameof(ProviderSettings.ReplayReasoningContent),
                 nameof(ProviderSettings.Type),
             ],
             PublicPropertyNames<ProviderSettings>());

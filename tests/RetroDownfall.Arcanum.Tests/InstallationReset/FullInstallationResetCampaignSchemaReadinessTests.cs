@@ -77,9 +77,9 @@ public sealed class FullInstallationResetCampaignSchemaReadinessTests
     [Fact]
     public async Task Exact_core42_can_resume_an_authenticated_reset_without_marker_absence()
     {
-        await using CovenantSchemaScratchDatabase database = await ExactAsync();
+        await using CovenantSchemaScratchDatabase database = await ExactAsync(CoreSchemaVersionFortyThreeFixture.ChainSet());
 
-        // Restore the sole physical difference between Core42 and Core43 in this disposable catalog.
+        // Restore the sole physical difference between Core42 and Core43 in this disposable Core43 catalog.
         await database.ExecuteAsync("ALTER TABLE campaign_path_identities DROP COLUMN MarkerExpected;", Token);
 
         CatalogSnapshot before = await CatalogSnapshot.CaptureAsync(database, Token);
@@ -101,10 +101,53 @@ public sealed class FullInstallationResetCampaignSchemaReadinessTests
         AssertRefused(await readiness.RequireExactForAuthenticatedResumeAsync(database.Connection, hasRecordedMarkerAbsence: false, Token));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Exact_core43_can_resume_an_authenticated_reset(bool hasRecordedMarkerAbsence)
+    {
+        await using CovenantSchemaScratchDatabase database = await ExactAsync(CoreSchemaVersionFortyThreeFixture.ChainSet());
+
+        CatalogSnapshot before = await CatalogSnapshot.CaptureAsync(database, Token);
+
+        FullInstallationResetCampaignSchemaReadiness readiness = Readiness();
+
+        AssertRefused(await readiness.RequireExactAsync(database.Connection, Token));
+
+        Result resume = await readiness.RequireExactForAuthenticatedResumeAsync(database.Connection, hasRecordedMarkerAbsence, Token);
+
+        Assert.True(resume.IsSuccess, resume.IsFailure ? resume.Error.Message : null);
+
+        (await CatalogSnapshot.CaptureAsync(database, Token)).AssertUnchangedFrom(before);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_mixture_of_legacy_schema_and_new_inbox_objects_is_rejected(bool removeMarkerExpectation)
+    {
+        await using CovenantSchemaScratchDatabase database = await ExactAsync();
+
+        await database.ExecuteAsync("DROP TABLE inference_work_messages;", Token);
+
+        if (removeMarkerExpectation)
+        {
+            await database.ExecuteAsync("ALTER TABLE campaign_path_identities DROP COLUMN MarkerExpected;", Token);
+        }
+
+        CatalogSnapshot before = await CatalogSnapshot.CaptureAsync(database, Token);
+
+        FullInstallationResetCampaignSchemaReadiness readiness = Readiness();
+
+        AssertRefused(await readiness.RequireExactForAuthenticatedResumeAsync(database.Connection, hasRecordedMarkerAbsence: false, Token));
+
+        (await CatalogSnapshot.CaptureAsync(database, Token)).AssertUnchangedFrom(before);
+    }
+
     [Fact]
     public async Task Campaign_marker_expectation_transition_converges_from_core42_to_the_current_catalog()
     {
-        await using CovenantSchemaScratchDatabase database = await ExactAsync();
+        await using CovenantSchemaScratchDatabase database = await ExactAsync(CoreSchemaVersionFortyThreeFixture.ChainSet());
 
         await database.ExecuteAsync("ALTER TABLE campaign_path_identities DROP COLUMN MarkerExpected;", Token);
 
@@ -112,6 +155,13 @@ public sealed class FullInstallationResetCampaignSchemaReadinessTests
             static statement => statement.TransactionTier == GrimoireSchemaTransactionTier.Core && statement.ToVersion == 43);
 
         await database.ExecuteAsync(migration.Sql, Token);
+
+        foreach (GrimoireSchemaTransitionStatementResource statement in GrimoireSchemaCatalog.TransitionStatements
+                     .Where(static statement => statement.TransactionTier == GrimoireSchemaTransactionTier.Core && statement.ToVersion == 44)
+                     .OrderBy(static statement => statement.Ordinal))
+        {
+            await database.ExecuteAsync(statement.Sql, Token);
+        }
 
         Result current = await Readiness().RequireExactAsync(database.Connection, Token);
 
@@ -365,7 +415,7 @@ public sealed class FullInstallationResetCampaignSchemaReadinessTests
     private static FullInstallationResetCampaignSchemaReadiness Readiness() =>
         new(new GrimoireSchemaManifestInspector(GrimoireSchemaTierOwnershipRegistry.CreateDefault()));
 
-    private static async Task<CovenantSchemaScratchDatabase> ExactAsync()
+    private static async Task<CovenantSchemaScratchDatabase> ExactAsync(GrimoireSchemaVersionChainSet? chains = null)
     {
 
         CovenantSchemaScratchDatabase database =
@@ -374,7 +424,8 @@ public sealed class FullInstallationResetCampaignSchemaReadinessTests
         try
         {
 
-            _ = await GrimoireSchemaTestInstaller.InstallAsync(database.Connection, 1536, Token);
+            _ = await GrimoireSchemaTestInstaller.InstallAsync(
+                database.Connection, chains ?? GrimoireSchemaVersionChains.Default, 1536, Token);
 
             return database;
 

@@ -264,7 +264,7 @@ internal static class IntelligenceEndpoints
                 return;
             }
 
-            InferenceWorkRegistry.Work work = InferenceWorkEndpoints.Begin(httpContext, workRegistry);
+            InferenceWorkRegistry.Work work = InferenceWorkEndpoints.Begin(httpContext, workRegistry, body);
 
             Result<CanonicalPingTurn> resolvedRequest;
 
@@ -351,7 +351,7 @@ internal static class IntelligenceEndpoints
                 return;
             }
 
-            work.MarkRunning(resolvedRequest.Value.Request.SessionId);
+            work.MarkRunning(resolvedRequest.Value.Request);
 
             IArcanumIntelligenceProvider intelligence = httpContext.RequestServices.GetRequiredService<IArcanumIntelligenceProvider>();
 

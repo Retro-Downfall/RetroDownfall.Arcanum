@@ -12,6 +12,61 @@ namespace RetroDownfall.Arcanum.Tests.Cli.CommandCenter;
 /// </summary>
 public sealed class CommandCenterKeyModelWindowTests
 {
+    [Theory]
+    [InlineData(71, false)]
+    [InlineData(72, true)]
+    public void The_header_shows_the_model_once(int cols, bool selectorVisible)
+    {
+        using CommandCenterWindow window = new();
+
+        window.ApplyAbsoluteLayout(cols, 24);
+
+        CommandCenterState state = new(new SessionLogBuffer()) { Model = "qwen:test" };
+
+        window.ApplyState(state);
+
+        Assert.Equal(selectorVisible, window.ModelSelector.Visible);
+
+        if (selectorVisible)
+        {
+            Assert.Contains("qwen:test", window.ModelSelector.Text, StringComparison.Ordinal);
+
+            Assert.DoesNotContain("model=", window.Header.Text, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains("model=qwen:test", window.Header.Text, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("Session: New Session", window.Header.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Resizing_the_window_moves_the_model_between_the_selector_and_status_line()
+    {
+        using CommandCenterWindow window = new();
+
+        window.ApplyAbsoluteLayout(72, 24);
+
+        CommandCenterState state = new(new SessionLogBuffer()) { Model = "qwen:test" };
+
+        window.ApplyState(state);
+
+        window.ApplyAbsoluteLayout(71, 24);
+
+        Assert.False(window.ModelSelector.Visible);
+
+        Assert.Contains("model=qwen:test", window.Header.Text, StringComparison.Ordinal);
+
+        window.ApplyAbsoluteLayout(72, 24);
+
+        Assert.True(window.ModelSelector.Visible);
+
+        Assert.Contains("qwen:test", window.ModelSelector.Text, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("model=", window.Header.Text, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// <c>TextView.InsertText("\n")</c> appends an empty row after the current line instead of splitting
     /// it, so "a|b" became "ab" plus a blank row and the next key typed after the break went to the wrong

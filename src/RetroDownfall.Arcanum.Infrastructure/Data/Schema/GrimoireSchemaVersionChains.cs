@@ -4,7 +4,7 @@ namespace RetroDownfall.Arcanum.Infrastructure.Data.Schema;
 /// The three shipped version chains, built once from the catalog.
 /// </summary>
 /// <remarks>
-/// Core is at version 43 and declares forty-two steps, Covenant canonical is at version 7 and declares six,
+/// Core is at version 44 and declares forty-three steps, Covenant canonical is at version 7 and declares six,
 /// and the Covenant accelerator is still at version 1 and declares none. A tier that never left version 1
 /// keeps the cheapest state there is - the loader, the planner's evolve arm, the installer's step arm,
 /// and the backfill driver all run in production and find nothing to do - and a tier that has left it
@@ -160,10 +160,13 @@ internal static class GrimoireSchemaVersionChains
     /// Existing transcript rows and tool result receipts keep their identities.</para>
     /// <para>Version 43 records whether a Campaign root requires an on-disk marker. Inherited registrations
     /// retain the marker requirement. Ordinary registration can prove identity without creating a marker.</para>
+    /// <para>Version 44 adds ordered work message receipts and inbox ownership.</para>
     /// </remarks>
-    internal const int CoreSchemaVersion = 43;
+    internal const int CoreSchemaVersion = 44;
 
     internal const string Core42SourceFingerprint = "78B3D2DE1344F8B54BA335B429FBA7C3BD0048DF37918EBF14D1FB3DCCEDDF3B";
+
+    internal const string Core43SourceFingerprint = "DEBAD9D4C78A4607138C99057DE0389F9FECEDC1CAA9F60673AFB4C2DF0060DC";
 
     internal const int GuildCanonicalSchemaVersion = 19;
 
@@ -423,6 +426,8 @@ internal static class GrimoireSchemaVersionChains
             [(GrimoireSchemaTransactionTier.Core, 42)] = "07294998C49940585EF4E77A45D77DA18841CDE4B94B32BFF246DA1802D5267B",
 
             [(GrimoireSchemaTransactionTier.Core, 43)] = Core42SourceFingerprint,
+
+            [(GrimoireSchemaTransactionTier.Core, 44)] = Core43SourceFingerprint,
 
             [(GrimoireSchemaTransactionTier.Core, 39)] = "614F0BD1685656251669D0268734BB045B805B85AD4CD43D9DEDAEA83E4A71B5",
 

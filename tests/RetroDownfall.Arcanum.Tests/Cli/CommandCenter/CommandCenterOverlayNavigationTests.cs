@@ -1,4 +1,5 @@
 using RetroDownfall.Arcanum.Cli.CommandCenter;
+using Terminal.Gui.Input;
 
 namespace RetroDownfall.Arcanum.Tests.Cli.CommandCenter;
 
@@ -110,6 +111,94 @@ public sealed class CommandCenterOverlayNavigationTests
         window.MoveSessionSelection(2, state);
 
         Assert.Equal(sessions[2].Id, state.SelectedSessionId);
+    }
+
+    [Fact]
+    public void Narrow_session_filter_owns_session_focus_while_typing_j_or_k()
+    {
+        using CommandCenterWindow window = new();
+
+        window.ApplyAbsoluteLayout(80, 30);
+
+        window.ShowSessionPickerOverlay();
+
+        Assert.True(window.OverlayFilter.HasFocus);
+
+        Assert.True(window.IsSessionsFocused);
+    }
+
+    [Fact]
+    public void Narrow_session_filter_routes_the_advertised_page_shortcuts()
+    {
+        using CommandCenterWindow window = new();
+
+        window.ApplyAbsoluteLayout(80, 30);
+
+        CommandCenterState state = new(new SessionLogBuffer()) { Sessions = BuildSessions(6) };
+
+        CommandCenterHost.FocusSessionNavigation(state, window);
+
+        List<CommandCenterAction> actions = [];
+
+        Assert.True(CommandCenterHost.TryHandleOverlayFilterNavigationKey(Key.PageDown.WithCtrl, state, window, actions.Add));
+
+        Assert.True(CommandCenterHost.TryHandleOverlayFilterNavigationKey(Key.PageUp.WithCtrl, state, window, actions.Add));
+
+        Assert.Equal(
+            [CommandCenterAction.LoadOlderSessionPage, CommandCenterAction.LoadNewerSessionPage],
+            actions);
+    }
+
+    [Fact]
+    public void Refocusing_narrow_sessions_keeps_filter_and_rows_in_sync()
+    {
+        using CommandCenterWindow window = new();
+
+        window.ApplyAbsoluteLayout(80, 30);
+
+        CommandCenterState state = new(new SessionLogBuffer()) { Sessions = BuildSessions(6) };
+
+        CommandCenterHost.FocusSessionNavigation(state, window);
+
+        window.OverlayFilter.Text = "Session 5";
+
+        CommandCenterHost.ApplyOverlayFilterText(state, window, _ => { });
+
+        Assert.Single(window.GetOverlayLinesSnapshot());
+
+        CommandCenterHost.FocusSessionNavigation(state, window);
+
+        Assert.Equal(state.SessionFilter, window.OverlayFilter.Text);
+
+        Assert.Equal(state.FilteredSessions.Count, window.GetOverlayLinesSnapshot().Count);
+    }
+
+    [Fact]
+    public void Escaping_a_filtered_narrow_picker_restores_all_rows_in_the_widened_sidebar()
+    {
+        using CommandCenterWindow window = new();
+
+        window.ApplyAbsoluteLayout(80, 30);
+
+        CommandCenterState state = new(new SessionLogBuffer()) { Sessions = BuildSessions(6) };
+
+        CommandCenterHost.FocusSessionNavigation(state, window);
+
+        window.OverlayFilter.Text = "Session 5";
+
+        CommandCenterHost.ApplyOverlayFilterText(state, window, _ => { });
+
+        Assert.Single(window.GetOverlayLinesSnapshot());
+
+        window.ApplyAbsoluteLayout(120, 30);
+
+        CommandCenterHost.CloseOverlayAndFocusInput(state, window);
+
+        Assert.False(window.OverlayPane.Visible);
+
+        Assert.Empty(state.SessionFilter);
+
+        Assert.Equal(state.Sessions.Count, window.SessionsView.Source!.ToList().Count);
     }
 
     private static IReadOnlyList<SessionListItem> BuildSessions(int count)

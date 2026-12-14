@@ -39,6 +39,34 @@ public sealed class ToolLoopProgressDetectorTests
         Assert.True(detector.ObserveCompletedRound([check]));
     }
 
+    [Theory]
+    [InlineData("write_file", WorkspaceMutationOperation.Write, true, true, false, false)]
+    [InlineData("apply_patch", WorkspaceMutationOperation.Delete, true, true, false, false)]
+    [InlineData("write_file", WorkspaceMutationOperation.Write, false, true, false, true)]
+    [InlineData("apply_patch", WorkspaceMutationOperation.Delete, true, false, false, true)]
+    [InlineData("write_file", WorkspaceMutationOperation.Write, true, true, true, true)]
+    public void An_identical_read_only_recheck_requires_a_new_committed_native_mutation(
+        string tool, WorkspaceMutationOperation operation, bool committed, bool readOnly, bool protect, bool shouldStop)
+    {
+        ToolLoopProgressDetector detector = new();
+
+        ToolLoopProgressEntry check = detector.CreateEntry("python_test", "{}", "62 passed", protect,
+            completedObservation: readOnly);
+
+        ToolLoopProgressEntry mutation = detector.CreateEntry(tool, "{}", "Change completed", protect,
+            mutations: committed ? [new("tests/test_debug.py", operation)] : null);
+
+        Assert.False(detector.ObserveCompletedRound([check]));
+
+        Assert.False(detector.ObserveCompletedRound([mutation]));
+
+        Assert.Equal(shouldStop, detector.ObserveCompletedRound([check]));
+
+        Assert.True(detector.ObserveCompletedRound([check]));
+
+        Assert.True(detector.ObserveCompletedRound([mutation]));
+    }
+
     [Fact]
     public void Owner_facts_can_change_progress_when_only_a_new_output_locator_cannot()
     {

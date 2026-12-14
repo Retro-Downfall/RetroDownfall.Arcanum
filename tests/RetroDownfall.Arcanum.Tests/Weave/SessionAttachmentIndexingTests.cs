@@ -478,7 +478,7 @@ public sealed class SessionAttachmentIndexingTests : IAsyncLifetime
             covenantKernel: null,
             availabilityRepublisher: null,
             FixtureOrdinaryConnectionFactory.For(_db!),
-            FixtureLabeledArtifactGuard.For(_db!), memoryDelegation: null);
+            FixtureLabeledArtifactGuard.For(_db!), memoryDelegation: null, inputBoot: new());
 
     private async Task ExecuteAsync(string sql)
     {

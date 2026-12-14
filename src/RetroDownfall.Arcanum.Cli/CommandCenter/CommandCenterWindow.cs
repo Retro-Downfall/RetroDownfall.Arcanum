@@ -88,6 +88,8 @@ internal sealed class CommandCenterWindow : Window, ICommandCenterSessionActionW
 
     private SessionLogBuffer? _boundLog;
 
+    private CommandCenterState? _headerState;
+
     private IncantationStore? _boundIncantations;
 
     private IReadOnlyList<SessionListItem> _boundSessions = [];
@@ -310,6 +312,8 @@ internal sealed class CommandCenterWindow : Window, ICommandCenterSessionActionW
 #pragma warning restore CS0618
         Input.ContentsChanged += (_, _) =>
         {
+            ComposerRevision++;
+
             // Mark dirty via layout request only — ApplyAbsoluteLayout owns frame changes.
             _requestComposerLayout?.Invoke();
         };
@@ -486,7 +490,9 @@ internal sealed class CommandCenterWindow : Window, ICommandCenterSessionActionW
 
     public bool IsIncantationsFocused => IncantationsView.HasFocus;
 
-    public bool IsSessionsFocused => SessionsView.HasFocus || (OverlayPane.Visible && OverlayList.HasFocus);
+    public bool IsSessionsFocused => SessionsView.HasFocus
+        || (OverlayPane.Visible && _overlayKind == CommandCenterOverlayKind.SessionPicker
+            && (OverlayFilter.HasFocus || OverlayList.HasFocus));
 
     /// <summary>
     /// The region Terminal.Gui focus is actually in. The overlay's filter and list belong to the
@@ -562,8 +568,12 @@ internal sealed class CommandCenterWindow : Window, ICommandCenterSessionActionW
     public Guid? GetSelectedSessionId(CommandCenterState state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        IReadOnlyList<SessionListItem> list = state.FilteredSessions;
-        if (list.Count == 0)
+
+        // A background refresh can replace the state list before the window redraws.
+        // An index from either view belongs to the rows already bound to that view.
+        IReadOnlyList<SessionListItem> list = _boundSessions;
+
+        if (list.Count == 0 || (OverlayPane.Visible && _overlayKind != CommandCenterOverlayKind.SessionPicker))
         {
             return null;
         }
@@ -572,6 +582,8 @@ internal sealed class CommandCenterWindow : Window, ICommandCenterSessionActionW
         int index = Math.Clamp(view.SelectedItem ?? 0, 0, list.Count - 1);
         return list[index].Id;
     }
+
+    internal long ComposerRevision { get; private set; }
 
     public string GetComposerText()
     {
@@ -729,11 +741,14 @@ internal sealed class CommandCenterWindow : Window, ICommandCenterSessionActionW
                 or CommandCenterUiUpdateKind.RefreshHeader
                 or CommandCenterUiUpdateKind.RefreshFooter)
             {
-                Header.Text = TruncateToWidth(state.HeaderText, Math.Max(8, Header.Frame.Width - 2));
+                _headerState = state;
+
+                UpdateHeader(state);
+
                 Footer.Text = string.IsNullOrWhiteSpace(state.FooterHint)
                     ? CommandCenterHintBar.Fit(state.FooterHintItems(ModelSelectorVisible), Math.Max(8, _cols - 2))
                     : TruncateToWidth(state.FooterHint!, Math.Max(8, _cols - 2));
-                UpdateModelSelector(state);
+
                 UpdateThinkingLabel(state);
             }
 
@@ -901,7 +916,7 @@ internal sealed class CommandCenterWindow : Window, ICommandCenterSessionActionW
     public void EnsureSessionSelection(CommandCenterState state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        IReadOnlyList<SessionListItem> list = state.FilteredSessions;
+        IReadOnlyList<SessionListItem> list = _boundSessions;
         if (list.Count == 0)
         {
             return;
@@ -1310,8 +1325,12 @@ internal sealed class CommandCenterWindow : Window, ICommandCenterSessionActionW
         }
     }
 
-    private void UpdateModelSelector(CommandCenterState state)
+    private void UpdateHeader(CommandCenterState state)
     {
+        Header.Text = TruncateToWidth(
+            state.FormatHeaderText(includeModel: !ModelSelectorVisible),
+            Math.Max(8, Header.Frame.Width - 2));
+
         if (!ModelSelectorVisible)
         {
             ModelSelector.Text = string.Empty;
@@ -1345,6 +1364,7 @@ internal sealed class CommandCenterWindow : Window, ICommandCenterSessionActionW
         _overlayShowFilter = true;
         OverlayBody.Visible = false;
         OverlayBody.Text = string.Empty;
+        OverlayFilter.Text = string.Empty;
         OverlayFilter.Visible = true;
         OverlayList.Visible = true;
         OverlayList.Y = 1;
@@ -1516,7 +1536,7 @@ internal sealed class CommandCenterWindow : Window, ICommandCenterSessionActionW
             return;
         }
 
-        IReadOnlyList<SessionListItem> list = state.FilteredSessions;
+        IReadOnlyList<SessionListItem> list = _boundSessions;
         if (list.Count == 0)
         {
             return;
@@ -1915,6 +1935,11 @@ internal sealed class CommandCenterWindow : Window, ICommandCenterSessionActionW
             ModelSelector.Width = 0;
 
             Header.Width = Dim.Fill();
+        }
+
+        if (_headerState is { } headerState)
+        {
+            UpdateHeader(headerState);
         }
 
         int bodyH = Math.Max(ComposerLayout.MinBodyHeight, _rows - headerH - inputH - footerH);

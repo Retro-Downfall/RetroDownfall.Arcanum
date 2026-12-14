@@ -36,7 +36,7 @@ public sealed class GrimoireSchemaVersionChainTests
     [Fact]
     public void The_shipped_head_versions_are_the_ones_this_binary_declares()
     {
-        Assert.Equal(43, GrimoireSchemaVersionChains.CoreSchemaVersion);
+        Assert.Equal(44, GrimoireSchemaVersionChains.CoreSchemaVersion);
 
         Assert.Equal(7, GrimoireSchemaVersionChains.CovenantCanonicalSchemaVersion);
 
@@ -72,7 +72,8 @@ public sealed class GrimoireSchemaVersionChainTests
 
         await command.ExecuteNonQueryAsync();
 
-        var upgraded = await GrimoireSchemaTestInstaller.InstallAndDrainCoreAsync(connection, 64, CancellationToken.None);
+        var upgraded = await GrimoireSchemaTestInstaller.InstallAndDrainCoreAsync(
+            connection, 64, CancellationToken.None, CoreSchemaVersionFortyThreeFixture.ChainSet());
 
         Assert.Equal(43, upgraded.Core.SchemaVersion);
 

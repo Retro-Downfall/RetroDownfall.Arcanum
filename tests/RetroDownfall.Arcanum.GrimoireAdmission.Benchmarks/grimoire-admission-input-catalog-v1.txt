@@ -129,6 +129,7 @@ R	src/RetroDownfall.Arcanum.Core/Configuration/WardSettings.cs
 R	src/RetroDownfall.Arcanum.Core/Configuration/WebBrowsingSettings.cs
 R	src/RetroDownfall.Arcanum.Core/Configuration/WorkspaceCheckArgumentPolicy.cs
 R	src/RetroDownfall.Arcanum.Core/Configuration/WorkspaceCheckExecutableConfigurationPolicy.cs
+R	src/RetroDownfall.Arcanum.Core/Configuration/WorkspaceCheckOperatorConfigurationPolicy.cs
 R	src/RetroDownfall.Arcanum.Core/Configuration/WorkspaceCheckPortableDotNetPolicy.cs
 R	src/RetroDownfall.Arcanum.Core/Configuration/WorkspaceCheckSdkVersion.cs
 R	src/RetroDownfall.Arcanum.Core/Configuration/WorkspaceRootPolicy.cs
@@ -219,6 +220,9 @@ R	src/RetroDownfall.Arcanum.Core/Covenant/ProviderCallEnvelope.cs
 R	src/RetroDownfall.Arcanum.Core/Covenant/ProviderCallMaterializationSnapshot.cs
 R	src/RetroDownfall.Arcanum.Core/Covenant/ProviderCallSensitivities.cs
 R	src/RetroDownfall.Arcanum.Core/Covenant/SessionCampaignBindingWireContracts.cs
+R	src/RetroDownfall.Arcanum.Core/Crucible/CrucibleContracts.cs
+R	src/RetroDownfall.Arcanum.Core/Crucible/ICrucibleArbiter.cs
+R	src/RetroDownfall.Arcanum.Core/Crucible/ICrucibleOutcomeStore.cs
 R	src/RetroDownfall.Arcanum.Core/Daemons/DaemonExecutionDetail.cs
 R	src/RetroDownfall.Arcanum.Core/Daemons/DaemonExecutionSummary.cs
 R	src/RetroDownfall.Arcanum.Core/Daemons/DaemonJobInfo.cs
@@ -339,6 +343,9 @@ R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/GrimoireEntryDto.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/GuardrailAuditRecord.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/HostDefectRecord.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/InferenceAuditRecord.cs
+R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/InferenceWorkMessageDraftDto.cs
+R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/InferenceWorkMessageReceiptDto.cs
+R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/InferenceWorkStatusDto.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/IntelligenceEvent.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/IntelligenceEventDiscriminator.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/IntelligenceEventType.cs
@@ -348,6 +355,7 @@ R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/ManaCountResult.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/McpServerStatusDto.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/PromptResponseDto.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/PromptTurnResult.cs
+R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/ProviderCallProgress.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/ScryingFocusDto.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/ToolOutcome.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/Models/TurnFailureEvidence.cs
@@ -551,10 +559,12 @@ R	src/RetroDownfall.Arcanum.Core/Security/WardResolutionOrigins.cs
 R	src/RetroDownfall.Arcanum.Core/Serialization/ArcanumCoreJsonContext.cs
 R	src/RetroDownfall.Arcanum.Core/Serialization/AuditJsonContext.cs
 R	src/RetroDownfall.Arcanum.Core/Serialization/ConfigurationJsonContext.cs
+R	src/RetroDownfall.Arcanum.Core/Serialization/CrucibleJsonContext.cs
 R	src/RetroDownfall.Arcanum.Core/Serialization/ExactNullableDecimalJsonConverter.cs
 R	src/RetroDownfall.Arcanum.Core/Serialization/GrimoireJsonContext.cs
 R	src/RetroDownfall.Arcanum.Core/Serialization/GuildJsonContext.cs
 R	src/RetroDownfall.Arcanum.Core/Serialization/LexiconJsonContext.cs
+R	src/RetroDownfall.Arcanum.Core/Serialization/SessionInputJsonContext.cs
 R	src/RetroDownfall.Arcanum.Core/Serialization/StringOnlyJsonStringEnumConverter.cs
 R	src/RetroDownfall.Arcanum.Core/Storage/ArcanumPaths.cs
 R	src/RetroDownfall.Arcanum.Core/Storage/AttachmentLimitExceededException.cs
@@ -587,6 +597,7 @@ R	src/RetroDownfall.Arcanum.Core/Storage/IIdempotencyStore.cs
 R	src/RetroDownfall.Arcanum.Core/Storage/ISanctumBreachRepository.cs
 R	src/RetroDownfall.Arcanum.Core/Storage/ISessionAttachmentStore.cs
 R	src/RetroDownfall.Arcanum.Core/Storage/ISessionContextPinStore.cs
+R	src/RetroDownfall.Arcanum.Core/Storage/ISessionInputStore.cs
 R	src/RetroDownfall.Arcanum.Core/Storage/ISessionRecoveryCheckpointStore.cs
 R	src/RetroDownfall.Arcanum.Core/Storage/ISessionSummaryMaintenanceStore.cs
 R	src/RetroDownfall.Arcanum.Core/Storage/ISessionTurnBeginStore.cs
@@ -611,6 +622,7 @@ R	src/RetroDownfall.Arcanum.Core/Storage/SessionAttachmentToolAmbient.cs
 R	src/RetroDownfall.Arcanum.Core/Storage/SessionAttachmentTurnBudget.cs
 R	src/RetroDownfall.Arcanum.Core/Storage/SessionCompactionModelSnapshot.cs
 R	src/RetroDownfall.Arcanum.Core/Storage/SessionDerivedArtifactContracts.cs
+R	src/RetroDownfall.Arcanum.Core/Storage/SessionInputPayload.cs
 R	src/RetroDownfall.Arcanum.Core/Storage/UnseenServantWatermark.cs
 R	src/RetroDownfall.Arcanum.Core/Telemetry/ArcanumMetrics.cs
 R	src/RetroDownfall.Arcanum.Core/Tower/Campaign.cs
@@ -1854,6 +1866,7 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/IGrimoireRestartableReadO
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/IGrimoireSchemaBackfill.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/IGrimoireSchemaDataInitializer.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/IdentitySpellingBackfill.cs
+R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Indexes/idx_inference_work_inboxes_session.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Indexes/idx_session_attachment_chunks_retrieval_scope.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Indexes/idx_session_recovery_checkpoints_pending.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/InstallationTurnQuotaBackfill.cs
@@ -1928,6 +1941,8 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/external_disclosur
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/external_disclosure_state.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/grimoire_feature_schemas.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/grimoire_schema_transitions.sql
+R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/inference_work_inboxes.sql
+R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/inference_work_messages.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/installation_turn_quota_state.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/lexicon_annal_fact_provenance.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/lexicon_entries.sql
@@ -2349,6 +2364,9 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V42/010_sessi
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V42/020_session_recovery_checkpoints_guard_update.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V42/030_idx_session_recovery_checkpoints_pending.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V43/010_campaign_path_marker_expectation.sql
+R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V44/010_inference_work_inboxes.sql
+R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V44/020_inference_work_messages.sql
+R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V44/030_idx_inference_work_inboxes_session.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V5/010_Sessions_Id_guard_identity_insert.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V5/020_Sessions_Id_guard_identity_update.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V5/030_Sessions_CampaignId_guard_identity_insert.sql
@@ -3366,6 +3384,7 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/ProtectedArtifactTransfe
 R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/ProtectedSessionTransferIntentStore.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/SessionCampaignBindingReader.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/SessionEntryPersistence.cs
+R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/SessionInputStore.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/SessionRecoveryCheckpointStore.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/SessionRepository.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Repositories/SessionTurnClaimStore.cs
@@ -3565,6 +3584,7 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheck
 R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckProcessStartInfoFactory.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckProfileCatalog.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckRestoreArtifactSeeder.cs
+R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckRuntime.Operator.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckRuntime.Portable.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckRuntime.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckSdkResolver.cs

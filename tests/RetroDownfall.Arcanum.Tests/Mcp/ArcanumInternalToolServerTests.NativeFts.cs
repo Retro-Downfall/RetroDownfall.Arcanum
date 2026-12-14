@@ -30,7 +30,7 @@ public sealed partial class ArcanumInternalToolServerTests
 
         GrimoireRepository repository = new(db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
             new TestOptionsSnapshot<ArcanumSettings>(new ArcanumSettings()), covenantKernel: null, availabilityRepublisher: null,
-            FixtureOrdinaryConnectionFactory.For(db), FixtureLabeledArtifactGuard.For(db), memoryDelegation: null);
+            FixtureOrdinaryConnectionFactory.For(db), FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         await using TestMcpSession session = await CreateSessionAsync(
             intelligenceSettings: ArcanumRuntimeDefaults.Intelligence with { EnableArchiveSearch = true },
@@ -70,7 +70,7 @@ public sealed partial class ArcanumInternalToolServerTests
 
         GrimoireRepository repository = new(db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
             new TestOptionsSnapshot<ArcanumSettings>(new ArcanumSettings()), covenantKernel: null, availabilityRepublisher: null,
-            FixtureOrdinaryConnectionFactory.For(db), FixtureLabeledArtifactGuard.For(db), memoryDelegation: null);
+            FixtureOrdinaryConnectionFactory.For(db), FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         await using TestMcpSession session = await CreateSessionAsync(
             intelligenceSettings: ArcanumRuntimeDefaults.Intelligence with { EnableArchiveSearch = true },
@@ -122,7 +122,7 @@ public sealed partial class ArcanumInternalToolServerTests
 
         GrimoireRepository repository = new(db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
             new TestOptionsSnapshot<ArcanumSettings>(new ArcanumSettings()), covenantKernel: null, availabilityRepublisher: null,
-            FixtureOrdinaryConnectionFactory.For(db), FixtureLabeledArtifactGuard.For(db), memoryDelegation: null);
+            FixtureOrdinaryConnectionFactory.For(db), FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         await using TestMcpSession session = await CreateSessionAsync(
             intelligenceSettings: ArcanumRuntimeDefaults.Intelligence with { EnableArchiveSearch = true },
@@ -156,7 +156,7 @@ public sealed partial class ArcanumInternalToolServerTests
 
         GrimoireRepository repository = new(db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
             new TestOptionsSnapshot<ArcanumSettings>(options), covenantKernel: null, availabilityRepublisher: null,
-            FixtureOrdinaryConnectionFactory.For(db), FixtureLabeledArtifactGuard.For(db), memoryDelegation: null);
+            FixtureOrdinaryConnectionFactory.For(db), FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         await using TestMcpSession session = await CreateSessionAsync(
             intelligenceSettings: ArcanumRuntimeDefaults.Intelligence with

@@ -222,7 +222,7 @@ public sealed class EntryTimestampComparisonTests(GrimoireFixture fixture) : IAs
             availabilityRepublisher: null,
             FixtureOrdinaryConnectionFactory.For(_db),
             FixtureLabeledArtifactGuard.For(_db),
-            memoryDelegation: null);
+            memoryDelegation: null, inputBoot: new());
 
     private static DateTimeOffset Boundary(int hour, int fractionalTicks) =>
         new DateTimeOffset(2026, 9, 9, hour, 0, 0, TimeSpan.Zero).AddTicks(fractionalTicks);

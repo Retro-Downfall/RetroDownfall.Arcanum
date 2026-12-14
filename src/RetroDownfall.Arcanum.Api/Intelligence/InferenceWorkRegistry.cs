@@ -1,5 +1,7 @@
 using Microsoft.Extensions.Logging;
+using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
+using RetroDownfall.Arcanum.Core.Storage;
 
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
@@ -16,13 +18,13 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
     private readonly Queue<Guid> _settled = new();
 
-    internal Work Begin()
+    internal Work Begin(PingRequest request)
     {
         lock (_gate)
         {
             Guid id = Guid.NewGuid();
 
-            Work work = new(this, new InferenceWorkStatusDto(id, null, clock.GetUtcNow(), "preparing"));
+            Work work = new(this, new InferenceWorkStatusDto(id, null, clock.GetUtcNow(), "preparing"), request);
 
             _work.Add(id, work);
 
@@ -50,6 +52,14 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
         }
     }
 
+    internal Work? Find(Guid id)
+    {
+        lock (_gate)
+        {
+            return _work.GetValueOrDefault(id);
+        }
+    }
+
     internal InferenceWorkStatusDto? Stop(Guid id)
     {
         lock (_gate)
@@ -70,9 +80,148 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
         }
     }
 
-    internal sealed class Work(InferenceWorkRegistry owner, InferenceWorkStatusDto status)
+    internal sealed class Work(InferenceWorkRegistry owner, InferenceWorkStatusDto status, PingRequest request)
     {
         private string _terminalState = "interrupted";
+
+        private readonly SemaphoreSlim _messageOrder = new(1);
+
+        private InferenceWorkAttempt? _attempt;
+
+        private IDisposable? _sessionLease;
+
+        private Guid? _leasedSession;
+
+        private bool _waiting;
+
+        private bool _admissionClosed;
+
+        private bool _hadInput;
+
+        internal PingRequest Request { get; private set; } = request;
+
+        internal Guid? SessionId
+        {
+            get
+            {
+                lock (owner._gate) return Status.SessionId;
+            }
+        }
+
+        internal bool HadInput
+        {
+            get
+            {
+                lock (owner._gate) return _hadInput;
+            }
+        }
+
+        internal bool CanAcceptInput
+        {
+            get
+            {
+                lock (owner._gate)
+                {
+                    return !_admissionClosed && Status.State is ("preparing" or "running")
+                        && !Request.ForwardClientTools && !InferenceContextBuilder.HasStatelessMessages(Request);
+                }
+            }
+        }
+
+        internal async ValueTask<IDisposable> EnterMessageOrderAsync(CancellationToken cancellationToken)
+        {
+            await _messageOrder.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            return new MessageLease(_messageOrder);
+        }
+
+        internal void CloseInputAdmission(string? terminalState = null)
+        {
+            lock (owner._gate)
+            {
+                _admissionClosed = true;
+
+                if (terminalState is not null) SealOutcomeUnderLock(terminalState);
+            }
+        }
+
+        internal void NotePendingInput()
+        {
+            lock (owner._gate)
+            {
+                _hadInput = true;
+
+                _waiting = true;
+
+                _attempt?.RequestSteering();
+            }
+        }
+
+        internal void SelectPendingInput(bool hasMore)
+        {
+            lock (owner._gate) _waiting = hasMore;
+        }
+
+        internal InferenceWorkAttempt BeginAttempt(StoredSessionInput? input, CancellationToken cancellationToken)
+        {
+            lock (owner._gate)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                InferenceWorkAttempt attempt = new(this, input, cancellationToken);
+
+                _attempt = attempt;
+
+                if (_waiting) attempt.RequestSteering();
+
+                return attempt;
+            }
+        }
+
+        internal void EndAttempt(InferenceWorkAttempt attempt)
+        {
+            lock (owner._gate)
+            {
+                if (ReferenceEquals(_attempt, attempt)) _attempt = null;
+            }
+        }
+
+        internal bool TryHoldSession(SessionTurnConcurrencyGate sessionGate, Guid sessionId, out IDisposable? borrowed)
+        {
+            lock (owner._gate)
+            {
+                borrowed = null;
+
+                if (_leasedSession is { } existing)
+                {
+                    if (existing != sessionId) return false;
+                }
+                else
+                {
+                    if (!sessionGate.TryAcquire(sessionId, out _sessionLease)) return false;
+
+                    _leasedSession = sessionId;
+
+                    Status = Status with { SessionId = sessionId };
+                }
+
+                borrowed = BorrowedSessionLease.Instance;
+
+                return true;
+            }
+        }
+
+        private sealed class MessageLease(SemaphoreSlim semaphore) : IDisposable
+        {
+            public void Dispose() => semaphore.Release();
+        }
+
+        private sealed class BorrowedSessionLease : IDisposable
+        {
+            internal static readonly BorrowedSessionLease Instance = new();
+
+            public void Dispose() { }
+        }
 
         internal InferenceWorkStatusDto Status { get; set; } = status;
 
@@ -86,13 +235,15 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
         internal CancellationToken StopToken => Cancellation.Token;
 
-        internal void MarkRunning(Guid? sessionId)
+        internal void MarkRunning(PingRequest resolved)
         {
             lock (owner._gate)
             {
                 if (Status.State == "preparing")
                 {
-                    Status = Status with { SessionId = sessionId, State = "running" };
+                    Request = resolved;
+
+                    Status = Status with { SessionId = resolved.SessionId, State = "running" };
                 }
             }
         }
@@ -101,20 +252,27 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
         {
             lock (owner._gate)
             {
+                if (Status.SessionId is { } bound && bound != sessionId)
+                {
+                    throw new InvalidOperationException("The inference work cannot change its bound Session.");
+                }
+
                 Status = Status with { SessionId = sessionId };
             }
         }
 
         internal void SealOutcome(string terminalState)
         {
-            lock (owner._gate)
-            {
-                if (Status.State is "preparing" or "running")
-                {
-                    _terminalState = terminalState;
+            lock (owner._gate) SealOutcomeUnderLock(terminalState);
+        }
 
-                    Status = Status with { State = "settling" };
-                }
+        private void SealOutcomeUnderLock(string terminalState)
+        {
+            if (Status.State is "preparing" or "running")
+            {
+                _terminalState = terminalState;
+
+                Status = Status with { State = "settling" };
             }
         }
 
@@ -152,9 +310,13 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
             Cancellation.Dispose();
 
+            _sessionLease?.Dispose();
+
             lock (owner._gate)
             {
                 IsSettled = true;
+
+                Request = new PingRequest(string.Empty);
 
                 StopCallbacks = null;
 

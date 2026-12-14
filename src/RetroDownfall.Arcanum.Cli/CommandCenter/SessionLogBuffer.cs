@@ -137,10 +137,11 @@ internal sealed class SessionLogBuffer
         SessionLogEntry before,
         SessionLogEntryKind kind,
         string text,
-        bool streaming = false)
+        bool streaming = false,
+        Guid? sourceEntryId = null)
     {
         ArgumentNullException.ThrowIfNull(before);
-        SessionLogEntry entry = new(kind, SanitizeAndClamp(kind, text ?? string.Empty), streaming);
+        SessionLogEntry entry = new(kind, SanitizeAndClamp(kind, text ?? string.Empty), streaming, sourceEntryId);
 
         lock (_gate)
         {

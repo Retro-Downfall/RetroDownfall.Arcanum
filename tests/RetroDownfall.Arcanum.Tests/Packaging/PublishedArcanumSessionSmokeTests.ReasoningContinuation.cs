@@ -28,7 +28,14 @@ public sealed partial class PublishedArcanumSessionSmokeTests
     private const string ReasoningVisible = "published-tool-round-visible";
 
     [SkippableFact]
-    public async Task Published_ollama_tool_continuation_replays_reasoning_without_persisting_it()
+    public Task Published_ollama_tool_continuation_replays_reasoning_without_persisting_it() =>
+        VerifyReasoningContinuationAsync(replayReasoningContent: false);
+
+    [SkippableFact]
+    public Task Published_openai_compatible_tool_continuation_replays_reasoning_content_without_persisting_it() =>
+        VerifyReasoningContinuationAsync(replayReasoningContent: true);
+
+    private static async Task VerifyReasoningContinuationAsync(bool replayReasoningContent)
     {
         string executable = global::System.Environment.GetEnvironmentVariable(PublishedExecutableVariable) ?? string.Empty;
 
@@ -45,6 +52,8 @@ public sealed partial class PublishedArcanumSessionSmokeTests
         ProcessOutputCapture? output = null;
 
         List<(bool Streaming, string? Reasoning, string? Visible)> observedReasoning = [];
+
+        string reasoningField = replayReasoningContent ? "reasoning_content" : "reasoning";
 
         try
         {
@@ -70,6 +79,15 @@ public sealed partial class PublishedArcanumSessionSmokeTests
                 ConfigurationJsonContext.Default.ArcanumConfigurationFile)!;
 
             configuration.Arcanum.Features.Reasoning = true;
+
+            if (replayReasoningContent)
+            {
+                ProviderSettings settings = Assert.Single(configuration.Arcanum.Providers);
+
+                settings.LocalRuntimeId = null;
+
+                settings.ReplayReasoningContent = true;
+            }
 
             await File.WriteAllTextAsync(configurationPath, JsonSerializer.Serialize(configuration, ConfigurationJsonContext.Default.ArcanumConfigurationFile));
 
@@ -98,7 +116,7 @@ public sealed partial class PublishedArcanumSessionSmokeTests
 
                 Guid sessionId = (await ReadDataAsync(created, ArcanumJsonContext.Default.ApiResponseSessionDetailDto, deadline.Token)).Id;
 
-                string prompt = ReasoningPrompt + (streaming ? "-stream" : "-buffered");
+                string prompt = $"{ReasoningPrompt}-{reasoningField}-{(streaming ? "stream" : "buffered")}";
 
                 PingRequest ping = new(prompt, Model: ExpectedModel, SessionId: sessionId,
                     DisableMcpTools: true, SkipSpellRouting: true, MaxOutputTokens: 32,
@@ -130,7 +148,7 @@ public sealed partial class PublishedArcanumSessionSmokeTests
                 JsonElement assistant = Assert.Single(messages, message => message.GetProperty("role").GetString() == "assistant"
                     && message.TryGetProperty("tool_calls", out _));
 
-                observedReasoning.Add((streaming, assistant.TryGetProperty("reasoning", out JsonElement reasoning) ? reasoning.GetString() : null,
+                observedReasoning.Add((streaming, assistant.TryGetProperty(reasoningField, out JsonElement reasoning) ? reasoning.GetString() : null,
                     assistant.TryGetProperty("content", out JsonElement content) && content.ValueKind == JsonValueKind.String ? content.GetString() : null));
 
                 JsonElement toolCall = Assert.Single(assistant.GetProperty("tool_calls").EnumerateArray());
@@ -176,7 +194,8 @@ public sealed partial class PublishedArcanumSessionSmokeTests
             isolation.Delete();
         }
 
-        string? receiptPath = global::System.Environment.GetEnvironmentVariable("ARCANUM_PUBLISHED_REASONING_RECEIPT");
+        string? receiptPath = replayReasoningContent ? null
+            : global::System.Environment.GetEnvironmentVariable("ARCANUM_PUBLISHED_REASONING_RECEIPT");
 
         bool mismatch = observedReasoning.Any(observation => observation.Reasoning != ReasoningSentinel
             || observation.Visible != ReasoningVisible);
@@ -188,10 +207,10 @@ public sealed partial class PublishedArcanumSessionSmokeTests
         }
 
         Assert.All(observedReasoning, observation => Assert.True(observation.Reasoning == ReasoningSentinel,
-            $"Ollama continuation omitted provider reasoning (streaming={observation.Streaming})."));
+            $"The continuation omitted {reasoningField} (streaming={observation.Streaming})."));
 
         Assert.All(observedReasoning, observation => Assert.True(observation.Visible == ReasoningVisible,
-            $"Ollama continuation omitted visible assistant text (streaming={observation.Streaming})."));
+            $"The continuation omitted visible assistant text (streaming={observation.Streaming})."));
 
         if (!string.IsNullOrWhiteSpace(receiptPath))
         {
@@ -219,8 +238,11 @@ public sealed partial class PublishedArcanumSessionSmokeTests
                 return true;
             }
 
+            string reasoningField = prompt.StartsWith(ReasoningPrompt + "-reasoning_content-", StringComparison.Ordinal)
+                ? "reasoning_content" : "reasoning";
+
             string message = phase == 0
-                ? "\"role\":\"assistant\",\"reasoning\":\"" + ReasoningSentinel + "\",\"content\":\"" + ReasoningVisible + "\",\"tool_calls\":[{"
+                ? "\"role\":\"assistant\",\"" + reasoningField + "\":\"" + ReasoningSentinel + "\",\"content\":\"" + ReasoningVisible + "\",\"tool_calls\":[{"
                     + (streaming ? "\"index\":0," : "")
                     + "\"id\":\"call-published-reasoning\",\"type\":\"function\",\"function\":{\"name\":\"get_local_system_time\",\"arguments\":\"{}\"}}]"
                 : "\"role\":\"assistant\",\"content\":\"" + ReasoningFinal + "\"";

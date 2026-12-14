@@ -16,6 +16,7 @@ using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
+using RetroDownfall.Arcanum.Core.Storage;
 using RetroDownfall.Arcanum.Core.Tower;
 
 namespace RetroDownfall.Arcanum.Api.Tower;
@@ -207,16 +208,18 @@ internal static class InferenceExecuteWriter
         CancellationToken applicationStopping = services?.GetService<IHostApplicationLifetime>()?.ApplicationStopping
             ?? CancellationToken.None;
 
-        using CancellationTokenSource streamCts = continueThenReplay
-            ? CancellationTokenSource.CreateLinkedTokenSource(applicationStopping, ownershipLost, operatorStop)
+        // Keyed work keeps its detached response capture lifetime. An in-progress frame can
+        // finish on either surface after Stop cancels inference, so the stopped outcome can follow.
+        using CancellationTokenSource transportCts = continueThenReplay
+            ? CancellationTokenSource.CreateLinkedTokenSource(applicationStopping, ownershipLost)
             : CancellationTokenSource.CreateLinkedTokenSource(
-                httpContext.RequestAborted,
-                cancellationToken,
-                applicationStopping,
-                ownershipLost,
-                operatorStop);
+                httpContext.RequestAborted, cancellationToken, applicationStopping, ownershipLost);
+
+        using CancellationTokenSource streamCts = CancellationTokenSource.CreateLinkedTokenSource(transportCts.Token, operatorStop);
 
         CancellationToken ct = streamCts.Token;
+
+        CancellationToken transportToken = transportCts.Token;
 
         PrepareResponse(httpContext);
 
@@ -241,14 +244,15 @@ internal static class InferenceExecuteWriter
 
             TimeSpan interval = heartbeatInterval ?? ResolveHeartbeatInterval(services);
 
-            await foreach (IntelligenceEvent? tick in WithHeartbeats(
-                intelligence.StreamPromptAsync(
-                    request,
-                    ArcanumInvocationContexts.ForTurn(httpContext, request, campaign),
-                    ct,
-                    auditContext),
-                interval,
-                ct).ConfigureAwait(false))
+            IAsyncEnumerable<IntelligenceEvent> frames = work is not null
+                && !request.ForwardClientTools && !InferenceContextBuilder.HasStatelessMessages(request)
+                && services?.GetService<ISessionInputStore>() is { } inputs
+                && services.GetService<InferenceWorkMessagePreparation>() is { } messagePreparation
+                    ? InferenceWorkStream.RunAsync(httpContext, work, intelligence, request, campaign, auditContext,
+                        inputs, messagePreparation, ct)
+                    : intelligence.StreamPromptAsync(request, ArcanumInvocationContexts.ForTurn(httpContext, request, campaign), ct, auditContext);
+
+            await foreach (IntelligenceEvent? tick in WithHeartbeats(frames, interval, ct).ConfigureAwait(false))
             {
                 // Claim before the source can resume. A failed flush or replay-only drain must
                 // not let the public iterator's ordinary-consumer continuation acknowledge it.
@@ -282,9 +286,9 @@ internal static class InferenceExecuteWriter
                     // inside one, so it can never split a document.
                     try
                     {
-                        await httpContext.Response.Body.WriteAsync(NewlineBytes, ct).ConfigureAwait(false);
+                        await httpContext.Response.Body.WriteAsync(NewlineBytes, transportToken).ConfigureAwait(false);
 
-                        await httpContext.Response.Body.FlushAsync(ct).ConfigureAwait(false);
+                        await httpContext.Response.Body.FlushAsync(transportToken).ConfigureAwait(false);
 
                         responseStarted = true;
                     }
@@ -328,9 +332,9 @@ internal static class InferenceExecuteWriter
 
                 try
                 {
-                    await httpContext.Response.Body.WriteAsync(eventBuffer.WrittenMemory, ct).ConfigureAwait(false);
+                    await httpContext.Response.Body.WriteAsync(eventBuffer.WrittenMemory, transportToken).ConfigureAwait(false);
 
-                    await httpContext.Response.Body.FlushAsync(ct).ConfigureAwait(false);
+                    await httpContext.Response.Body.FlushAsync(transportToken).ConfigureAwait(false);
 
                     responseStarted = true;
 
@@ -363,7 +367,10 @@ internal static class InferenceExecuteWriter
         {
             if (operatorStop.IsCancellationRequested)
             {
-                await InferenceWorkEndpoints.WriteStoppedAsync(httpContext).ConfigureAwait(false);
+                if (!transportToken.IsCancellationRequested)
+                {
+                    await InferenceWorkEndpoints.WriteStoppedAsync(httpContext).ConfigureAwait(false);
+                }
 
                 return;
             }

@@ -6,6 +6,7 @@ using RetroDownfall.Arcanum.Api.Security;
 using RetroDownfall.Arcanum.Api.Serialization;
 using RetroDownfall.Arcanum.Api.Streaming;
 using RetroDownfall.Arcanum.Api.Tower;
+using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 
@@ -32,11 +33,13 @@ internal static class InferenceWorkEndpoints
         group.MapPost("/intelligence/work/{id:guid}/stop", (Guid id, InferenceWorkRegistry work, HttpContext context) =>
             Status(context, work.Stop(id)))
             .WithName("StopInferenceWork");
+
+        group.MapInferenceWorkMessages();
     }
 
-    internal static InferenceWorkRegistry.Work Begin(HttpContext context, InferenceWorkRegistry registry)
+    internal static InferenceWorkRegistry.Work Begin(HttpContext context, InferenceWorkRegistry registry, PingRequest request)
     {
-        InferenceWorkRegistry.Work work = registry.Begin();
+        InferenceWorkRegistry.Work work = registry.Begin(request);
 
         context.Features.Set(work);
 
@@ -44,7 +47,12 @@ internal static class InferenceWorkEndpoints
 
         if (!TurnIdempotencyAmbient.OwnershipLostToken.CanBeCanceled)
         {
-            context.Response.OnCompleted(work.SettleAsync);
+            context.Response.OnCompleted(async () =>
+            {
+                await InferenceWorkMessages.SettleInboxAsync(work, context).ConfigureAwait(false);
+
+                await work.SettleAsync().ConfigureAwait(false);
+            });
         }
 
         return work;
@@ -52,6 +60,11 @@ internal static class InferenceWorkEndpoints
 
     internal static async Task WriteStoppedAsync(HttpContext context)
     {
+        if (context.Features.Get<InferenceWorkRegistry.Work>() is { } work)
+        {
+            await InferenceWorkMessages.SettleInboxAsync(work, context).ConfigureAwait(false);
+        }
+
         CancellationToken client = context.RequestAborted;
 
         if (client.IsCancellationRequested)
@@ -84,6 +97,11 @@ internal static class InferenceWorkEndpoints
 
     internal static ApiResponse<string> StoppedResponse(HttpContext context) =>
         ApiResponse<string>.FromResult(Result<string>.Failure(Stopped), TraceId(context));
+
+    internal static ApiResponse<string> SteeredResponse(HttpContext context) =>
+        ApiResponse<string>.FromResult(Result<string>.Failure(
+            new Error(ErrorCodes.Hub.InferenceWorkSteered, "This request accepted a correction. Open its Session or message receipts to inspect the work.")),
+            TraceId(context));
 
     private static IResult Status(HttpContext context, InferenceWorkStatusDto? status)
     {

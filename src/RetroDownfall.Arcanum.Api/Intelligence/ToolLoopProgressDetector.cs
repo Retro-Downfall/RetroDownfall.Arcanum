@@ -21,7 +21,7 @@ internal readonly record struct ToolLoopProgressEntry(
     NativeEditTransition? Edit = null,
     bool? WorkspaceCheckPassed = null,
     bool ChangedWorkspace = false,
-    bool CanRecheckAfterEdit = false);
+    bool CanRecheckAfterMutation = false);
 
 internal readonly record struct NativeEditTransition(string Digest, string InverseDigest);
 
@@ -57,7 +57,7 @@ internal sealed class ToolLoopProgressDetector
 
     private string? _restoredCheckRequest;
 
-    private int _freshEditOrdinal;
+    private int _freshMutationOrdinal;
 
     private int _evictedExchanges;
 
@@ -145,16 +145,22 @@ internal sealed class ToolLoopProgressDetector
 
         NativeEditTransition? edit = null;
 
-        bool changedWorkspace = toolName == "edit_file" && failure is null
-            && mutations is [{ Operation: WorkspaceMutationOperation.Edit, RelativePath: var path }]
-            && TryReadEditTransition(path, argumentsJson, out edit);
+        // The tool pipeline supplies committed facts only from a native workspace owner.
+        bool changedWorkspace = failure is null && mutations is { Count: > 0 } && toolName switch
+        {
+            "edit_file" => mutations is [{ Operation: WorkspaceMutationOperation.Edit, RelativePath: var path }]
+                && TryReadEditTransition(path, argumentsJson, out edit),
+            "write_file" => mutations is [{ Operation: WorkspaceMutationOperation.Write }],
+            ToolRiskClassifier.ApplyPatchToolName => true,
+            _ => false,
+        };
 
-        bool canRecheckAfterEdit = completedObservation
+        bool canRecheckAfterMutation = completedObservation
             && (failure is null || workspaceCheckPassed.HasValue)
             && (mutations is null or { Count: 0 });
 
         return new(toolName, argumentsJson, resultText, failure?.Phase, failure?.Effect, failure?.NextAction,
-            edit, workspaceCheckPassed, changedWorkspace, canRecheckAfterEdit);
+            edit, workspaceCheckPassed, changedWorkspace, canRecheckAfterMutation);
     }
 
     private static bool TryReadEditTransition(string path, string arguments, out NativeEditTransition? transition)
@@ -267,11 +273,11 @@ internal sealed class ToolLoopProgressDetector
         ToolLoopProgressEntry single = entries.Count == 1 ? entries[0] : default;
 
         // A successful check against changed source can return exactly the earlier summary.
-        // Only a new, host-proved edit makes the immediately following recheck fresh.
-        bool rechecking = _protectedKey is null && single.CanRecheckAfterEdit && latestMatch is not null
-            && latestMatch.Ordinal < _freshEditOrdinal && _freshEditOrdinal == _completedRounds - 1;
+        // One newly observed native mutation makes the immediately following recheck fresh.
+        bool rechecking = _protectedKey is null && single.CanRecheckAfterMutation && latestMatch is not null
+            && latestMatch.Ordinal < _freshMutationOrdinal && _freshMutationOrdinal == _completedRounds - 1;
 
-        _freshEditOrdinal = !repeated && single.ChangedWorkspace ? _completedRounds : 0;
+        _freshMutationOrdinal = !repeated && single.ChangedWorkspace ? _completedRounds : 0;
 
         string? checkRequest = single.WorkspaceCheckPassed.HasValue
             ? Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(single.ArgumentsJson)))

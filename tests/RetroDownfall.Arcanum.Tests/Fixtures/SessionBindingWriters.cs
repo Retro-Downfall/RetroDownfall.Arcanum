@@ -52,7 +52,7 @@ internal static class SessionBindingWriters
             covenantKernel: null,
             availabilityRepublisher: null,
             FixtureOrdinaryConnectionFactory.For(db),
-            FixtureLabeledArtifactGuard.For(db), memoryDelegation: null);
+            FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         Result<Guid> created = await repository.CreateBoundSessionAsync(
             CanonicalCampaignContext.Create(

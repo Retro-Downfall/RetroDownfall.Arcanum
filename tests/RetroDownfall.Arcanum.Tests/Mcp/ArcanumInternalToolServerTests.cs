@@ -933,11 +933,24 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
 
         Assert.Equal(wireCheckpoints[modelPage.Matches.Length - 1], modelPage.NextCursor);
 
-        WorkspaceSearchToolResultEnvelope resumed = ReadPage(await SearchAsync(modelPage.NextCursor));
+        string resumedWire = await SearchAsync(modelPage.NextCursor);
+
+        Assert.Equal(modelPage.NextCursor, ReadPage(resumedWire).PageStartCursor);
+
+        string resumedModel = ToolExecutionPipeline.MaterializeToolResultForModel(
+            ToolRiskClassifier.SearchWorkspaceToolName,
+            new TrustedStructuredToolResult(TrustedStructuredToolResultKind.WorkspaceSearch, resumedWire),
+            new ToolResultMaterializer());
+
+        using JsonDocument resumedDocument = JsonDocument.Parse(resumedModel);
+
+        Assert.False(resumedDocument.RootElement.TryGetProperty("_pageStartCursor", out _));
+
+        Assert.False(resumedDocument.RootElement.TryGetProperty("_matchCursors", out _));
+
+        WorkspaceSearchToolResultEnvelope resumed = ReadPage(resumedModel);
 
         Assert.Equal("ok", resumed.Status);
-
-        Assert.Equal(modelPage.NextCursor, resumed.PageStartCursor);
 
         Assert.NotEmpty(resumed.Matches);
 

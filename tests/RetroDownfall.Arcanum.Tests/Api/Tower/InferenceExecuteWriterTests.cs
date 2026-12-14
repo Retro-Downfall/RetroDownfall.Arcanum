@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -876,6 +877,200 @@ public sealed class InferenceExecuteWriterTests
         Assert.Contains("error", output, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("late boom", output, StringComparison.Ordinal);
         Assert.Contains(InferenceExecuteWriter.PublicStreamFailureMessage, output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Operator_stop_cancels_inference_without_aborting_a_held_response_write(bool heartbeat, bool keyed)
+    {
+        InferenceWorkRegistry registry = new(TimeProvider.System,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<InferenceWorkRegistry>.Instance);
+
+        PingRequest request = new("prompt");
+
+        InferenceWorkRegistry.Work work = registry.Begin(request);
+
+        work.MarkRunning(request);
+
+        using ServiceProvider services = new ServiceCollection().BuildServiceProvider();
+
+        DefaultHttpContext context = new() { RequestServices = services };
+
+        StartedResponseFeature response = new();
+
+        context.Features.Set<IHttpResponseFeature>(response);
+
+        context.Features.Set(work);
+
+        await using HeldResponseWrite body = new();
+
+        context.Response.Body = body;
+
+        if (keyed)
+        {
+            context.Request.Headers.Append("Idempotency-Key", "held-response-write");
+        }
+
+        CancelObservedInference inference = new(heartbeat);
+
+        Task writing = InferenceExecuteWriter.WriteStreamAsync(context, inference, request, CancellationToken.None,
+            heartbeatInterval: heartbeat ? TimeSpan.FromMilliseconds(10) : TimeSpan.Zero);
+
+        try
+        {
+            CancellationToken firstWrite = await body.FirstWrite.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            response.Started = true;
+
+            Assert.Equal("stopRequested", registry.Stop(work.Id)?.State);
+
+            if (work.StopCallbacks is { } callbacks)
+            {
+                await callbacks.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+
+            Assert.False(firstWrite.IsCancellationRequested);
+
+            await inference.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.False(writing.IsCompleted);
+
+            body.Release.TrySetResult();
+
+            await writing.WaitAsync(TimeSpan.FromSeconds(5));
+
+            string output = Encoding.UTF8.GetString(body.ToArray());
+
+            Assert.Contains("Hub.InferenceStopped", output, StringComparison.Ordinal);
+
+            Assert.Equal(1, inference.Calls);
+        }
+        finally
+        {
+            body.Release.TrySetResult();
+
+            registry.Stop(work.Id);
+
+            await writing.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await work.SettleAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Keyed_request_abort_preserves_an_in_progress_response_capture()
+    {
+        using CancellationTokenSource disconnected = new();
+
+        DefaultHttpContext context = new() { RequestAborted = disconnected.Token };
+
+        context.Request.Headers.Append("Idempotency-Key", "held-write-client-disconnect");
+
+        await using HeldResponseWrite body = new();
+
+        context.Response.Body = body;
+
+        CancelObservedInference inference = new(heartbeat: false);
+
+        Task writing = InferenceExecuteWriter.WriteStreamAsync(context, inference, new PingRequest("prompt"),
+            CancellationToken.None, heartbeatInterval: TimeSpan.Zero);
+
+        try
+        {
+            CancellationToken firstWrite = await body.FirstWrite.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await disconnected.CancelAsync();
+
+            Assert.False(firstWrite.IsCancellationRequested);
+
+            body.Release.TrySetResult();
+
+            await inference.WaitingForFinish.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.False(inference.Cancelled.Task.IsCompleted);
+
+            inference.Finish.TrySetResult();
+
+            await writing.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(1, inference.Calls);
+
+            Assert.Contains("finished", Encoding.UTF8.GetString(body.ToArray()), StringComparison.Ordinal);
+
+            Assert.True(TurnContextGuards.IsIdempotencyTerminal(context));
+        }
+        finally
+        {
+            body.Release.TrySetResult();
+
+            inference.Finish.TrySetResult();
+
+            await writing.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private sealed class StartedResponseFeature : HttpResponseFeature
+    {
+        public bool Started { get; set; }
+
+        public override bool HasStarted => Started;
+    }
+
+    private sealed class HeldResponseWrite : MemoryStream
+    {
+        public TaskCompletionSource<CancellationToken> FirstWrite { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (FirstWrite.TrySetResult(cancellationToken))
+            {
+                await Release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await base.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class CancelObservedInference(bool heartbeat) : IArcanumIntelligenceProvider
+    {
+        public int Calls { get; private set; }
+
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource WaitingForFinish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Finish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<Result<PromptTurnResult>> ExecutePromptAsync(
+            PingRequest request, ArcanumInvocationContext invocationContext, CancellationToken cancellationToken,
+            InferenceAuditContext? auditContext = null) => throw new NotSupportedException();
+
+        public async IAsyncEnumerable<IntelligenceEvent> StreamPromptAsync(
+            PingRequest request, ArcanumInvocationContext invocationContext,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken,
+            InferenceAuditContext? auditContext = null)
+        {
+            Calls++;
+
+            using CancellationTokenRegistration diagnostic = cancellationToken.Register(() => Cancelled.TrySetResult());
+
+            if (!heartbeat)
+            {
+                yield return new IntelligenceEvent(IntelligenceEventType.Token, "partial-output");
+            }
+
+            WaitingForFinish.TrySetResult();
+
+            await Finish.Task.WaitAsync(cancellationToken);
+
+            yield return new IntelligenceEvent(IntelligenceEventType.Result, "finished");
+        }
     }
 
     private sealed class StoppingLifetime(CancellationToken stopping) : IHostApplicationLifetime

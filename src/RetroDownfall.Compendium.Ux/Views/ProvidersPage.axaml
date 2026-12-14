@@ -112,6 +112,10 @@
                                         ItemsSource="{Binding OutputTokenLimitWireDialectValues}"
                                         SelectedItem="{Binding OutputTokenLimitWireDialect, Mode=TwoWay}" />
 
+                <controls:LabeledToggle Label="Replay reasoning after tool calls"
+                                        Description="Enable when this HTTP provider requires reasoning_content for tool continuations in the same turn."
+                                        IsVisible="{Binding IsHttpProvider}"
+                                        IsOn="{Binding ReplayReasoningContent, Mode=TwoWay}" />
 
                 <controls:LabeledStepper Label="Context window limit"
                                          Description="Factual provider context-window capacity."

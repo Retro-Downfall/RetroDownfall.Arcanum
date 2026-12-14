@@ -166,6 +166,64 @@ public sealed class CommandCenterPickerSelectionTests
         Assert.Equal(state.Sessions[0].Id, window.GetSelectedSessionId(state));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Enter_captures_the_visible_session_while_refreshed_rows_are_waiting_to_render(bool overlay)
+    {
+        using CommandCenterWindow window = new();
+
+        CommandCenterState state = SessionState();
+
+        if (overlay)
+        {
+            window.ShowSessionPickerOverlay();
+        }
+
+        window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshSidebar);
+
+        window.MoveSessionSelection(1, state);
+
+        SessionListItem alpha = state.Sessions[0];
+
+        SessionListItem beta = state.Sessions[1];
+
+        state.Sessions = [beta, alpha];
+
+        Assert.Equal(beta.Id, SessionActionWindowState.Capture(window, state).SelectedSessionId);
+
+        window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshSidebar);
+
+        Assert.Equal(beta.Id, SessionActionWindowState.Capture(window, state).SelectedSessionId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Moving_the_highlight_uses_the_visible_session_order_during_a_refresh(bool overlay)
+    {
+        using CommandCenterWindow window = new();
+
+        CommandCenterState state = SessionState();
+
+        if (overlay)
+        {
+            window.ShowSessionPickerOverlay();
+        }
+
+        window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshSidebar);
+
+        SessionListItem alpha = state.Sessions[0];
+
+        SessionListItem beta = state.Sessions[1];
+
+        state.Sessions = [beta, alpha];
+
+        window.MoveSessionSelection(1, state);
+
+        Assert.Equal(beta.Id, SessionActionWindowState.Capture(window, state).SelectedSessionId);
+    }
+
     [Fact]
     public void The_session_cursor_stays_visible_after_the_sidebar_rows_are_rebuilt()
     {

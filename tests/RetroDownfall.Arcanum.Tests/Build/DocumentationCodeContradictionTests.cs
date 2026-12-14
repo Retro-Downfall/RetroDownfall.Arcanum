@@ -558,7 +558,7 @@ public sealed class DocumentationCodeContradictionTests
 
         string writer = ReadSource("Api", "Intelligence", "GrimoireTurnWriter.cs");
 
-        Assert.Contains("claimedBeginStore!.BeginClaimedAssistantReplyAsync", writer, StringComparison.Ordinal);
+        Assert.Matches(@"claimedBeginStore!\s*\.BeginClaimedAssistantReplyAsync\(claimLease,", writer);
 
         Assert.Contains("receipt.Value.Preflight.PreRequestHistoryRevision", writer, StringComparison.Ordinal);
 

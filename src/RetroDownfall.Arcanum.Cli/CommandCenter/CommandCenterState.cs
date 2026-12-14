@@ -208,6 +208,24 @@ internal sealed class CommandCenterState
         }
     }
 
+    internal bool TryClearStagedIfUnchanged(StagedAttachmentSnapshot sent)
+    {
+        lock (_stagedGate)
+        {
+            if (!_stagedAttachmentPaths.SetEquals(sent.Paths)
+                || !_stagedAttachmentReferences.SetEquals(sent.References))
+            {
+                return false;
+            }
+
+            _stagedAttachmentPaths.Clear();
+
+            _stagedAttachmentReferences.Clear();
+
+            return true;
+        }
+    }
+
     public IReadOnlyList<SessionAttachmentDto> SessionAttachments { get; set; } = [];
 
     private int _turnActive;
@@ -258,6 +276,33 @@ internal sealed class CommandCenterState
     private readonly Lock _turnWorkGate = new();
 
     private TurnWork? _turnWork;
+
+    private CommandCenterWorkMessageDraft? _workMessageDraft;
+
+    private int _workMessageSendActive;
+
+    internal CommandCenterWorkMessageDraft? WorkMessageDraft
+    {
+        get => Volatile.Read(ref _workMessageDraft);
+        set => Volatile.Write(ref _workMessageDraft, value);
+    }
+
+    internal bool TryBeginWorkMessageSend() => Interlocked.CompareExchange(ref _workMessageSendActive, 1, 0) == 0;
+
+    internal void EndWorkMessageSend() => Volatile.Write(ref _workMessageSendActive, 0);
+
+    internal bool TryClearWorkMessageDraft(CommandCenterWorkMessageDraft draft) =>
+        ReferenceEquals(Interlocked.CompareExchange(ref _workMessageDraft, null, draft), draft);
+
+    internal Guid? GetSteeringWorkId()
+    {
+        lock (_turnWorkGate)
+        {
+            return _turnWork is { StopRequested: false } work && ReferenceEquals(work.Owner, TurnCts)
+                ? work.Id
+                : null;
+        }
+    }
 
     private sealed class TurnWork(CancellationTokenSource owner, Guid id)
     {
@@ -474,30 +519,34 @@ internal sealed class CommandCenterState
         }
     }
 
-    public string HeaderText
+    public string HeaderText => FormatHeaderText(includeModel: true);
+
+    public string FormatHeaderText(bool includeModel)
     {
-        get
+        string health = ServeLaunch?.Status switch
         {
-            string health = ServeLaunch?.Status switch
-            {
-                ServeLaunchStatus.AlreadyRunning or ServeLaunchStatus.Started => "●",
-                ServeLaunchStatus.Failed or ServeLaunchStatus.AuthFailed => "○",
-                _ => "·",
-            };
+            ServeLaunchStatus.AlreadyRunning or ServeLaunchStatus.Started => "●",
+            ServeLaunchStatus.Failed or ServeLaunchStatus.AuthFailed => "○",
+            _ => "·",
+        };
 
-            string model = string.IsNullOrWhiteSpace(Model) ? "(default)" : Model!;
-            string sessionLine = FormatSessionHeader();
-            string generating = ThinkingActive
-                ? $" · {ThinkingDisplay} Ctrl+C cancel"
-                : Generating
-                    ? " · Generating… Ctrl+C cancel"
-                    : string.Empty;
-            string transient = string.IsNullOrWhiteSpace(TransientStatus)
-                ? string.Empty
-                : $" · {TransientStatus}";
+        string model = string.IsNullOrWhiteSpace(Model) ? "(default)" : Model!;
 
-            return $"{health}  model={model}  {sessionLine}{generating}{transient}";
-        }
+        string modelLine = includeModel ? $"model={model}  " : string.Empty;
+
+        string sessionLine = FormatSessionHeader();
+
+        string generating = ThinkingActive
+            ? $" · {ThinkingDisplay} Ctrl+C cancel"
+            : Generating
+                ? " · Generating… Ctrl+C cancel"
+                : string.Empty;
+
+        string transient = string.IsNullOrWhiteSpace(TransientStatus)
+            ? string.Empty
+            : $" · {TransientStatus}";
+
+        return $"{health}  {modelLine}{sessionLine}{generating}{transient}";
     }
 
     /// <summary>
@@ -707,6 +756,28 @@ internal sealed class CommandCenterState
 
 /// <summary>The attachments staged for the next turn, as one consistent copy.</summary>
 internal sealed record StagedAttachmentSnapshot(string[] Paths, Guid[] References);
+
+internal sealed record CommandCenterWorkMessageDraft(
+    Guid WorkId,
+    string ComposerText,
+    StagedAttachmentSnapshot Staged,
+    InferenceWorkMessageRequest Request,
+    bool Acknowledged = false)
+{
+    internal bool Matches(string text, StagedAttachmentSnapshot staged) =>
+        string.Equals(ComposerText, text, StringComparison.Ordinal)
+        && Staged.Paths.SequenceEqual(staged.Paths, StringComparer.Ordinal)
+        && Staged.References.SequenceEqual(staged.References);
+
+    internal static string DescribeState(string state) => state switch
+    {
+        "pending" => "Message queued for the active turn.",
+        "consumed" => "Message accepted into the continuation.",
+        "held" => "Arcanum held the message for later.",
+        "failed" => "Arcanum could not deliver the message.",
+        _ => "Arcanum could not confirm delivery to the active turn.",
+    };
+}
 
 internal sealed record SessionListItem(
     Guid Id,

@@ -129,7 +129,8 @@ public sealed class ToolResultMaterializer : IToolResultMaterializer
     private static string SerializeForModel<T>(T result, JsonTypeInfo<T> jsonTypeInfo)
         where T : IStructuredToolResult<T> =>
         result is WorkspaceSearchToolResultEnvelope searchPage
-            // Retention needs both sets of checkpoints to select the public continuation.
+            // Keep the checkpoints available for RetainLeadingItems. Only the chosen nextCursor
+            // belongs in the serialized page used for the model's byte allocation.
             ? JsonSerializer.Serialize(
                 searchPage with { PageStartCursor = null, MatchCursors = null },
                 McpJsonSerializerContext.Default.WorkspaceSearchToolResultEnvelope)

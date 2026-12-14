@@ -325,7 +325,10 @@ public sealed class ChatClientFactory(
 
         IChatClient adapter = chatClient.AsIChatClient();
 
-        if (providerWork.Ollama) adapter = new OllamaReasoningChatClient(adapter);
+        if (providerWork.Ollama || provider.ReplayReasoningContent)
+        {
+            adapter = new OpenAiReasoningReplayChatClient(adapter, providerWork.Ollama, provider.ReplayReasoningContent);
+        }
 
         IChatClient meAi = providerWork.Bind(new CompletionCheckedChatClient(adapter));
 

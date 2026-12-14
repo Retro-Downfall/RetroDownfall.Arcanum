@@ -32,6 +32,10 @@ public static class SessionAttachmentTurnService
         ErrorMessage: null,
         ExplicitMaterializations: []);
 
+    private static readonly SessionAttachmentTurnPreparation UnavailableFrozenPreparation = new(
+        [], [], null, InferenceWorkMessagePreparation.UnavailableAttachment.Message,
+        ErrorCode: ErrorCodes.Attachment.InvalidReference);
+
     /// <summary>
     /// When <see cref="AttachmentsSettings.Enabled"/> is false, returns an empty preparation.
     /// On validation or persist failure, <see cref="SessionAttachmentTurnPreparation.ErrorMessage"/> is set
@@ -63,13 +67,21 @@ public static class SessionAttachmentTurnService
         Guid? turnEntryId,
         string? pendingTurnId,
         CancellationToken cancellationToken,
-        ILogger? logger)
+        ILogger? logger,
+        IReadOnlyList<FrozenSessionInputAttachment>? frozenAttachments = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(settings);
 
         AttachmentsSettings attachments = settings.ResolveAttachments();
+
+        if (frozenAttachments is not null
+            && (frozenAttachments.Count != (request.AttachmentReferences?.Count ?? 0)
+                || (frozenAttachments.Count != 0 && (!attachments.Enabled || request.SessionId is null))))
+        {
+            return UnavailableFrozenPreparation;
+        }
 
         if (!attachments.Enabled)
         {
@@ -91,7 +103,9 @@ public static class SessionAttachmentTurnService
 
             if (validationError is not null)
             {
-                return new SessionAttachmentTurnPreparation([], [], null, validationError);
+                return frozenAttachments is { Count: > 0 }
+                    ? UnavailableFrozenPreparation
+                    : new SessionAttachmentTurnPreparation([], [], null, validationError);
             }
 
             string? effectivePending = sessionId is null ? pendingTurnId : null;
@@ -133,6 +147,13 @@ public static class SessionAttachmentTurnService
                     SessionAttachmentRecord? record = await store
                         .GetByIdAsync(attachmentId, cancellationToken)
                         .ConfigureAwait(false);
+
+                    FrozenSessionInputAttachment? frozen = frozenAttachments?[referencedRecords.Count];
+
+                    if (frozen is not null && !frozen.Matches(record))
+                    {
+                        return UnavailableFrozenPreparation;
+                    }
 
                     if (record is null)
                     {
@@ -262,8 +283,10 @@ public static class SessionAttachmentTurnService
 
             List<AIContent> rehydrated = [];
 
-            foreach (SessionAttachmentRecord record in referencedRecords)
+            for (int index = 0; index < referencedRecords.Count; index++)
             {
+                SessionAttachmentRecord record = referencedRecords[index];
+
                 explicitlyVisibleAttachmentIds.Add(record.Id);
 
                 explicitMaterializations.Add(
@@ -271,7 +294,8 @@ public static class SessionAttachmentTurnService
                         record,
                         ContextMaterializationSourceKind.ExplicitAttachmentReference,
                         [],
-                        RequiresMaterialization: true));
+                        RequiresMaterialization: true,
+                        FrozenReference: frozenAttachments?[index]));
             }
 
             IReadOnlyList<SessionAttachmentIndexItem> indexItems = [];
@@ -389,7 +413,55 @@ public static class SessionAttachmentTurnService
         ArcanumSettings settings,
         string resolvedModel,
         CancellationToken cancellationToken,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        FrozenSessionInputAttachment? frozenReference = null)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+
+        ArgumentNullException.ThrowIfNull(store);
+
+        if (frozenReference is null)
+        {
+            return await MaterializeReferenceCoreAsync(record, store, settings, resolvedModel, cancellationToken, logger)
+                .ConfigureAwait(false);
+        }
+
+        SessionAttachmentReferenceMaterialization unavailable = new(
+            [], InferenceWorkMessagePreparation.UnavailableAttachment.Message, ErrorCodes.Attachment.InvalidReference);
+
+        try
+        {
+            if (!frozenReference.Matches(record)
+                || !frozenReference.Matches(await store.GetByIdAsync(record.Id, cancellationToken).ConfigureAwait(false)))
+            {
+                return unavailable;
+            }
+
+            SessionAttachmentReferenceMaterialization materialized = await MaterializeReferenceCoreAsync(
+                record, store, settings, resolvedModel, cancellationToken, logger).ConfigureAwait(false);
+
+            if (materialized.ErrorMessage is not null)
+            {
+                return materialized;
+            }
+
+            return frozenReference.Matches(await store.GetByIdAsync(record.Id, cancellationToken).ConfigureAwait(false))
+                ? materialized
+                : unavailable;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return unavailable;
+        }
+    }
+
+    private static async Task<SessionAttachmentReferenceMaterialization> MaterializeReferenceCoreAsync(
+        SessionAttachmentRecord record,
+        ISessionAttachmentStore store,
+        ArcanumSettings settings,
+        string resolvedModel,
+        CancellationToken cancellationToken,
+        ILogger? logger)
     {
         ArgumentNullException.ThrowIfNull(record);
 
@@ -659,8 +731,10 @@ public sealed record SessionAttachmentExplicitMaterialization(
     IReadOnlyList<AIContent> Contents,
     int? AttachedFileIndex = null,
     int? ScryingFocusIndex = null,
-    bool RequiresMaterialization = false);
+    bool RequiresMaterialization = false,
+    FrozenSessionInputAttachment? FrozenReference = null);
 
 internal sealed record SessionAttachmentReferenceMaterialization(
     IReadOnlyList<AIContent> Contents,
-    string? ErrorMessage);
+    string? ErrorMessage,
+    string ErrorCode = ErrorCodes.Validation.AttachedFiles);

@@ -340,16 +340,20 @@ public sealed class GrimoireTurnWriter(
 
         try
         {
-            _ = await ResolveInterruptedAndMarkFinalizedAsync(
+            bool resolved = await ResolveInterruptedAndMarkFinalizedAsync(
                 handle,
                 streamedContent,
                 CancellationToken.None,
                 sensitivity,
                 covenantCommit,
                 interruptionOutcome).ConfigureAwait(false);
+
+            if (!resolved) InferenceWorkAttempt.Current?.BlockContinuation();
         }
         catch (Exception)
         {
+            InferenceWorkAttempt.Current?.BlockContinuation();
+
             logger.LogWarning(
                 "Grimoire could not resolve Session {SessionId} interrupted streamed assistant entry {AssistantEntryId} during cleanup ({ErrorCode}).",
                 handle.SessionId, handle.AssistantEntryId, ErrorCodes.Hub.Error);
@@ -449,6 +453,8 @@ public sealed class GrimoireTurnWriter(
         }
         catch (Exception)
         {
+            InferenceWorkAttempt.Current?.BlockContinuation();
+
             logger.LogWarning("Grimoire could not append tool interaction for Session {SessionId} ({ErrorCode}).",
                 sessionId, ErrorCodes.Hub.Error);
         }
@@ -910,7 +916,13 @@ public sealed class GrimoireTurnWriter(
             return sessionId.Error;
         }
 
-        if (!_sessionTurnGate.TryAcquire(sessionId.Value, out IDisposable? sessionTurnLease))
+        InferenceWorkAttempt? attempt = InferenceWorkAttempt.Current;
+
+        bool acquired = attempt is null
+            ? _sessionTurnGate.TryAcquire(sessionId.Value, out IDisposable? sessionTurnLease)
+            : attempt.Work.TryHoldSession(_sessionTurnGate, sessionId.Value, out sessionTurnLease);
+
+        if (!acquired)
         {
             return new Error(
                 ErrorCodes.Hub.SessionTurnBusy,
@@ -919,9 +931,31 @@ public sealed class GrimoireTurnWriter(
 
         try
         {
-            Result<AssistantReplyBeginReceipt> receipt = claimLease is null
-                ? await turnBeginStore.BeginAssistantReplyAsync(sessionId.Value, campaign, prompt, targetModel, cancellationToken).ConfigureAwait(false)
-                : await claimedBeginStore!.BeginClaimedAssistantReplyAsync(claimLease, campaign, prompt, targetModel, cancellationToken).ConfigureAwait(false);
+            SessionInputConsumption? input = attempt?.Input is { } message
+                ? new SessionInputConsumption(attempt.Work.Id, message.Receipt.MessageId, attempt.Id)
+                : null;
+
+            Result<AssistantReplyBeginReceipt> receipt;
+
+            if (claimLease is not null)
+            {
+                if (input is not null) claimLease = claimLease with { InputConsumption = input };
+
+                receipt = await claimedBeginStore!
+                    .BeginClaimedAssistantReplyAsync(claimLease, campaign, prompt, targetModel, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else if (input is not null)
+            {
+                receipt = await turnBeginStore
+                    .BeginAssistantReplyFromInputAsync(sessionId.Value, campaign, prompt, targetModel, input, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                receipt = await turnBeginStore.BeginAssistantReplyAsync(sessionId.Value, campaign, prompt, targetModel, cancellationToken)
+                    .ConfigureAwait(false);
+            }
 
             if (receipt.IsFailure)
             {
@@ -952,6 +986,8 @@ public sealed class GrimoireTurnWriter(
             _ownedTurnHandles.TryAdd(handle, 0);
 
             sessionTurnLease = null;
+
+            if (input is not null) attempt!.MarkInputCommitted();
 
             try
             {

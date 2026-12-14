@@ -125,7 +125,7 @@ public sealed partial class GuildLocalHostPolicyTests
 
         GrimoireRepository repository = new(db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
             new TestOptionsSnapshot<ArcanumSettings>(settings), covenantKernel: null, availabilityRepublisher: null,
-            fixture.Connections, FixtureLabeledArtifactGuard.For(db), memoryDelegation: null);
+            fixture.Connections, FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         using WorkspaceReadTransport transport = PrependQuestLeaseCalls(quest.Quest.Id,
             ("write_file", """{"relativePath":"allowed/created.txt","content":"literal [needle]\n"}"""),

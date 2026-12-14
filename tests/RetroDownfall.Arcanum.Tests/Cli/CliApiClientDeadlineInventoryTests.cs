@@ -73,6 +73,13 @@ public sealed class CliApiClientDeadlineInventoryTests
         // keychain approval waits for a person and a checkpoint waits for readers, so none of them has
         // an Arcanum-owned duration; a deadline would report an erase that went on as "outcome unknown".
         "SendErasureAsync",
+
+        // A correction receipt can wait for a durable commit. Exact Stop waits for work to settle.
+        // Keep recovery lookups on the same client while admission or settlement is in progress.
+        "GetInferenceWorkMessageAsync",
+        "ListInferenceWorkMessagesAsync",
+        "SendInferenceWorkMessageAsync",
+        "StopInferenceWorkAsync",
     ];
 
     /// <summary>

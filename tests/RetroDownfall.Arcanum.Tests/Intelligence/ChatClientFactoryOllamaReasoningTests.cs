@@ -6,6 +6,7 @@ using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Security;
+using RetroDownfall.Arcanum.Core.Serialization;
 using RetroDownfall.Arcanum.Tests.Support;
 
 namespace RetroDownfall.Arcanum.Tests.Intelligence;
@@ -55,15 +56,22 @@ public sealed class ChatClientFactoryOllamaReasoningTests
     }
 
     [Theory]
-    [InlineData(false, "reasoning")]
-    [InlineData(true, "reasoning")]
-    [InlineData(false, "reasoning_content")]
-    [InlineData(true, "reasoning_content")]
-    public async Task Tool_pipeline_replays_provider_thinking_in_the_next_Ollama_wire_request(bool streaming, string dialect)
+    [InlineData(false, "reasoning", true, null)]
+    [InlineData(true, "reasoning", true, null)]
+    [InlineData(false, "reasoning_content", true, null)]
+    [InlineData(true, "reasoning_content", true, null)]
+    [InlineData(false, "reasoning_content", false, true)]
+    [InlineData(true, "reasoning_content", false, true)]
+    [InlineData(false, "reasoning_content", false, false)]
+    [InlineData(true, "reasoning_content", false, false)]
+    [InlineData(false, "reasoning", true, true)]
+    [InlineData(true, "reasoning", true, true)]
+    public async Task Tool_pipeline_replays_thinking_only_for_the_selected_provider_wire_shape(
+        bool streaming, string dialect, bool local, bool? replayReasoningContent)
     {
         using Capture transport = new(streaming, dialect);
 
-        using ChatClientLease lease = await CreateFactory(transport, local: true).ResolveClientAsync(null, CancellationToken.None);
+        using ChatClientLease lease = await CreateFactory(transport, local, replayReasoningContent).ResolveClientAsync(null, CancellationToken.None);
 
         List<ChatMessage> messages = [new(ChatRole.User, "synthetic request")];
 
@@ -93,7 +101,13 @@ public sealed class ChatClientFactoryOllamaReasoningTests
 
         TextReasoningContent[] thinking = first.Messages.SelectMany(message => message.Contents).OfType<TextReasoningContent>().ToArray();
 
+        Assert.Equal(Reasoning, string.Concat(thinking.Select(content => content.Text)));
+
         ToolExecutionPipeline.AppendToolExchangeToMessages(messages, call, processed.CallId, processed.ResultText, thinking, first.Text);
+
+        ChatMessage originalAssistant = messages[1];
+
+        AIContent[] originalContents = originalAssistant.Contents.ToArray();
 
         ChatResponse second = await RespondAsync(lease.ChatClient, messages, streaming);
 
@@ -107,11 +121,7 @@ public sealed class ChatClientFactoryOllamaReasoningTests
 
         JsonElement assistant = Assert.Single(wireMessages.EnumerateArray(), message => message.GetProperty("role").GetString() == "assistant");
 
-        Assert.Equal(Reasoning, assistant.GetProperty("reasoning").GetString());
-
         Assert.Equal(Visible, assistant.GetProperty("content").GetString());
-
-        Assert.False(assistant.TryGetProperty("reasoning_content", out _));
 
         JsonElement wireCall = Assert.Single(assistant.GetProperty("tool_calls").EnumerateArray());
 
@@ -130,6 +140,35 @@ public sealed class ChatClientFactoryOllamaReasoningTests
         Assert.Equal("call-synthetic", result.GetProperty("tool_call_id").GetString());
 
         Assert.Equal(ToolResult, result.GetProperty("content").GetString());
+
+        Assert.Same(originalAssistant, messages[1]);
+
+        Assert.Null(originalAssistant.RawRepresentation);
+
+        Assert.Equal(originalContents.Length, originalAssistant.Contents.Count);
+
+        for (int index = 0; index < originalContents.Length; index++)
+        {
+            Assert.Same(originalContents[index], originalAssistant.Contents[index]);
+        }
+
+        string? replayField = replayReasoningContent is true ? "reasoning_content" : local ? "reasoning" : null;
+
+        Assert.Equal(replayField == "reasoning", assistant.TryGetProperty("reasoning", out _));
+
+        Assert.Equal(replayField == "reasoning_content", assistant.TryGetProperty("reasoning_content", out _));
+
+        if (replayField is not null)
+        {
+            Assert.Equal(Reasoning, assistant.GetProperty(replayField).GetString());
+        }
+
+        Assert.All(wireMessages.EnumerateArray().Where(message => message.GetProperty("role").GetString() != "assistant"), message =>
+        {
+            Assert.False(message.TryGetProperty("reasoning", out _));
+
+            Assert.False(message.TryGetProperty("reasoning_content", out _));
+        });
     }
 
     [Theory]
@@ -269,7 +308,7 @@ public sealed class ChatClientFactoryOllamaReasoningTests
         Assert.Equal("original raw reasoning", original);
     }
 
-    private static ChatClientFactory CreateFactory(Capture transport, bool local)
+    private static ChatClientFactory CreateFactory(Capture transport, bool local, bool? replayReasoningContent = null)
     {
         ArcanumSettings settings = new()
         {
@@ -279,6 +318,22 @@ public sealed class ChatClientFactoryOllamaReasoningTests
 
             LocalRuntimes = [new() { Id = "fixture-runtime", Adapter = "ollama", ManagementEndpoint = "http://localhost:11434" }],
         };
+
+        if (replayReasoningContent is bool replay)
+        {
+            string providerJson = $$"""
+                {"name":"fixture-cloud","models":["ollama-fixture-model"],"endpoint":"https://fixture.invalid/v1","replayReasoningContent":{{(replay ? "true" : "false")}}}
+                """;
+
+            ProviderSettings provider = JsonSerializer.Deserialize(providerJson, ConfigurationJsonContext.Default.ProviderSettings)!;
+
+            if (local)
+            {
+                provider.LocalRuntimeId = settings.Providers[0].LocalRuntimeId;
+            }
+
+            settings.Providers[0] = provider;
+        }
 
         return new(transport, new TestOptionsMonitor<ArcanumSettings>(settings), new MissingCredentials());
     }

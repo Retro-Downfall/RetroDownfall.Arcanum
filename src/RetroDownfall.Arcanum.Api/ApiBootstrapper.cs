@@ -635,6 +635,8 @@ public static class ApiBootstrapper
 
         services.AddSingleton<InferenceWorkRegistry>();
 
+        services.AddScoped<InferenceWorkMessagePreparation>();
+
         services.AddScoped<GrimoireTurnWriter>();
 
         services.AddScoped<IContextCompressionService, ContextCompressionService>();

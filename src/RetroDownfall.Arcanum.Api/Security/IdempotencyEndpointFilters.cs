@@ -563,16 +563,20 @@ public static class IdempotencyEndpointFilters
     {
         try
         {
-            if (httpContext.Features.Get<InferenceWorkRegistry.Work>()?.StopToken.IsCancellationRequested == true)
+            if (httpContext.Features.Get<InferenceWorkRegistry.Work>() is { } work
+                && (work.StopToken.IsCancellationRequested || work.HadInput))
             {
-                // Preserve the operator's explicit decision across a transport retry. Replay only
-                // the fixed refusal, even when the original stream contained protected content.
-                string stopped = JsonSerializer.Serialize(
-                    InferenceWorkEndpoints.StoppedResponse(httpContext), ArcanumJsonContext.Default.ApiResponseString);
+                // This key owns the whole work. Keep a content-free receipt even when a later
+                // attempt has a different transcript or the stream cannot be safely replayed.
+                ApiResponse<string> receipt = work.StopToken.IsCancellationRequested
+                    ? InferenceWorkEndpoints.StoppedResponse(httpContext)
+                    : InferenceWorkEndpoints.SteeredResponse(httpContext);
+
+                string bodyReceipt = JsonSerializer.Serialize(receipt, ArcanumJsonContext.Default.ApiResponseString);
 
                 await claimStore.CompleteAsync(
                         claimId, ownerId, StatusCodes.Status409Conflict, "application/json; charset=utf-8",
-                        stopped, terminalStreamValid: true, runId: null, CancellationToken.None)
+                        bodyReceipt, terminalStreamValid: true, runId: null, CancellationToken.None)
                     .ConfigureAwait(false);
 
                 return;
@@ -995,7 +999,8 @@ public static class IdempotencyEndpointFilters
                 }
 
                 if (responseCompleted
-                    || httpContext.Features.Get<InferenceWorkRegistry.Work>()?.StopToken.IsCancellationRequested == true)
+                    || httpContext.Features.Get<InferenceWorkRegistry.Work>() is { } workToReplay
+                        && (workToReplay.StopToken.IsCancellationRequested || workToReplay.HadInput))
                 {
                     await PersistClaimAsync(httpContext, claimStore, claimId, ownerId, teeStream, logger)
                         .ConfigureAwait(false);
@@ -1027,6 +1032,8 @@ public static class IdempotencyEndpointFilters
                 {
                     if (httpContext.Features.Get<InferenceWorkRegistry.Work>() is { } work)
                     {
+                        await InferenceWorkMessages.SettleInboxAsync(work, httpContext).ConfigureAwait(false);
+
                         await work.SettleAsync().ConfigureAwait(false);
                     }
                 }

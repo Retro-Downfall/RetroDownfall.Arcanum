@@ -85,4 +85,14 @@ public interface ISessionTurnBeginStore
         string model,
         CancellationToken cancellationToken);
 
+    /// <summary>Appends the successor turn and consumes the exact accepted input in one transaction.</summary>
+    ValueTask<Result<AssistantReplyBeginReceipt>> BeginAssistantReplyFromInputAsync(
+        Guid existingSessionId,
+        CanonicalCampaignContext campaign,
+        string prompt,
+        string model,
+        SessionInputConsumption input,
+        CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result<AssistantReplyBeginReceipt>.Failure(
+            new Error(ErrorCodes.Grimoire.WriteFailed, "Atomic work message consumption is unavailable.")));
 }

@@ -71,6 +71,9 @@ internal sealed class CommandCenterChatRunner(
         bool bindingAccepted = true;
         (Guid? SessionId, long Revision) binding = state.AttachmentBinding;
         List<Guid> provisionalEntryIds = [];
+        Guid? activeWorkId = null;
+        Guid? continuationAttempt = null;
+        long lastConsumedOrder = 0;
 
         void SnapshotStreamingText()
         {
@@ -161,7 +164,12 @@ internal sealed class CommandCenterChatRunner(
             await foreach (IntelligenceEvent evt in coalescer
                                .WithTrailingFlushAsync(
                                    apiClient.AskStreamAsync(ping,
-                                       workId => state.BindTurnWork(cancellationToken, workId),
+                                       workId =>
+                                       {
+                                           activeWorkId = workId;
+
+                                           state.BindTurnWork(cancellationToken, workId);
+                                       },
                                        cancellationToken),
                                    cancellationToken)
                                .ConfigureAwait(false))
@@ -245,6 +253,63 @@ internal sealed class CommandCenterChatRunner(
                                 new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshLog),
                                 cancellationToken)
                             .ConfigureAwait(false);
+                        break;
+
+                    case IntelligenceEventType.WorkMessage
+                        when evt.WorkMessage is { } message && message.WorkId == activeWorkId:
+                        state.FooterHint = CommandCenterWorkMessageDraft.DescribeState(message.State);
+
+                        await uiUpdates.WriteAsync(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshFooter),
+                            cancellationToken).ConfigureAwait(false);
+
+                        break;
+
+                    case IntelligenceEventType.WorkContinuation
+                        when evt.WorkMessage is { State: "consumed", AttemptId: { } attemptId } continued
+                            && continued.WorkId == activeWorkId
+                            && continued.Order > lastConsumedOrder
+                            && evt.Data is { Length: > 0 } correction:
+                        lastConsumedOrder = continued.Order;
+
+                        await coalescer.FlushBeforeBlockAsync(cancellationToken).ConfigureAwait(false);
+
+                        if (continuationAttempt != attemptId)
+                        {
+                            continuationAttempt = attemptId;
+
+                            string partial = assistant.Drain();
+
+                            state.Log.CompleteStreaming(assistantLine,
+                                partial.Length == 0 ? "(interrupted by steering)" : partial + "\n… [interrupted by steering]");
+
+                            if (reasoningEntry is not null)
+                            {
+                                state.Log.CompleteStreaming(reasoningEntry, reasoning.Drain());
+
+                                reasoningEntry = null;
+                            }
+
+                            state.StreamingAssistantText = string.Empty;
+                            state.ProviderProgress = null;
+                            state.ThinkingActive = true;
+                            state.ThinkingTick = 0;
+
+                            _ = humanPromptCoordinator.TryCloseActive(
+                                HumanPromptCloseReason.Expired, "Turn continued with a steering message.");
+
+                            assistantLine = state.Log.Append(SessionLogEntryKind.Assistant, string.Empty, streaming: true);
+                            assistantEntry = assistantLine;
+                            provisionalEntryIds.Add(assistantLine.Id);
+                        }
+
+                        SessionLogEntry correctionEntry = state.Log.InsertBefore(
+                            assistantLine, SessionLogEntryKind.User, correction, sourceEntryId: continued.UserEntryId);
+
+                        provisionalEntryIds.Add(correctionEntry.Id);
+
+                        await uiUpdates.WriteAsync(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshAll),
+                            cancellationToken).ConfigureAwait(false);
+
                         break;
 
                     case IntelligenceEventType.ToolCall:

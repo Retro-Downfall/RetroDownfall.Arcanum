@@ -88,7 +88,7 @@ public sealed class Fts5SearchIntegrationTests(GrimoireFixture fixture) : IAsync
             covenantKernel: null,
             availabilityRepublisher: null,
             FixtureOrdinaryConnectionFactory.For(_db),
-            FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null);
+            FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null, inputBoot: new());
 
         string result = (await repository.SearchArchivesAsync(query, 50, CancellationToken.None)).Value;
 
@@ -138,7 +138,7 @@ public sealed class Fts5SearchIntegrationTests(GrimoireFixture fixture) : IAsync
             _db, new NoOpSessionAttachmentStore(), logger,
             new TestOptionsSnapshot<ArcanumSettings>(new ArcanumSettings()),
             covenantKernel: null, availabilityRepublisher: null,
-            FixtureOrdinaryConnectionFactory.For(_db), FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null);
+            FixtureOrdinaryConnectionFactory.For(_db), FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null, inputBoot: new());
 
         object archiveResponse = await archives.SearchArchivesAsync(query, 50, CancellationToken.None);
 
@@ -265,7 +265,7 @@ public sealed class Fts5SearchIntegrationTests(GrimoireFixture fixture) : IAsync
         {
             GrimoireRepository repository = new(_db, new NoOpSessionAttachmentStore(), logger,
                 new TestOptionsSnapshot<ArcanumSettings>(new ArcanumSettings()), covenantKernel: null, availabilityRepublisher: null,
-                FixtureOrdinaryConnectionFactory.For(_db), FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null);
+                FixtureOrdinaryConnectionFactory.For(_db), FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null, inputBoot: new());
 
             result = await repository.SearchArchivesAsync(expression, 50);
         }
@@ -315,7 +315,7 @@ public sealed class Fts5SearchIntegrationTests(GrimoireFixture fixture) : IAsync
         {
             GrimoireRepository repository = new(_db, new NoOpSessionAttachmentStore(), logger,
                 new TestOptionsSnapshot<ArcanumSettings>(new ArcanumSettings()), covenantKernel: null, availabilityRepublisher: null,
-                FixtureOrdinaryConnectionFactory.For(_db), FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null);
+                FixtureOrdinaryConnectionFactory.For(_db), FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null, inputBoot: new());
 
             result = await repository.SearchArchivesAsync(expression, 50);
         }
@@ -343,7 +343,7 @@ public sealed class Fts5SearchIntegrationTests(GrimoireFixture fixture) : IAsync
     private GrimoireRepository CreateArchives() => new(
         _db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
         new TestOptionsSnapshot<ArcanumSettings>(new ArcanumSettings()), covenantKernel: null, availabilityRepublisher: null,
-        FixtureOrdinaryConnectionFactory.For(_db), FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null);
+        FixtureOrdinaryConnectionFactory.For(_db), FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null, inputBoot: new());
 
     private async Task<Guid[]> SeedAsync()
     {

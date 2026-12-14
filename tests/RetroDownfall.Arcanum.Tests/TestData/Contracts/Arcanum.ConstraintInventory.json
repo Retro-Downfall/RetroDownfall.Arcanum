@@ -10167,6 +10167,32 @@
       "tests": [
         "GuildQuestStoreTests"
       ]
+    },
+    {
+      "id": "setting.workspace-check-operator-expected-exit-code",
+      "subsystem": "Workspace checks",
+      "sourceLocations": [
+        "src/RetroDownfall.Arcanum.Core/Configuration/WorkspaceCheckOperatorConfigurationPolicy.cs#IsValidDeclaration",
+        "src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckRuntime.Operator.cs#OperatorOutcome"
+      ],
+      "coveredSymbols": [
+        "ArcanumSettings.integrations.workspaceChecks.operatorChecks{}.expectedExitCode"
+      ],
+      "symbolValues": {
+        "ArcanumSettings.integrations.workspaceChecks.operatorChecks{}.expectedExitCode": "One expected process exit code from 0 through 255. Defaults to 0."
+      },
+      "currentValue": "The configured exit code is compared with the exit code observed when the process completes.",
+      "owner": "operator",
+      "enforcementPoint": "Operator check profile validation and result classification",
+      "userVisibleBehavior": "A complete check passes when its observed process exit code matches the profile.",
+      "originalRationale": "The operator defines the successful exit for a pinned executable using a portable process status.",
+      "threatOrFailureModel": "A mismatched exit code cannot certify a successful check. Incomplete evidence remains incomplete.",
+      "classification": "Required data-integrity or protocol invariant",
+      "action": "retain",
+      "replacementOrContinuation": "Set the exit code expected from the approved executable and review the reported check status.",
+      "tests": [
+        "WorkspaceCheckToolTests.Operator_check_distinguishes_nonzero_exit_from_incomplete_evidence"
+      ]
     }
   ]
 }

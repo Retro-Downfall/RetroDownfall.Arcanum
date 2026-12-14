@@ -22,7 +22,7 @@ public sealed class DocumentationStructureTests
     [InlineData("docs/Arcanum.DESIGN.md", "one effect group per existing 64-line accounting page")]
     [InlineData("docs/Arcanum.DESIGN.md", "the actual shared global-initialization task")]
     [InlineData("docs/Arcanum.Engineering.md", "The hosted Grimoire producer inventory is a bidirectional source contract")]
-    [InlineData("README.md", "Ordinary background work stays on the queue-free fast path")]
+    [InlineData("docs/Arcanum.DESIGN.md", "Ordinary background work proceeds without a queue.")]
     public void Hosted_maintenance_contract_keeps_its_owning_document_anchors(
         string relativePath,
         string anchor)
@@ -85,7 +85,6 @@ public sealed class DocumentationStructureTests
     {
         string root = NativeSqlCipherTestPaths.RepositoryRoot();
 
-        string readme = File.ReadAllText(Path.Combine(root, "README.md"));
         string design = File.ReadAllText(Path.Combine(root, "docs", "Arcanum.DESIGN.md"));
         string api = File.ReadAllText(Path.Combine(root, "docs", "Arcanum.API.md"));
 
@@ -114,15 +113,11 @@ public sealed class DocumentationStructureTests
             "not yet wired into startup or a migration handler",
             design,
             StringComparison.Ordinal);
+        Assert.Contains("Ordinary background work proceeds without a queue.", transition, StringComparison.Ordinal);
         Assert.Contains(
-            "Ordinary background work stays on the queue-free fast path.",
-            readme,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "Ordinary background work stays on the queue-free fast path. A destructive Grimoire "
-            + "transition closes host-wide admission and drains work already admitted before it takes "
-            + "exclusive control.",
-            readme,
+            "A destructive Grimoire transition closes host-wide admission and drains admitted work "
+            + "before taking exclusive control.",
+            transition,
             StringComparison.Ordinal);
         Assert.Contains(
             "Each catalogued operation is classified as ordinary hosted work with an exact closed "
@@ -130,9 +125,9 @@ public sealed class DocumentationStructureTests
             design,
             StringComparison.Ordinal);
         Assert.Contains(
-            "startup resumes only from authenticated durable evidence; evidence it cannot verify keeps "
-            + "the Grimoire closed instead of guessing.",
-            readme,
+            "Startup resumes only from authenticated durable evidence. If startup cannot authenticate "
+            + "that evidence, it keeps the Grimoire closed.",
+            transition,
             StringComparison.Ordinal);
         Assert.Contains(
             "The lifecycle has exactly three legal endings:",

@@ -91,7 +91,7 @@ public sealed class EntriesFtsIntegrationTests : IAsyncLifetime
             covenantKernel: null,
             availabilityRepublisher: null,
             FixtureOrdinaryConnectionFactory.For(_db),
-            FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null);
+            FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null, inputBoot: new());
 
         string results = (await repository.SearchArchivesAsync("moonstone", maxResults: 10, CancellationToken.None)).Value;
 

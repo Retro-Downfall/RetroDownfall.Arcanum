@@ -427,9 +427,12 @@ public sealed partial class WizardIntelligenceProviderTests
     }
 
     [SkippableTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Strategy_recovery_admits_an_identical_successful_check_after_a_native_deletion(bool streaming)
+    [InlineData(false, "edit_file")]
+    [InlineData(true, "edit_file")]
+    [InlineData(false, "write_file")]
+    [InlineData(true, "write_file")]
+    public async Task Strategy_recovery_admits_an_identical_successful_check_after_a_native_mutation(
+        bool streaming, string mutationTool)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
@@ -453,18 +456,25 @@ public sealed partial class WizardIntelligenceProviderTests
         await using McpConnectionManager manager = McpConnectionManagerHarness.Create(
             configureServices: services => services.AddSingleton<ISanctumGuard>(guard));
         FakeMcpConnectionManager tools = new();
-        tools.Tools.Add(Assert.Single(await manager.GetAvailableToolsAsync(_workspace.Root), tool => tool.Name == "edit_file"));
+        tools.Tools.Add(Assert.Single(await manager.GetAvailableToolsAsync(_workspace.Root), tool => tool.Name == mutationTool));
         tools.Tools.Add(Assert.Single(await native.GetToolsAsync(), tool => tool.Name == "workspace_check")
             .WithTrustedStructuredResult(TrustedStructuredToolResultKind.WorkspaceCheck));
 
         ScriptingChatClient chat = new();
         EnqueueRecoveryTool(chat, streaming, "workspace_check", "initial-check", new() { ["profile"] = "dotnet-build" });
-        EnqueueRecoveryTool(chat, streaming, "edit_file", "delete-block", new()
+        Dictionary<string, object?> mutation = new() { ["relativePath"] = relativePath };
+
+        if (mutationTool == "write_file")
         {
-            ["relativePath"] = relativePath,
-            ["exactSearchText"] = deletedBlock,
-            ["replacementText"] = string.Empty,
-        });
+            mutation["content"] = retainedBlock;
+        }
+        else
+        {
+            mutation["exactSearchText"] = deletedBlock;
+            mutation["replacementText"] = string.Empty;
+        }
+
+        EnqueueRecoveryTool(chat, streaming, mutationTool, "delete-block", mutation);
         EnqueueRecoveryTool(chat, streaming, "workspace_check", "recheck", new() { ["profile"] = "dotnet-build" });
         EnqueueRecoveryAnswer(chat, streaming, answer);
 

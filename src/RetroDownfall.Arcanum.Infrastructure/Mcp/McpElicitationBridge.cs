@@ -67,9 +67,13 @@ internal sealed class McpElicitationBridge(IHumanPromptRegistry humanPromptRegis
             return DeclineElicitation(schemaDeclineReason ?? "Unsupported elicitation schema.");
         }
 
-        IHumanPromptReservation reservation = await humanPromptRegistry
-            .CreateReservationAsync(cancellationToken)
-            .ConfigureAwait(false);
+        CancellationToken retirement = emitter.PromptRetirementToken;
+
+        using CancellationTokenSource? promptLifetime = retirement.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, retirement)
+            : null;
+
+        CancellationToken waitToken = promptLifetime?.Token ?? cancellationToken;
 
         string callId = string.IsNullOrWhiteSpace(request?.ElicitationId)
             ? Guid.NewGuid().ToString("N")
@@ -78,44 +82,64 @@ internal sealed class McpElicitationBridge(IHumanPromptRegistry humanPromptRegis
             ? "The tool is requesting operator input."
             : request.Message.Trim();
 
+        bool announced = false;
+
         try
         {
-            await EmitAskHumanCompatibleToolCallAsync(
-                    emitter,
-                    callId,
-                    question,
-                    reservation.PromptId,
-                    cancellationToken)
+            IHumanPromptReservation reservation = await humanPromptRegistry
+                .CreateReservationAsync(waitToken)
                 .ConfigureAwait(false);
 
-            string value = await reservation
-                .WaitAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            await EmitAskHumanCompatibleToolResultAsync(
-                    emitter,
-                    callId,
-                    value,
-                    isError: false,
-                    cancellationToken)
-                .ConfigureAwait(false);
-
-            return new ModelContextProtocol.Protocol.ElicitResult
+            await using (reservation.ConfigureAwait(false))
             {
-                Action = "accept",
-                Content = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+                waitToken.ThrowIfCancellationRequested();
+
+                await EmitAskHumanCompatibleToolCallAsync(
+                        emitter,
+                        callId,
+                        question,
+                        reservation.PromptId,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+
+                announced = true;
+
+                string value = await reservation.WaitAsync(waitToken).ConfigureAwait(false);
+
+                waitToken.ThrowIfCancellationRequested();
+
+                await EmitAskHumanCompatibleToolResultAsync(
+                        emitter,
+                        callId,
+                        value,
+                        isError: false,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+
+                return new ModelContextProtocol.Protocol.ElicitResult
                 {
-                    [contentKey] = JsonSerializer.SerializeToElement(value, McpJsonSerializerContext.Default.String),
-                },
-            };
+                    Action = "accept",
+                    Content = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+                    {
+                        [contentKey] = JsonSerializer.SerializeToElement(value, McpJsonSerializerContext.Default.String),
+                    },
+                };
+            }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (retirement.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            throw;
-        }
-        finally
-        {
-            await reservation.DisposeAsync().ConfigureAwait(false);
+            const string reason = "The turn continued before this question was answered.";
+
+            if (announced)
+            {
+                // The reservation has already been released. Close only its live UI without
+                // presenting an answer or signalling cancellation to the external tool.
+                await EmitAskHumanCompatibleToolResultAsync(
+                        emitter, callId, reason, isError: true, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            return DeclineElicitation(reason);
         }
     }
 

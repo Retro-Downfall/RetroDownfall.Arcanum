@@ -51,6 +51,7 @@ public static class SettingDescriptors
         new("providers.models.supportsTools", ConfigSection.Providers, "Can call tools", "Declared tool-calling capability for this model. Leave unset when unknown — only an explicit off means this model cannot call tools.", SettingKind.Bool, AllowUnset: true),
         new("providers.models.reasoning.wireDialect", ConfigSection.Providers, "Reasoning format", "Technical format for AI thinking. Only change if your provider requires a special format.", SettingKind.Enum, EnumType: typeof(ReasoningWireDialect), Group: "Advanced reasoning"),
         new("providers.outputTokenLimitWireDialect", ConfigSection.Providers, "Output token limit format", "Field required by this HTTP provider: MaxCompletionTokens by default, or MaxTokens for a provider that requires the legacy output limit.", SettingKind.Enum, EnumType: typeof(OutputTokenLimitWireDialect)),
+        new("providers.replayReasoningContent", ConfigSection.Providers, "Replay reasoning after tool calls", "Enable when this HTTP provider requires reasoning_content for tool continuations in the same turn.", SettingKind.Bool),
         new("providers.contextWindowLimit", ConfigSection.Providers, "Memory size", "How much text the AI can remember in a single conversation.", SettingKind.Int, 256, int.MaxValue, 128, ClampName: nameof(ArcanumSettingClamps.ContextWindowLimit), Placeholder: "128000"),
 
         // Security policy

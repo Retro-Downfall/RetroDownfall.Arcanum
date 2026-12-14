@@ -1309,7 +1309,7 @@ public sealed partial class CovenantOperatorJourneyTests : IAsyncLifetime
             DetachedAvailabilityRepublisher.Create(),
             FixtureOrdinaryConnectionFactory.For(_db!),
             FixtureLabeledArtifactGuard.For(_db!),
-            memoryDelegation: null);
+            memoryDelegation: null, inputBoot: new());
 
     private SqliteConnection Connection()
     {

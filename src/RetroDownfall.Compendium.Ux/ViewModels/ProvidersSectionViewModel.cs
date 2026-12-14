@@ -118,6 +118,8 @@ public sealed partial class ProvidersSectionViewModel : ObservableObject
 
         [ObservableProperty] private OutputTokenLimitWireDialect _outputTokenLimitWireDialect;
 
+        [ObservableProperty] private bool _replayReasoningContent;
+
         public IReadOnlyList<OutputTokenLimitWireDialect> OutputTokenLimitWireDialectValues { get; } = Enum.GetValues<OutputTokenLimitWireDialect>();
 
         /// <summary>
@@ -186,6 +188,8 @@ public sealed partial class ProvidersSectionViewModel : ObservableObject
             if (FamiliarProviders.IsFamiliar(value))
             {
                 LocalRuntimeId = string.Empty;
+
+                ReplayReasoningContent = false;
             }
 
             OnPropertyChanged(nameof(IsFamiliar));
@@ -290,6 +294,8 @@ public sealed partial class ProvidersSectionViewModel : ObservableObject
 
             OutputTokenLimitWireDialect = snapshot.OutputTokenLimitWireDialect;
 
+            ReplayReasoningContent = IsHttpProvider && snapshot.ReplayReasoningContent;
+
             Command = snapshot.Command ?? string.Empty;
 
             HiddenModels = string.Join(", ", snapshot.HiddenModels ?? []);
@@ -343,6 +349,7 @@ public sealed partial class ProvidersSectionViewModel : ObservableObject
                 HiddenModels = familiar ? SplitList(HiddenModels) : [],
                 ContextWindowLimit = ContextWindowLimit,
                 OutputTokenLimitWireDialect = familiar ? OutputTokenLimitWireDialect.MaxCompletionTokens : OutputTokenLimitWireDialect,
+                ReplayReasoningContent = !familiar && ReplayReasoningContent,
             };
         }
 

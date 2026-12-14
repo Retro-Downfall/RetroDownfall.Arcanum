@@ -102,6 +102,52 @@ public sealed class CommandCenterSessionConcurrencyTests
     }
 
     [Fact]
+    public async Task Queued_transcript_resume_uses_the_original_focus_and_session_link()
+    {
+        Guid sidebarSession = Guid.NewGuid();
+
+        Guid transcriptSession = Guid.NewGuid();
+
+        using Handler handler = new((request, _) =>
+        {
+            if (Guid.TryParse(request.RequestUri!.Segments[^1], out Guid sessionId))
+            {
+                return Task.FromResult(Json(new ApiResponse<SessionDetailDto>(
+                    new(sessionId, null, "Destination", "Active", 0, Epoch, Epoch, null, 0), true, null),
+                    ArcanumJsonContext.Default.ApiResponseSessionDetailDto));
+            }
+
+            return Task.FromResult(DefaultResponse(request));
+        });
+
+        await using Harness h = new(handler);
+
+        h.State.Sessions = [new(sidebarSession, "Sidebar", "Active", Epoch, 0)];
+
+        h.State.FocusRegion = CommandCenterFocusRegion.Transcript;
+
+        h.State.Log.Append(SessionLogEntryKind.Status, transcriptSession.ToString("D"));
+
+        h.Window.ApplyState(h.State, forceFollowTail: true);
+
+        TaskCompletionSource release = NewSignal();
+
+        Task holder = h.Host.RunGatedAsync(h.State, h.Ui.Writer, CancellationToken.None, () => release.Task);
+
+        Task resume = h.Dispatch(CommandCenterAction.ResumeSelectedSession);
+
+        h.State.FocusRegion = CommandCenterFocusRegion.Composer;
+
+        release.TrySetResult();
+
+        await Task.WhenAll(holder, resume).WaitAsync(HangGuard);
+
+        Assert.Equal(transcriptSession, h.State.SessionId);
+
+        Assert.DoesNotContain($"/api/sessions/{sidebarSession:D}", handler.Paths);
+    }
+
+    [Fact]
     public async Task Submit_during_gated_resume_is_refused_without_sending_or_clearing_intent()
     {
         Guid source = Guid.NewGuid();
@@ -235,6 +281,314 @@ public sealed class CommandCenterSessionConcurrencyTests
             h.Cancellation.Cancel();
             await first.WaitAsync(HangGuard);
         }
+    }
+
+    [Fact]
+    public async Task Busy_send_keeps_the_draft_after_a_lost_reply_and_retries_exactly_the_same_attachment_snapshot()
+    {
+        const string draft = "Use this correction in the current turn.";
+
+        Guid workId = Guid.NewGuid();
+
+        Guid reference = Guid.NewGuid();
+
+        TempWorkspace workspace = new();
+
+        await workspace.InitializeAsync();
+
+        string path = workspace.WriteFile("notes.txt", "snapshot at send time");
+
+        ConcurrentQueue<string> sent = new();
+
+        using HeldStream originalTurn = new();
+
+        using Handler handler = new(async (request, token) =>
+        {
+            string route = request.RequestUri!.AbsolutePath;
+            if (route == "/api/intelligence/ping-stream")
+            {
+                HttpResponseMessage stream = new(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(originalTurn),
+                };
+                stream.Headers.Add("X-Arcanum-Work-Id", workId.ToString("D"));
+                return stream;
+            }
+
+            if (route.EndsWith("/messages", StringComparison.Ordinal))
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+
+                Assert.Equal($"/api/intelligence/work/{workId:D}/messages", route);
+
+                string wire = await request.Content!.ReadAsStringAsync(token);
+
+                sent.Enqueue(wire);
+
+                if (sent.Count == 1)
+                {
+                    throw new HttpRequestException("Lost the receipt after the server read the body.");
+                }
+
+                using JsonDocument input = JsonDocument.Parse(wire);
+
+                Guid messageId = input.RootElement.GetProperty("messageId").GetGuid();
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        $$"""{"data":{"workId":"{{workId:D}}","messageId":"{{messageId:D}}","order":1,"state":"pending"},"isSuccess":true,"error":null}""",
+                        Encoding.UTF8, "application/json"),
+                };
+            }
+
+            return DefaultResponse(request);
+        });
+
+        await using Harness h = new(handler);
+
+        h.State.WorkingDirectory = workspace.Root;
+
+        Task first = h.Submit("original work");
+
+        try
+        {
+            await originalTurn.Reading.Task.WaitAsync(HangGuard);
+
+            h.Pump();
+
+            h.Window.SetComposerText(draft);
+
+            h.State.StageAttachmentPath(path);
+
+            h.State.StageAttachmentReference(reference);
+
+            await h.Submit(draft).WaitAsync(HangGuard);
+
+            h.Pump();
+
+            string originalWire = Assert.Single(sent);
+
+            using (JsonDocument json = JsonDocument.Parse(originalWire))
+            {
+                Assert.NotEqual(Guid.Empty, json.RootElement.GetProperty("messageId").GetGuid());
+
+                JsonElement input = json.RootElement.GetProperty("input");
+
+                Assert.StartsWith(draft, input.GetProperty("prompt").GetString(), StringComparison.Ordinal);
+
+                Assert.Equal(reference, input.GetProperty("attachmentReferences")[0].GetGuid());
+
+                Assert.Equal("snapshot at send time", input.GetProperty("attachedFiles")[0].GetProperty("content").GetString());
+            }
+
+            Assert.Equal(draft, h.Window.GetComposerText());
+
+            Assert.Equal(path, Assert.Single(h.State.StagedAttachmentPaths));
+
+            Assert.Equal(reference, Assert.Single(h.State.StagedAttachmentReferences));
+
+            Assert.Contains("unconfirmed", h.State.FooterHint, StringComparison.OrdinalIgnoreCase);
+
+            workspace.WriteFile("notes.txt", "a later change must not be sent under the same message ID");
+
+            await h.Submit(draft).WaitAsync(HangGuard);
+
+            h.Pump();
+
+            Assert.Equal(new[] { originalWire, originalWire }, sent.ToArray());
+
+            Assert.Empty(h.Window.GetComposerText());
+
+            Assert.Empty(h.State.StagedAttachmentPaths);
+
+            Assert.Empty(h.State.StagedAttachmentReferences);
+
+            Assert.Single(handler.Paths, route => route == "/api/intelligence/ping-stream");
+
+            Assert.True(h.State.Generating);
+
+            Assert.DoesNotContain(h.State.Log.Snapshot(), entry => entry.Kind == SessionLogEntryKind.User && entry.Text == draft);
+        }
+        finally
+        {
+            originalTurn.Release.TrySetResult();
+
+            await first.WaitAsync(HangGuard);
+
+            await workspace.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Busy_send_leaves_edits_and_attachments_made_before_the_host_reply(bool accepted)
+    {
+        Guid workId = Guid.NewGuid();
+
+        Guid firstAttachment = Guid.NewGuid();
+
+        Guid laterAttachment = Guid.NewGuid();
+
+        TaskCompletionSource messageRead = NewSignal();
+
+        TaskCompletionSource release = NewSignal();
+
+        using HeldStream originalTurn = new();
+
+        using Handler handler = new(async (request, token) =>
+        {
+            string route = request.RequestUri!.AbsolutePath;
+            if (route == "/api/intelligence/ping-stream")
+            {
+                HttpResponseMessage stream = new(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(originalTurn),
+                };
+                stream.Headers.Add("X-Arcanum-Work-Id", workId.ToString("D"));
+                return stream;
+            }
+
+            if (route == $"/api/intelligence/work/{workId:D}/messages")
+            {
+                using JsonDocument submitted = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
+
+                Guid messageId = submitted.RootElement.GetProperty("messageId").GetGuid();
+
+                messageRead.TrySetResult();
+
+                await release.Task.WaitAsync(token);
+
+                string body = accepted
+                    ? $$"""{"data":{"workId":"{{workId:D}}","messageId":"{{messageId:D}}","order":1,"state":"pending"},"isSuccess":true,"error":null}"""
+                    : """{"data":null,"isSuccess":false,"error":{"code":"Hub.InferenceWorkNotFound","message":"That work has settled."}}""";
+
+                return new HttpResponseMessage(accepted ? HttpStatusCode.OK : HttpStatusCode.Conflict)
+                {
+                    Content = new StringContent(body, Encoding.UTF8, "application/json"),
+                };
+            }
+
+            return DefaultResponse(request);
+        });
+
+        await using Harness h = new(handler);
+
+        Task turn = h.Submit("original turn");
+
+        Task? pickUp = null;
+
+        try
+        {
+            await originalTurn.Reading.Task.WaitAsync(HangGuard);
+
+            h.Pump();
+
+            h.Window.SetComposerText("first correction");
+
+            h.State.StageAttachmentReference(firstAttachment);
+
+            pickUp = h.Submit("first correction");
+
+            await Task.WhenAny(pickUp, messageRead.Task).WaitAsync(HangGuard);
+
+            Assert.True(messageRead.Task.IsCompleted, "The busy send did not reach the host.");
+
+            h.Window.SetComposerText("edited draft");
+
+            h.State.StageAttachmentReference(laterAttachment);
+
+            release.TrySetResult();
+
+            await pickUp.WaitAsync(HangGuard);
+
+            h.Pump();
+
+            Assert.Equal("edited draft", h.Window.GetComposerText());
+
+            Assert.Contains(firstAttachment, h.State.StagedAttachmentReferences);
+
+            Assert.Contains(laterAttachment, h.State.StagedAttachmentReferences);
+
+            Assert.Equal(accepted ? "Message queued for the active turn." : "That work has settled.", h.State.FooterHint);
+        }
+        finally
+        {
+            release.TrySetResult();
+
+            originalTurn.Release.TrySetResult();
+
+            await turn.WaitAsync(HangGuard);
+
+            if (pickUp is not null)
+            {
+                await pickUp.WaitAsync(HangGuard);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_steered_attempt_keeps_prior_partial_text_and_renders_each_consumed_correction_once()
+    {
+        Guid workId = Guid.NewGuid();
+
+        Guid attemptId = Guid.NewGuid();
+
+        Guid first = Guid.NewGuid();
+
+        Guid second = Guid.NewGuid();
+
+        using Handler handler = new((request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath != "/api/intelligence/ping-stream")
+            {
+                return Task.FromResult(DefaultResponse(request));
+            }
+
+            string[] frames =
+            [
+                """{"type":"token","message":"","data":"Partial first answer."}""",
+                Continuation(first, 1, "Use the local database."),
+                Continuation(first, 1, "Use the local database."),
+                Continuation(second, 2, "Run the focused tests."),
+                """{"type":"token","message":"","data":"New response."}""",
+                """{"type":"result","message":"done"}""",
+            ];
+            HttpResponseMessage stream = new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(string.Join('\n', frames) + "\n", Encoding.UTF8, "application/x-ndjson"),
+            };
+
+            stream.Headers.Add("X-Arcanum-Work-Id", workId.ToString("D"));
+
+            return Task.FromResult(stream);
+        });
+
+        await using Harness h = new(handler);
+
+        await h.Submit("Original goal.").WaitAsync(HangGuard);
+
+        h.Pump();
+
+        SessionLogEntry[] turns = h.State.Log.Snapshot()
+            .Where(entry => entry.Kind is SessionLogEntryKind.User or SessionLogEntryKind.Assistant)
+            .ToArray();
+
+        Assert.Collection(turns,
+            entry => Assert.Equal("Original goal.", entry.Text),
+            entry =>
+            {
+                Assert.StartsWith("Partial first answer.", entry.Text, StringComparison.Ordinal);
+                Assert.Contains("steering", entry.Text, StringComparison.OrdinalIgnoreCase);
+                Assert.False(entry.Streaming);
+            },
+            entry => Assert.Equal("Use the local database.", entry.Text),
+            entry => Assert.Equal("Run the focused tests.", entry.Text),
+            entry => Assert.Equal("New response.", entry.Text));
+
+        string Continuation(Guid messageId, int order, string text) =>
+            $$"""{"type":"workContinuation","message":"Continuing this work.","data":"{{text}}","workMessage":{"workId":"{{workId:D}}","messageId":"{{messageId:D}}","order":{{order}},"state":"consumed","attemptId":"{{attemptId:D}}"} }""";
     }
 
     [Fact]

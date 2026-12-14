@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Text.Json.Serialization;
 
 namespace RetroDownfall.Arcanum.Core.Configuration;
 
@@ -47,6 +48,10 @@ public sealed record ProviderSettings
 
     /// <summary>Output-limit field accepted by this HTTP provider. The default preserves the SDK wire contract.</summary>
     public OutputTokenLimitWireDialect OutputTokenLimitWireDialect { get; set; }
+
+    /// <summary>Replay provider reasoning as reasoning_content on same-turn HTTP tool continuations.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ReplayReasoningContent { get; set; }
 
     public int ContextWindowLimit { get; set; } = 8192;
 

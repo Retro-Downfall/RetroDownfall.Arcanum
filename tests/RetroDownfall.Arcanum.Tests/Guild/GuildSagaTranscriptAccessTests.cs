@@ -142,7 +142,7 @@ public sealed class GuildSagaTranscriptAccessTests
 
         GrimoireRepository repository = new(db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
             new TestOptionsSnapshot<ArcanumSettings>(new()), null, null, FixtureOrdinaryConnectionFactory.For(db),
-            FixtureLabeledArtifactGuard.For(db), null);
+            FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         using IDisposable invocation = GuildMemoryInvocationAmbient.Begin(new(f.Authority, execution));
 
@@ -287,7 +287,7 @@ public sealed class GuildSagaTranscriptAccessTests
 
         GrimoireRepository repository = new(db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
             new TestOptionsSnapshot<ArcanumSettings>(new()), null, null, FixtureOrdinaryConnectionFactory.For(db),
-            FixtureLabeledArtifactGuard.For(db), null);
+            FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         SessionDivinationService preview = new(db, FixtureOrdinaryConnectionFactory.For(db), NullLogger<SessionDivinationService>.Instance);
 
@@ -381,7 +381,7 @@ public sealed class GuildSagaTranscriptAccessTests
 
         GrimoireRepository repository = new(db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
             new TestOptionsSnapshot<ArcanumSettings>(new()), null, null, FixtureOrdinaryConnectionFactory.For(db),
-            FixtureLabeledArtifactGuard.For(db), null);
+            FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         using IDisposable invocation = GuildMemoryInvocationAmbient.Begin(new(f.Authority, execution));
 
@@ -637,7 +637,7 @@ public sealed class GuildSagaTranscriptAccessTests
 
         GrimoireRepository repository = new(db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
             new TestOptionsSnapshot<ArcanumSettings>(new()), null, null, FixtureOrdinaryConnectionFactory.For(db),
-            FixtureLabeledArtifactGuard.For(db), null);
+            FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         using (GuildMemoryInvocationAmbient.Begin(new(f.Authority, execution)))
         {
@@ -725,7 +725,7 @@ public sealed class GuildSagaTranscriptAccessTests
 
         GrimoireRepository repository = new(db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
             new TestOptionsSnapshot<ArcanumSettings>(new()), null, null, FixtureOrdinaryConnectionFactory.For(db),
-            FixtureLabeledArtifactGuard.For(db), null);
+            FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         using (GuildMemoryInvocationAmbient.Begin(new(f.Authority, execution)))
         {
@@ -781,7 +781,7 @@ public sealed class GuildSagaTranscriptAccessTests
 
         GrimoireRepository repository = new(db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
             new TestOptionsSnapshot<ArcanumSettings>(new()), null, null, FixtureOrdinaryConnectionFactory.For(db),
-            FixtureLabeledArtifactGuard.For(db), null);
+            FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         if (field == "summary")
         {

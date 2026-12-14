@@ -149,6 +149,17 @@ public sealed class SettingDescriptorParityTests
     }
 
     [Fact]
+    public void Provider_reasoning_replay_descriptor_is_a_boolean()
+    {
+        SettingDescriptor descriptor = Assert.Single(SettingDescriptors.All,
+            static d => d.Key == "providers.replayReasoningContent");
+
+        Assert.Equal(ConfigSection.Providers, descriptor.Section);
+        Assert.Equal(SettingKind.Bool, descriptor.Kind);
+        Assert.False(descriptor.AllowUnset);
+    }
+
+    [Fact]
     public void Pricing_reasoning_descriptor_uses_output_price_bounds()
     {
         SettingDescriptor descriptor = Assert.Single(

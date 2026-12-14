@@ -68,6 +68,18 @@ public sealed class ShellCommandInputFidelityTests
         Assert.Empty(h.Handler.Requests);
     }
 
+    [Fact]
+    public async Task Status_reports_the_full_session_model()
+    {
+        await using Harness h = new();
+
+        h.State.Model = "a-model-id-that-is-longer-than-the-header-selector";
+
+        await h.Dispatch("/status");
+
+        Assert.Contains($"model={h.State.Model}", h.State.Log.RenderPlainText(), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

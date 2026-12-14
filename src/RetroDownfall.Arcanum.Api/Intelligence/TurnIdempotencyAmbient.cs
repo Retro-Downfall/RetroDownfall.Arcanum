@@ -69,6 +69,20 @@ internal static class TurnIdempotencyAmbient
         return new RequestIdentityScope(previous);
     }
 
+    internal static IDisposable UseSteeringAttempt(Guid attemptId, Guid messageId)
+    {
+        State? previous = CurrentLocal.Value;
+
+        // This is a distinct Session-claim attempt under the same HTTP request owner. The input
+        // receipt binds the submitted bytes separately and is consumed in the Entry transaction.
+        CovenantDigest receiptDigest = new(SHA256.HashData(messageId.ToByteArray()));
+
+        CurrentLocal.Value = new State(OwnershipLostToken,
+            new TurnIdempotencyRequestIdentity(attemptId, receiptDigest, SessionTurnSurface.Intelligence, null));
+
+        return new RequestIdentityScope(previous);
+    }
+
     public static void Clear() => CurrentLocal.Value = null;
 
     private sealed record State(CancellationToken OwnershipLostToken, TurnIdempotencyRequestIdentity? Identity);

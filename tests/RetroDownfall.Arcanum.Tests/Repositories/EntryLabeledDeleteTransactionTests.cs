@@ -178,7 +178,7 @@ public sealed class EntryLabeledDeleteTransactionTests(GrimoireFixture fixture) 
             covenantKernel: null,
             availabilityRepublisher: null,
             FixtureOrdinaryConnectionFactory.For(_db),
-            guard, memoryDelegation: null);
+            guard, memoryDelegation: null, inputBoot: new());
 
     private static async Task<(Guid SessionId, Guid EntryId)> CreateEntryAsync(GrimoireRepository repository)
     {

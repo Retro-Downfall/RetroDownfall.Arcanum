@@ -384,6 +384,11 @@ public static class ErrorCodes
         public const string InferenceWorkNotFound = "Hub.InferenceWorkNotFound";
 
         public const string InferenceStopped = "Hub.InferenceStopped";
+        public const string InferenceWorkSteered = "Hub.InferenceWorkSteered";
+        public const string InferenceWorkInputInvalid = "Hub.InferenceWorkInputInvalid";
+        public const string InferenceWorkInputConflict = "Hub.InferenceWorkInputConflict";
+        public const string InferenceWorkInputClosed = "Hub.InferenceWorkInputClosed";
+        public const string InferenceWorkDraftUnavailable = "Hub.InferenceWorkDraftUnavailable";
 
         /// <summary>
         /// A claim was presented whose history watermark no longer matches the Session.

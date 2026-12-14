@@ -313,7 +313,7 @@ public sealed class CovenantProtectedArtifactErasureContentTests
                     covenantKernel: null,
                     availabilityRepublisher: null,
                     sp.GetRequiredService<IGrimoireOrdinaryConnectionFactory>(),
-                    FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null));
+                    FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null, inputBoot: new()));
 
             await using ServiceProvider provider = services.BuildServiceProvider();
 

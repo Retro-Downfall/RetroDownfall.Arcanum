@@ -277,6 +277,7 @@ internal static class ArcanumErrorMapper
                 or ErrorCodes.Covenant.CapacityExceeded
                 or ErrorCodes.Covenant.SensitiveHistoryRequiresContext
                 or ErrorCodes.Covenant.CampaignBindingConflict
+                or ErrorCodes.Hub.InferenceWorkSteered
                 or ErrorCodes.Hub.SessionTurnBusy
                 or ErrorCodes.Hub.SessionHistoryChanged
                 or ErrorCodes.Hub.SessionTurnRestoredInterrupted

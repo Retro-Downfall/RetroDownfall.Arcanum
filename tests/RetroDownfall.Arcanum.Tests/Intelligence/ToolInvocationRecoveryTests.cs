@@ -531,7 +531,7 @@ public sealed partial class ToolInvocationRecoveryTests(GrimoireFixture database
         var settings = new TestOptionsSnapshot<ArcanumSettings>(new());
 
         GrimoireRepository repository = new(db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
-            settings, null, null, FixtureOrdinaryConnectionFactory.For(db), FixtureLabeledArtifactGuard.For(db), memoryDelegation: null);
+            settings, null, null, FixtureOrdinaryConnectionFactory.For(db), FixtureLabeledArtifactGuard.For(db), memoryDelegation: null, inputBoot: new());
 
         var created = await repository.CreateBoundSessionAsync(CanonicalCampaignContext.GlobalOnly, "effect recovery", default);
 

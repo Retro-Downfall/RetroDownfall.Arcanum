@@ -33,7 +33,8 @@ P256_SPKI_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107
 SCHEMA_ROOT = "src/RetroDownfall.Arcanum.Infrastructure/Data/Schema"
 ADAPTER_ROOT = "src/RetroDownfall.Arcanum.Api/Intelligence/"
 ADAPTER_REPAIR_PATHS = {ADAPTER_ROOT + name + ".cs" for name in (
-    "ChatClientFactory", "OllamaReasoningChatClient", "ToolExecutionPipeline", "WizardIntelligenceProvider",
+    "ChatClientFactory", "OllamaReasoningChatClient", "OpenAiReasoningReplayChatClient",
+    "ToolExecutionPipeline", "WizardIntelligenceProvider",
 )}
 TERMINAL_OUTCOMES = {"passed", "failed", "cancelled", "unavailable", "incomplete"}
 

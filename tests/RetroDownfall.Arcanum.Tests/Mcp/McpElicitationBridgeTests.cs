@@ -179,6 +179,183 @@ public sealed class McpElicitationBridgeTests
 
     }
 
+    [Fact]
+    public async Task Retirement_declines_only_the_superseded_prompt_without_cancelling_the_tool()
+    {
+        (Func<ElicitRequestParams?, CancellationToken, ValueTask<ElicitResult>> handler, McpElicitationSink sink, HumanPromptRegistry registry) = Create();
+
+        using CancellationTokenSource retirement = new();
+
+        using CancellationTokenSource sdkCall = new();
+
+        IHumanPromptReservation unrelated = await registry.CreateReservationAsync(CancellationToken.None);
+
+        await using (unrelated.ConfigureAwait(false))
+        {
+            RetirementEmitter emitter = new(retirement.Token);
+
+            using IDisposable scope = sink.Enter(emitter);
+
+            Task<ElicitResult> result = handler(
+                new ElicitRequestParams { ElicitationId = "old-question", Message = "Question to retire?" }, sdkCall.Token).AsTask();
+
+            try
+            {
+                string promptId = await emitter.Opened.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.Equal(2, registry.WaiterCountForTesting);
+
+                await retirement.CancelAsync();
+
+                Task finished = await Task.WhenAny(result, Task.Delay(TimeSpan.FromSeconds(5)));
+
+                Assert.True(ReferenceEquals(result, finished), "The elicit kept waiting after its prompt was retired.");
+
+                ElicitResult declined = await result;
+
+                AssertDeclined(declined, "The turn continued before this question was answered.");
+
+                Assert.DoesNotContain("value", declined.Content!.Keys);
+
+                Assert.False(sdkCall.IsCancellationRequested);
+
+                Assert.Equal(1, registry.WaiterCountForTesting);
+
+                Assert.False(registry.TrySubmitResponse(promptId, "late answer"));
+
+                Assert.True(registry.TrySubmitResponse(unrelated.PromptId, "unrelated answer"));
+
+                Assert.Equal("unrelated answer", await unrelated.WaitAsync(CancellationToken.None));
+
+                Assert.Collection(emitter.Frames,
+                    call =>
+                    {
+                        Assert.Equal(IntelligenceEventType.ToolCall, call.Event.Type);
+
+                        Assert.Equal("old-question", call.Event.ToolCall?.CallId);
+
+                        Assert.Equal(sdkCall.Token, call.Token);
+                    },
+                    retired =>
+                    {
+                        Assert.Equal(IntelligenceEventType.ToolError, retired.Event.Type);
+
+                        Assert.Equal("old-question", retired.Event.ToolCall?.CallId);
+
+                        Assert.Equal(sdkCall.Token, retired.Token);
+                    });
+            }
+            finally
+            {
+                await sdkCall.CancelAsync();
+
+                try
+                {
+                    await result.WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_previously_retired_turn_declines_the_next_elicit_without_opening_a_prompt()
+    {
+        (Func<ElicitRequestParams?, CancellationToken, ValueTask<ElicitResult>> handler, McpElicitationSink sink, HumanPromptRegistry registry) = Create();
+
+        using CancellationTokenSource retirement = new();
+
+        RetirementEmitter emitter = new(retirement.Token);
+
+        await retirement.CancelAsync();
+
+        using IDisposable scope = sink.Enter(emitter);
+
+        using CancellationTokenSource sdkCall = new();
+
+        Task<ElicitResult> result = handler(new ElicitRequestParams { Message = "Already superseded?" }, sdkCall.Token).AsTask();
+
+        try
+        {
+            Task finished = await Task.WhenAny(result, emitter.Opened.Task).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.True(ReferenceEquals(result, finished), "The retired emitter opened another operator prompt.");
+
+            AssertDeclined(await result, "The turn continued before this question was answered.");
+
+            Assert.Empty(emitter.Frames);
+
+            Assert.Equal(0, registry.WaiterCountForTesting);
+        }
+        finally
+        {
+            await sdkCall.CancelAsync();
+
+            try
+            {
+                await result.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Cancelling_the_sdk_call_still_cancels_its_elicit()
+    {
+        (Func<ElicitRequestParams?, CancellationToken, ValueTask<ElicitResult>> handler, McpElicitationSink sink, HumanPromptRegistry registry) = Create();
+
+        using CancellationTokenSource retirement = new();
+
+        using CancellationTokenSource sdkCall = new();
+
+        RetirementEmitter emitter = new(retirement.Token);
+
+        using IDisposable scope = sink.Enter(emitter);
+
+        Task<ElicitResult> result = handler(new ElicitRequestParams { Message = "Cancelled?" }, sdkCall.Token).AsTask();
+
+        string promptId = await emitter.Opened.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await sdkCall.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => result.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.False(retirement.IsCancellationRequested);
+
+        Assert.False(registry.TrySubmitResponse(promptId, "late answer"));
+
+        Assert.Equal(0, registry.WaiterCountForTesting);
+
+        Assert.Equal(IntelligenceEventType.ToolCall, Assert.Single(emitter.Frames).Event.Type);
+    }
+
+    private sealed class RetirementEmitter(CancellationToken promptRetirementToken) : IHumanPromptLiveEmitter
+    {
+        public CancellationToken PromptRetirementToken => promptRetirementToken;
+
+        public TaskCompletionSource<string> Opened { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public List<(IntelligenceEvent Event, CancellationToken Token)> Frames { get; } = [];
+
+        public ValueTask EmitAsync(IntelligenceEvent evt, CancellationToken cancellationToken)
+        {
+            Frames.Add((evt, cancellationToken));
+
+            if (evt.Type == IntelligenceEventType.ToolCall && evt.ToolCall is not null)
+            {
+                using JsonDocument args = JsonDocument.Parse(evt.ToolCall.ArgumentsJson);
+
+                Opened.TrySetResult(args.RootElement.GetProperty("promptId").GetString()!);
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private static (Func<ElicitRequestParams?, CancellationToken, ValueTask<ElicitResult>> Handler, McpElicitationSink Sink, HumanPromptRegistry Registry) Create()
     {
 

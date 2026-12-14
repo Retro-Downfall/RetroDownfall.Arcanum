@@ -5767,7 +5767,7 @@ public sealed class SagaExtractionServiceTests : IAsyncLifetime
             covenantKernel: null,
             availabilityRepublisher: null,
             FixtureOrdinaryConnectionFactory.For(_db!),
-            FixtureLabeledArtifactGuard.For(_db!), memoryDelegation: null);
+            FixtureLabeledArtifactGuard.For(_db!), memoryDelegation: null, inputBoot: new());
 
     private static AttachmentMemoryProvenance CreateProvenance(
         Guid sessionId,

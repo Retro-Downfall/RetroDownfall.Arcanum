@@ -31,6 +31,8 @@ public sealed class SessionTurnClaimBeginTests(GrimoireFixture fixture) : IAsync
 
     private GrimoireRepository _repository = null!;
 
+    private readonly CovenantProcessBootIdentity _inputBoot = new();
+
     private SqliteConnection Connection => (SqliteConnection)_db.Database.GetDbConnection();
 
     [SkippableTheory]
@@ -287,7 +289,7 @@ public sealed class SessionTurnClaimBeginTests(GrimoireFixture fixture) : IAsync
 
         _repository = new GrimoireRepository(_db, new NoOpSessionAttachmentStore(), NullLogger<GrimoireRepository>.Instance,
             new TestOptionsSnapshot<ArcanumSettings>(new ArcanumSettings()), null, null,
-            FixtureOrdinaryConnectionFactory.For(_db), FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null);
+            FixtureOrdinaryConnectionFactory.For(_db), FixtureLabeledArtifactGuard.For(_db), memoryDelegation: null, inputBoot: _inputBoot);
 
         return Task.CompletedTask;
     }
@@ -297,6 +299,72 @@ public sealed class SessionTurnClaimBeginTests(GrimoireFixture fixture) : IAsync
         await _db.DisposeAsync();
 
         File.Delete(_path);
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Accepted_work_input_is_consumed_with_the_exact_ordered_user_entry(bool claimed)
+    {
+        RequireSqlCipher();
+
+        SessionTurnClaimLease? lease = claimed ? await AcquireAsync() : null;
+
+        Guid session = lease?.Claim.SessionId ?? await CreateSessionAsync();
+
+        SessionInputStore store = new(FixtureOrdinaryConnectionFactory.For(_db), _inputBoot);
+
+        SessionInputTarget target = new(Guid.NewGuid(), session);
+
+        string prompt = "  hello from the inbox  ";
+
+        SessionInputPayload payload = new(new PingRequest(prompt, SessionId: session), []);
+
+        Guid first = Guid.NewGuid();
+
+        Guid second = Guid.NewGuid();
+
+        Assert.True((await store.AcceptAsync(target, first, Digest(11), payload, default)).IsSuccess);
+
+        Assert.True((await store.AcceptAsync(target, second, Digest(12), payload, default)).IsSuccess);
+
+        Guid attempt = Guid.NewGuid();
+
+        ValueTask<Result<AssistantReplyBeginReceipt>> BeginInputAsync(Guid messageId, string text)
+        {
+            SessionInputConsumption input = new(target.WorkId, messageId, attempt);
+
+            return lease is null
+                ? _repository.BeginAssistantReplyFromInputAsync(session, CanonicalCampaignContext.GlobalOnly, text, "model", input, default)
+                : _repository.BeginClaimedAssistantReplyAsync(lease with { InputConsumption = input }, CanonicalCampaignContext.GlobalOnly,
+                    text, "model", default);
+        }
+
+        Assert.Equal(ErrorCodes.Hub.InferenceWorkInputConflict, (await BeginInputAsync(second, prompt)).Error.Code);
+
+        Assert.Equal(ErrorCodes.Hub.InferenceWorkInputConflict, (await BeginInputAsync(first, "different text")).Error.Code);
+
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM Entries;"));
+
+        Result<AssistantReplyBeginReceipt> begun = await BeginInputAsync(first, prompt);
+
+        Assert.True(begun.IsSuccess, begun.Error.Message);
+
+        StoredSessionInput consumed = (await store.FindAsync(target.WorkId, first, default)).Value!;
+
+        Assert.Equal(InferenceWorkMessageStates.Consumed, consumed.Receipt.State);
+
+        Assert.Equal(begun.Value.UserEntryId, consumed.Receipt.UserEntryId);
+
+        Assert.Equal(attempt, consumed.Receipt.AttemptId);
+
+        Assert.Null(consumed.Payload);
+
+        Assert.Equal(prompt, await TextAsync("SELECT Content FROM Entries WHERE Role = 1;"));
+
+        Assert.Equal(InferenceWorkMessageStates.Pending, (await store.ReadStatusAsync(target.WorkId, second, default)).Value!.State);
+
+        Assert.Equal(2, await ScalarAsync("SELECT COUNT(*) FROM Entries;"));
     }
 
     [SkippableFact]

@@ -175,7 +175,7 @@ public sealed class CovenantArtifactPlanRunnerTests
             covenantKernel: null,
             availabilityRepublisher: null,
             FixtureOrdinaryConnectionFactory.For(harness.Context),
-            FixtureLabeledArtifactGuard.For(harness.Context), memoryDelegation: null);
+            FixtureLabeledArtifactGuard.For(harness.Context), memoryDelegation: null, inputBoot: new());
 
         Result<TurnCommitReceipt> committed = await committer.CommitTurnAsync(
             new TurnCommitRequest(

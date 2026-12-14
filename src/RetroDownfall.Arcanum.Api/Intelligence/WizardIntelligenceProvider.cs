@@ -1866,6 +1866,8 @@ public sealed partial class WizardIntelligenceProvider(
     {
         bool streaming = mode == TurnResponseMode.Streaming;
 
+        InferenceWorkAttempt? workAttempt = InferenceWorkAttempt.Current;
+
         CompatibilityDiagnostics.Attempt? compatibilityAttempt = _compatibilityDiagnostics?.Capture(lease);
 
         // A Session claimed later in this attempt cannot add a source scope to the accepted request.
@@ -1996,7 +1998,11 @@ public sealed partial class WizardIntelligenceProvider(
             {
                 if (terminalOutcome is null)
                 {
-                    if (callerToken.IsCancellationRequested && CanSaveRecovery())
+                    if (workAttempt?.WasSteered == true)
+                    {
+                        RecordTerminal(new Error(ErrorCodes.Hub.InferenceWorkSteered, "This attempt was interrupted by a correction."));
+                    }
+                    else if (callerToken.IsCancellationRequested && CanSaveRecovery())
                     {
                         var progress = await ReadSessionRecoveryProgressAsync(grimoireTurn.ClaimLease!).ConfigureAwait(false);
 
@@ -2037,7 +2043,9 @@ public sealed partial class WizardIntelligenceProvider(
                     await grimoireTurnWriter
                         .TryResolveInterruptedOnStreamExitAsync(
                             grimoireTurn,
-                            streamAccumulator.Length > 0 ? streamAccumulator.ToString() : null,
+                            streamAccumulator.Length > 0
+                                ? streamAccumulator.ToString() + (workAttempt?.WasSteered == true ? "\n… [interrupted by a correction]" : string.Empty)
+                                : null,
                             covenantScope?.DerivedSensitivity,
                             covenantScope?.StagedCommit(), terminalOutcome)
                         .ConfigureAwait(false);
@@ -2372,7 +2380,8 @@ public sealed partial class WizardIntelligenceProvider(
                     grimoireTurn.AssistantEntryId,
                     streamPendingTurnId,
                     inferenceToken,
-                    logger)
+                    logger,
+                    frozenAttachments: workAttempt?.Input?.Payload?.Attachments)
                 .ConfigureAwait(false);
 
             SessionContextPinMaterialization streamPinMaterialization =
@@ -3102,7 +3111,8 @@ public sealed partial class WizardIntelligenceProvider(
 
                 // One emitter instance per turn: the MCP connection's elicitation sink tells turns apart
                 // by emitter identity, so every tool call of this turn must present the same instance.
-                liveHumanPromptEmitter = new ChannelHumanPromptLiveEmitter(liveHumanPromptChannel);
+                liveHumanPromptEmitter = new ChannelHumanPromptLiveEmitter(
+                    liveHumanPromptChannel, workAttempt?.PromptRetirementToken ?? CancellationToken.None);
 
                 liveHumanPromptEmit = async (evt, ct) =>
                 {
@@ -3199,12 +3209,13 @@ public sealed partial class WizardIntelligenceProvider(
                             settings.Value,
                             lease.ResolvedModel,
                             inferenceToken,
-                            logger).ConfigureAwait(false);
+                            logger,
+                            frozenReference: materialization.FrozenReference).ConfigureAwait(false);
 
                     if (reference.ErrorMessage is not null)
                     {
                         Error referenceError = new(
-                            ErrorCodes.Validation.AttachedFiles,
+                            reference.ErrorCode,
                             reference.ErrorMessage);
 
                         if (!streaming)
@@ -3616,6 +3627,14 @@ public sealed partial class WizardIntelligenceProvider(
                 inferenceTypedError = null;
 
                 Exception? streamingMoveNextFailure = null;
+
+                // A Familiar can perform work inside its own process. Let its call settle before
+                // handing off the Session, while Ollama and other request/response transports can
+                // interrupt an otherwise idle generation as soon as a correction arrives.
+                if (lease.Provider.Type is not (AiProviderKind.ClaudeCodeCli or AiProviderKind.CodexCli))
+                {
+                    workAttempt?.Arm();
+                }
 
                 while (true)
                 {
@@ -4085,6 +4104,8 @@ public sealed partial class WizardIntelligenceProvider(
                                 ChatResponseUpdate update = responseUpdate.Update;
 
                                 roundUpdates.Add(update);
+
+                                workAttempt?.ObserveProvider();
                             }
                         }
                         finally
@@ -4582,6 +4603,8 @@ public sealed partial class WizardIntelligenceProvider(
                                 streamTurnContext.ProtectedContent = covenantScope?.Protection is not null
                                     || covenantScope?.DerivedSensitivity?.Level is ContentSensitivity.CovenantDerived;
 
+                                using InferenceWorkAttempt.ToolEffect? steeringEffect = asksHuman ? null : workAttempt?.BeginToolEffect();
+
                                 processTask = ProcessWithLiveWardsAsync();
 
                                 // Pump wards and elicitation/HITL frames concurrently while the tool runs.
@@ -4683,6 +4706,8 @@ public sealed partial class WizardIntelligenceProvider(
                                 }
 
                                 toolInteractionRecorded = true;
+
+                                if (toolFailure?.Effect is not TurnEffectState.Unknown) steeringEffect?.MarkSettled();
 
                                 foreach (IntelligenceEvent wardEvent in processed.WardEvents)
                                 {
@@ -5761,8 +5786,10 @@ public sealed partial class WizardIntelligenceProvider(
     private static bool IsAskHumanTool(FunctionCallContent fcc) =>
         string.Equals(fcc.Name, "ask_human", StringComparison.Ordinal);
 
-    private sealed class ChannelHumanPromptLiveEmitter(Channel<IntelligenceEvent> channel) : IHumanPromptLiveEmitter
+    private sealed class ChannelHumanPromptLiveEmitter(Channel<IntelligenceEvent> channel, CancellationToken promptRetirementToken) : IHumanPromptLiveEmitter
     {
+        public CancellationToken PromptRetirementToken { get; } = promptRetirementToken;
+
         public ValueTask EmitAsync(IntelligenceEvent evt, CancellationToken cancellationToken) =>
             channel.Writer.WriteAsync(evt, cancellationToken);
     }

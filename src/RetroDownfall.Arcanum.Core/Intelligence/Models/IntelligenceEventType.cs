@@ -62,4 +62,10 @@ public enum IntelligenceEventType
 
     [JsonStringEnumMemberName("providerCall")]
     ProviderCall,
+
+    [JsonStringEnumMemberName("workMessage")]
+    WorkMessage,
+
+    [JsonStringEnumMemberName("workContinuation")]
+    WorkContinuation,
 }

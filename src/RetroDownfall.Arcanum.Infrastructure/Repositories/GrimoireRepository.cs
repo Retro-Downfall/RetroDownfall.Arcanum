@@ -157,6 +157,8 @@ public sealed partial class GrimoireRepository : IGrimoireRepository
 
     private readonly IGrimoireOrdinaryConnectionFactory _connections;
 
+    private readonly CovenantProcessBootIdentity _inputBoot;
+
     private readonly ISessionAttachmentStore _attachments;
 
     private readonly ILogger<GrimoireRepository> _logger;
@@ -229,9 +231,12 @@ public sealed partial class GrimoireRepository : IGrimoireRepository
         CovenantAvailabilityRepublisher? availabilityRepublisher,
         IGrimoireOrdinaryConnectionFactory connections,
         ICovenantLabeledArtifactTransactionGuard labeledArtifactGuard,
-        IMemoryDelegationMutationBarrier? memoryDelegation)
+        IMemoryDelegationMutationBarrier? memoryDelegation,
+        CovenantProcessBootIdentity inputBoot)
     {
         _memoryDelegation = memoryDelegation;
+
+        _inputBoot = inputBoot;
 
         _db = db;
 

@@ -62,6 +62,42 @@ public sealed class FamiliarProviderEditorTests
         Assert.Equal(OutputTokenLimitWireDialect.MaxCompletionTokens, Assert.Single(section.BuildProviders()).OutputTokenLimitWireDialect);
     }
 
+    [Theory]
+    [InlineData(AiProviderKind.ClaudeCodeCli)]
+    [InlineData(AiProviderKind.CodexCli)]
+    public void HTTP_reasoning_replay_survives_edits_and_resets_when_switched_to_a_Familiar(AiProviderKind familiar)
+    {
+        ProvidersSectionViewModel section = new(new StubDialogService());
+
+        section.LoadFrom(
+            [new ProviderSettings
+            {
+                Name = "http",
+                Endpoint = "https://example.test/v1",
+                Models = ["model"],
+                ReplayReasoningContent = true,
+            }],
+            defaultModel: null,
+            fastModel: null);
+
+        var row = Assert.Single(section.Providers);
+
+        row.Name = "renamed";
+
+        ProviderSettings rebuilt = Assert.Single(section.BuildProviders());
+
+        Assert.Equal("renamed", rebuilt.Name);
+        Assert.True(rebuilt.ReplayReasoningContent);
+
+        row.Type = familiar;
+
+        Assert.False(Assert.Single(section.BuildProviders()).ReplayReasoningContent);
+
+        row.Type = AiProviderKind.OpenAICompatible;
+
+        Assert.False(Assert.Single(section.BuildProviders()).ReplayReasoningContent);
+    }
+
     [Fact]
     public void The_hide_list_round_trips_through_the_editor()
     {

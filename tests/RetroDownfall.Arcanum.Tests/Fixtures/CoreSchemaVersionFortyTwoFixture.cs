@@ -36,7 +36,7 @@ internal static class CoreSchemaVersionFortyTwoFixture
 
     internal static IReadOnlyList<GrimoireSchemaObject> Objects { get; } =
     [
-        .. GrimoireSchemaCatalog.CoreObjects.Select(item => item.Name == "campaign_path_identities"
+        .. CoreSchemaVersionFortyThreeFixture.Objects.Select(item => item.Name == "campaign_path_identities"
             ? item with { Sql = CampaignPathIdentitiesSql }
             : item),
     ];

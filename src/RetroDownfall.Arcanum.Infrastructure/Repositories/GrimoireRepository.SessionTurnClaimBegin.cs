@@ -183,6 +183,17 @@ public sealed partial class GrimoireRepository : ISessionTurnClaimBeginStore
                 },
             ], cancellationToken).ConfigureAwait(false);
 
+        if (claimLease.InputConsumption is { } acceptedInput)
+        {
+            Result inputConsumed = await ConsumeSessionInputWithinAsync(lease.Connection, sqliteTransaction, acceptedInput,
+                claimLease.Claim.SessionId, userEntryId, prompt, cancellationToken).ConfigureAwait(false);
+
+            if (inputConsumed.IsFailure)
+            {
+                return inputConsumed.Error;
+            }
+        }
+
         await _entryPersistence.BumpSessionUpdatedAtAsync(claimLease.Claim.SessionId, now, cancellationToken).ConfigureAwait(false);
 
         await _entryPersistence.IncrementUnsummarizedEntryCountIfKnownAsync(claimLease.Claim.SessionId, 2, cancellationToken).ConfigureAwait(false);

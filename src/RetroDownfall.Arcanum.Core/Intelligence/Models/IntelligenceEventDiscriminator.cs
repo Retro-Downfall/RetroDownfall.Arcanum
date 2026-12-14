@@ -136,6 +136,8 @@ public static class IntelligenceEventDiscriminator
         "toolError",
         "attachmentRefreshed",
         "providerCall",
+        "workMessage",
+        "workContinuation",
     ];
 }
 

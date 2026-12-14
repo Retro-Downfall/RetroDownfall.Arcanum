@@ -261,6 +261,8 @@ public sealed record SessionTurnClaimLease(
 
     public Guid? RecoveryCheckpointId { get; init; }
 
+    public SessionInputConsumption? InputConsumption { get; init; }
+
     private SessionTurnClaimLease(SessionTurnClaimLease original)
     {
         Claim = original.Claim;
@@ -276,6 +278,8 @@ public sealed record SessionTurnClaimLease(
         LeaseDeadlineUtc = original.LeaseDeadlineUtc;
 
         RecoveryCheckpointId = original.RecoveryCheckpointId;
+
+        InputConsumption = original.InputConsumption;
 
         ActiveExecution.RegisterCopy(original, this);
     }

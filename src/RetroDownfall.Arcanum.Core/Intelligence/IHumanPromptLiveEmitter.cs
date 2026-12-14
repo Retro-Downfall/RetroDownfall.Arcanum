@@ -8,5 +8,8 @@ namespace RetroDownfall.Arcanum.Core.Intelligence;
 /// </summary>
 public interface IHumanPromptLiveEmitter
 {
+    /// <summary>Retires unanswered prompts for this execution without cancelling its tools.</summary>
+    CancellationToken PromptRetirementToken => CancellationToken.None;
+
     ValueTask EmitAsync(IntelligenceEvent evt, CancellationToken cancellationToken);
 }

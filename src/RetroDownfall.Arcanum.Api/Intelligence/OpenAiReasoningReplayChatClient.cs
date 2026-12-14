@@ -8,8 +8,11 @@ using OpenAiChatMessage = OpenAI.Chat.ChatMessage;
 
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
-/// <summary>Preserves Ollama thinking across the pinned OpenAI adapter's same-provider tool continuations.</summary>
-internal sealed class OllamaReasoningChatClient(IChatClient inner) : DelegatingChatClient(inner)
+/// <summary>Preserves provider thinking across the pinned OpenAI adapter's same-provider tool continuations.</summary>
+internal sealed class OpenAiReasoningReplayChatClient(
+    IChatClient inner,
+    bool readOllamaReasoning,
+    bool replayReasoningContent) : DelegatingChatClient(inner)
 {
 #pragma warning disable SCME0001 // The pinned SDK's public Patch is the AOT-safe extension-field boundary.
     public override async Task<ChatResponse> GetResponseAsync(
@@ -20,7 +23,8 @@ internal sealed class OllamaReasoningChatClient(IChatClient inner) : DelegatingC
         ChatResponse response = await base.GetResponseAsync(
             PrepareContinuation(messages, cancellationToken), options, cancellationToken).ConfigureAwait(false);
 
-        if (response.RawRepresentation is ChatCompletion raw
+        if (readOllamaReasoning
+            && response.RawRepresentation is ChatCompletion raw
             && response.Messages.Count > 0
             && !response.Messages[0].Contents.Any(static content => content is TextReasoningContent)
             && raw.Patch.TryGetValue("$.choices[0].message.reasoning"u8, out string? thinking)
@@ -40,7 +44,8 @@ internal sealed class OllamaReasoningChatClient(IChatClient inner) : DelegatingC
         await foreach (ChatResponseUpdate update in base.GetStreamingResponseAsync(
                            PrepareContinuation(messages, cancellationToken), options, cancellationToken).ConfigureAwait(false))
         {
-            if (update.RawRepresentation is StreamingChatCompletionUpdate raw
+            if (readOllamaReasoning
+                && update.RawRepresentation is StreamingChatCompletionUpdate raw
                 && !update.Contents.Any(static content => content is TextReasoningContent)
                 && raw.Patch.TryGetValue("$.choices[0].delta.reasoning"u8, out string? thinking)
                 && !string.IsNullOrEmpty(thinking))
@@ -52,7 +57,7 @@ internal sealed class OllamaReasoningChatClient(IChatClient inner) : DelegatingC
         }
     }
 
-    private static IEnumerable<MeAiChatMessage> PrepareContinuation(
+    private IEnumerable<MeAiChatMessage> PrepareContinuation(
         IEnumerable<MeAiChatMessage> messages,
         CancellationToken cancellationToken)
     {
@@ -60,7 +65,8 @@ internal sealed class OllamaReasoningChatClient(IChatClient inner) : DelegatingC
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (message.Role != ChatRole.Assistant)
+            if (message.Role != ChatRole.Assistant
+                || (replayReasoningContent && !message.Contents.Any(static content => content is FunctionCallContent)))
             {
                 yield return message;
 
@@ -100,7 +106,7 @@ internal sealed class OllamaReasoningChatClient(IChatClient inner) : DelegatingC
                         ?? throw new InvalidOperationException("The SDK could not copy the assistant continuation message.");
                 }
 
-                outgoing.Patch.Set("$.reasoning"u8, thinking.ToString());
+                outgoing.Patch.Set(replayReasoningContent ? "$.reasoning_content"u8 : "$.reasoning"u8, thinking.ToString());
 
                 MeAiChatMessage continuation = message.Clone();
 

@@ -348,7 +348,8 @@ public static class ServiceCollectionExtensions
                 sp.GetService<CovenantAvailabilityRepublisher>(),
                 sp.GetRequiredService<IGrimoireOrdinaryConnectionFactory>(),
                 sp.GetRequiredService<ICovenantLabeledArtifactTransactionGuard>(),
-                sp.GetRequiredService<IMemoryDelegationMutationBarrier>()));
+                sp.GetRequiredService<IMemoryDelegationMutationBarrier>(),
+                sp.GetRequiredService<CovenantProcessBootIdentity>()));
 
         // The narrow turn-begin port is deliberately a separate registration over the same scoped
         // instance. Resolving it through IGrimoireRepository would let any holder of the broad
@@ -1680,7 +1681,8 @@ public static class ServiceCollectionExtensions
                 sp.GetService<CovenantAvailabilityRepublisher>(),
                 sp.GetRequiredService<IGrimoireOrdinaryConnectionFactory>(),
                 sp.GetRequiredService<ICovenantLabeledArtifactTransactionGuard>(),
-                sp.GetRequiredService<IMemoryDelegationMutationBarrier>()));
+                sp.GetRequiredService<IMemoryDelegationMutationBarrier>(),
+                sp.GetRequiredService<CovenantProcessBootIdentity>()));
 
         // The narrow turn-begin port is deliberately a separate registration over the same scoped
         // instance. Resolving it through IGrimoireRepository would let any holder of the broad
@@ -2436,6 +2438,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IToolInvocationStore, SqliteToolInvocationStore>();
 
         services.AddScoped<ISessionRecoveryCheckpointStore, SessionRecoveryCheckpointStore>();
+
+        services.AddScoped<ISessionInputStore, SessionInputStore>();
 
         services.AddScoped<ICampaignRollupStore, CampaignRollupStore>();
 
