@@ -44,6 +44,8 @@ public enum InferenceNoticeCode
     OutputLimitWithoutAnswer = 3,
 
     OutputLimitWithPartialAnswer = 4,
+
+    OllamaContextWindowExhausted = 5,
 }
 
 /// <summary>Only code-owned fixed copy is projected; undefined codes carry no message.</summary>
@@ -59,6 +61,8 @@ public sealed record InferenceNotice(InferenceNoticeCode Code)
         InferenceNoticeCode.OutputLimitWithoutAnswer => "The model reached an output limit without returning a visible answer. Try a narrower request or explicitly choose a larger output limit.",
 
         InferenceNoticeCode.OutputLimitWithPartialAnswer => "The model reached an output limit. The visible response may be incomplete and does not confirm that the requested work finished. Review the retained output and tool results before explicitly continuing.",
+
+        InferenceNoticeCode.OllamaContextWindowExhausted => "Ollama reported usage at the configured context window. The response may be incomplete. If you are working in a Session, review the retained output and tool results, then send a follow-up in the same Session.",
         _ => string.Empty,
     };
 }

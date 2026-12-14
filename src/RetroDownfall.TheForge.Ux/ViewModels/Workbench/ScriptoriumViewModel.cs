@@ -1051,7 +1051,8 @@ public sealed partial class ScriptoriumViewModel : ViewModelBase, IDisposable
             case IntelligenceEventType.Result:
                 InferenceNotice? outputLimitNotice = ev.Notices.FirstOrDefault(
                     static notice => notice.Code is InferenceNoticeCode.OutputLimitWithoutAnswer
-                        or InferenceNoticeCode.OutputLimitWithPartialAnswer);
+                        or InferenceNoticeCode.OutputLimitWithPartialAnswer
+                        or InferenceNoticeCode.OllamaContextWindowExhausted);
 
                 bool outputLimited = string.Equals(ev.FinishReason, "length", StringComparison.OrdinalIgnoreCase);
 

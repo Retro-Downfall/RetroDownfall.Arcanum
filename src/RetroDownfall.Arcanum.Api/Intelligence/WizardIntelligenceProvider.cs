@@ -3427,6 +3427,8 @@ public sealed partial class WizardIntelligenceProvider(
 
             string? streamFinishReason = null;
 
+            UsageDetails? streamFinalUsage = null;
+
             ChatCompletionUsage? streamAccumulatedUsage = null;
 
             StructuredOutputSettings structuredOutput = ResolveStructuredOutputPolicy(request);
@@ -4315,6 +4317,8 @@ public sealed partial class WizardIntelligenceProvider(
                     {
                         streamFinishReason = MapChatFinishReasonToOpenAi(combinedRound.FinishReason);
 
+                        streamFinalUsage = combinedRound.Usage;
+
                         break;
                     }
 
@@ -5012,6 +5016,7 @@ public sealed partial class WizardIntelligenceProvider(
                         ?? new ChatResponse(new ChatMessage(ChatRole.Assistant, finalText))
                         {
                             FinishReason = streamFinishReason is { } originalFinishReason ? new ChatFinishReason(originalFinishReason) : null,
+                            Usage = streamFinalUsage,
                         };
 
                     using CancellationTokenSource retryCancellation = CancellationTokenSource.CreateLinkedTokenSource(inferenceToken);
@@ -5265,6 +5270,8 @@ public sealed partial class WizardIntelligenceProvider(
 
                     streamFinishReason = MapChatFinishReasonToOpenAi(bufferedFinalResponse.FinishReason);
 
+                    streamFinalUsage = bufferedFinalResponse.Usage;
+
                     streamAccumulator.Clear();
 
                     _ = streamAccumulator.Append(finalText);
@@ -5488,11 +5495,16 @@ public sealed partial class WizardIntelligenceProvider(
 
             if (string.Equals(streamFinishReason, "length", StringComparison.Ordinal))
             {
-                // Earlier progress and partial final text remain model output; neither establishes
-                // completion when the selected final call explicitly exhausted its output limit.
-                InferenceNotice notice = new(string.IsNullOrWhiteSpace(finalText)
+                InferenceNoticeCode noticeCode = string.IsNullOrWhiteSpace(finalText)
                     ? InferenceNoticeCode.OutputLimitWithoutAnswer
-                    : InferenceNoticeCode.OutputLimitWithPartialAnswer);
+                    : InferenceNoticeCode.OutputLimitWithPartialAnswer;
+
+                if (FilledOllamaContextWindow(lease, request, streamFinalUsage))
+                {
+                    noticeCode = InferenceNoticeCode.OllamaContextWindowExhausted;
+                }
+
+                InferenceNotice notice = new(noticeCode);
 
                 operationalNotices.Add(notice);
 
@@ -8963,6 +8975,18 @@ public sealed partial class WizardIntelligenceProvider(
             ? null
             : new ProviderCallUsage(usage.InputTokenCount, usage.OutputTokenCount, usage.TotalTokenCount,
                 usage.CachedInputTokenCount, usage.ReasoningTokenCount);
+
+    private static bool FilledOllamaContextWindow(ChatClientLease lease, PingRequest request, UsageDetails? usage)
+    {
+        int window = ArcanumSettingClamps.ContextWindowLimit(lease.Provider.ContextWindowLimit);
+
+        return request.MaxOutputTokens is null && request.Reasoning?.BudgetTokens is null
+            && ProviderWorkClientIdentity.Lookup(lease.ChatClient)?.Ollama == true
+            && usage is { InputTokenCount: > 0 and long input, OutputTokenCount: > 0 and long output }
+            && usage.TotalTokenCount == window
+            && input < window
+            && output == window - input;
+    }
 
     private static ChatCompletionUsage? MapUsageDetails(UsageDetails? usage)
     {
