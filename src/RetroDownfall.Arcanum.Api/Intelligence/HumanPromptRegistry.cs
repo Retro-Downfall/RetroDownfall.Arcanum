@@ -19,7 +19,7 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
 
     private readonly SemaphoreSlim _admission = new(MaxConcurrentWaiters, MaxConcurrentWaiters);
 
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _waiters =
+    private readonly ConcurrentDictionary<string, PromptWaiter> _waiters =
         new(StringComparer.Ordinal);
 
     /// <inheritdoc />
@@ -38,13 +38,13 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(promptId);
 
-        if (!_waiters.TryGetValue(promptId, out TaskCompletionSource<string>? tcs))
+        if (!_waiters.TryGetValue(promptId, out PromptWaiter? waiter))
         {
             throw new InvalidOperationException(
                 $"No human prompt reservation exists for promptId '{promptId}'.");
         }
 
-        return AwaitExistingAsync(promptId, tcs, cancellationToken);
+        return AwaitExistingAsync(promptId, waiter, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -68,13 +68,13 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(promptId);
 
-        if (!_waiters.TryGetValue(promptId, out TaskCompletionSource<string>? tcs))
+        if (!_waiters.TryGetValue(promptId, out PromptWaiter? waiter))
         {
             return false;
         }
 
         // Completes the waiter only — capacity stays held until the reservation owner disposes.
-        return tcs.TrySetResult(response);
+        return waiter.TrySubmit(response);
     }
 
     /// <summary>Current waiter count for assertions in the test suite.</summary>
@@ -87,21 +87,23 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
         string promptId,
         CancellationToken cancellationToken)
     {
+        InferenceWorkAttempt.ThrowIfDispatchCancelled(cancellationToken);
+
         await _admission.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            InferenceWorkAttempt.ThrowIfDispatchCancelled(cancellationToken);
 
-            TaskCompletionSource<string> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            PromptWaiter waiter = new(InferenceWorkAttempt.Current?.Work);
 
-            if (!_waiters.TryAdd(promptId, tcs))
+            if (!_waiters.TryAdd(promptId, waiter))
             {
                 throw new InvalidOperationException(
                     $"A human prompt is already registered for promptId '{promptId}'. Use a new UUID for each ask_human call.");
             }
 
-            return new Reservation(this, promptId, tcs);
+            return new Reservation(this, promptId, waiter);
         }
         catch
         {
@@ -113,60 +115,67 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
 
     private async Task<string> AwaitExistingAsync(
         string promptId,
-        TaskCompletionSource<string> tcs,
+        PromptWaiter waiter,
         CancellationToken cancellationToken)
     {
         using (cancellationToken.Register(
                    () =>
                    {
-                       if (!_waiters.TryGetValue(promptId, out TaskCompletionSource<string>? current)
-                           || !ReferenceEquals(current, tcs))
+                       if (!_waiters.TryGetValue(promptId, out PromptWaiter? current)
+                           || !ReferenceEquals(current, waiter))
                        {
                            return;
                        }
 
-                       _ = tcs.TrySetCanceled(cancellationToken);
+                       _ = waiter.Completion.TrySetCanceled(cancellationToken);
                    }))
         {
-            return await tcs.Task.ConfigureAwait(false);
+            return await waiter.Completion.Task.ConfigureAwait(false);
         }
     }
 
-    private void ReleaseReservation(string promptId, TaskCompletionSource<string> tcs)
+    private void ReleaseReservation(string promptId, PromptWaiter waiter)
     {
-        if (_waiters.TryRemove(promptId, out TaskCompletionSource<string>? removed)
-            && ReferenceEquals(removed, tcs)
-            && !removed.Task.IsCompleted)
+        if (_waiters.TryRemove(new KeyValuePair<string, PromptWaiter>(promptId, waiter)))
         {
-            _ = removed.TrySetCanceled(CancellationToken.None);
+            _ = waiter.Completion.TrySetCanceled(CancellationToken.None);
         }
 
         _admission.Release();
+    }
+
+    private sealed class PromptWaiter(InferenceWorkRegistry.Work? work)
+    {
+        internal TaskCompletionSource<string> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal bool TrySubmit(string response) => work is null
+            ? Completion.TrySetResult(response)
+            : work.TryAcceptHumanResponse(() => Completion.TrySetResult(response));
     }
 
     private sealed class Reservation : IHumanPromptReservation
     {
         private readonly HumanPromptRegistry _registry;
 
-        private readonly TaskCompletionSource<string> _tcs;
+        private readonly PromptWaiter _waiter;
 
         private int _disposed;
 
         public Reservation(
             HumanPromptRegistry registry,
             string promptId,
-            TaskCompletionSource<string> tcs)
+            PromptWaiter waiter)
         {
             _registry = registry;
             PromptId = promptId;
-            _tcs = tcs;
+            _waiter = waiter;
         }
 
         public string PromptId { get; }
 
         public Task<string> WaitAsync(CancellationToken cancellationToken)
         {
-            return _registry.AwaitExistingAsync(PromptId, _tcs, cancellationToken);
+            return _registry.AwaitExistingAsync(PromptId, _waiter, cancellationToken);
         }
 
         public ValueTask DisposeAsync()
@@ -176,7 +185,7 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
                 return ValueTask.CompletedTask;
             }
 
-            _registry.ReleaseReservation(PromptId, _tcs);
+            _registry.ReleaseReservation(PromptId, _waiter);
 
             return ValueTask.CompletedTask;
         }

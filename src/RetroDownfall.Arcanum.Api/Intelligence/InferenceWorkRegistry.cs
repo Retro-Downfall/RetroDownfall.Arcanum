@@ -98,6 +98,8 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
         private bool _hadInput;
 
+        private bool _toolCleanupUnconfirmed;
+
         internal PingRequest Request { get; private set; } = request;
 
         internal Guid? SessionId
@@ -159,6 +161,14 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
                 _waiting = true;
 
                 if (Status.State is "preparing" or "running") _attempt?.RequestSteering();
+            }
+        }
+
+        internal bool TryAcceptHumanResponse(Func<bool> deliver)
+        {
+            lock (owner._gate)
+            {
+                return Status.State is ("preparing" or "running") && deliver();
             }
         }
 
@@ -283,6 +293,11 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
             }
         }
 
+        internal void MarkToolCleanupUnconfirmed()
+        {
+            lock (owner._gate) _toolCleanupUnconfirmed = true;
+        }
+
         internal async Task SettleAsync(bool settlementConfirmed = true)
         {
             Task? callbacks;
@@ -291,7 +306,7 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
             {
                 if (Status.State == "stopRequested")
                 {
-                    _terminalState = "stopped";
+                    _terminalState = _toolCleanupUnconfirmed ? "interrupted" : "stopped";
                 }
                 else
                 {

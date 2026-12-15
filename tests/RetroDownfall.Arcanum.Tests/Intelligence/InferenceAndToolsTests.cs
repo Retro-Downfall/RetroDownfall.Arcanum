@@ -8,6 +8,7 @@ using RetroDownfall.Arcanum.Api.Serialization;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Primitives;
+using RetroDownfall.Arcanum.Tests.Fixtures;
 using RetroDownfall.Arcanum.Tests.Support;
 using RetroDownfall.Arcanum.Api.Intelligence.Tools;
 using MeAiChatMessage = Microsoft.Extensions.AI.ChatMessage;
@@ -325,6 +326,51 @@ public sealed class HumanPromptRegistryTests
         Assert.Equal("continued", await waitTask);
 
         Assert.Equal(0, registry.WaiterCountForTesting);
+    }
+
+    [Fact]
+    public async Task Stop_refuses_a_queued_human_prompt_when_capacity_becomes_available()
+    {
+        HumanPromptRegistry registry = new();
+
+        List<IHumanPromptReservation> unrelated = [];
+
+        try
+        {
+            for (int i = 0; i < HumanPromptRegistry.MaxConcurrentWaiters; i++)
+            {
+                unrelated.Add(await registry.CreateReservationAsync(CancellationToken.None));
+            }
+
+            await using WorkStopWithDelayedCallbacks work = new();
+
+            using IDisposable active = work.Attempt.Enter();
+
+            Task<IHumanPromptReservation> queued = registry.CreateReservationAsync(work.Attempt.Token);
+
+            Assert.False(queued.IsCompleted);
+
+            await work.StopAsync();
+
+            await unrelated[0].DisposeAsync();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            {
+                await using IHumanPromptReservation unexpected = await queued.WaitAsync(TimeSpan.FromSeconds(10));
+            });
+
+            Assert.True(registry.TrySubmitResponse(unrelated[1].PromptId, "unrelated answer"));
+
+            Assert.Equal("unrelated answer", await unrelated[1].WaitAsync(CancellationToken.None));
+
+            Assert.Equal(1, registry.AvailableSlotsForTesting);
+        }
+        finally
+        {
+            foreach (IHumanPromptReservation reservation in unrelated) await reservation.DisposeAsync();
+        }
+
+        Assert.Equal(HumanPromptRegistry.MaxConcurrentWaiters, registry.AvailableSlotsForTesting);
     }
 
     [Fact]

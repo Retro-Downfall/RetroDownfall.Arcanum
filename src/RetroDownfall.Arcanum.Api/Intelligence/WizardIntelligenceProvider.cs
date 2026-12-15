@@ -4782,6 +4782,11 @@ public sealed partial class WizardIntelligenceProvider(
                                             ownsWorkspaceCheck,
                                             TimeProvider.System)
                                         .ConfigureAwait(false);
+
+                                    if (!pendingToolTask.IsCompleted)
+                                    {
+                                        workAttempt?.Work.MarkToolCleanupUnconfirmed();
+                                    }
                                 }
 
                                 if (!toolInteractionRecorded
