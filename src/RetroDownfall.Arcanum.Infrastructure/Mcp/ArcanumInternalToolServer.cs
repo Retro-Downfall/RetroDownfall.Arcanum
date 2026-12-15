@@ -155,7 +155,7 @@ internal sealed partial class ArcanumInternalToolServer
     private readonly ConcurrentDictionary<string, InFlightToolCall> _inFlightToolCalls =
         new(StringComparer.Ordinal);
 
-    internal sealed class InFlightToolCall(CancellationToken connectionToken) : IAsyncDisposable
+    internal sealed class InFlightToolCall(CancellationToken connectionToken, JsonValueKind requestIdKind) : IAsyncDisposable
     {
         private readonly CancellationTokenSource _source =
             CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
@@ -167,6 +167,8 @@ internal sealed partial class ArcanumInternalToolServer
         private bool _disposing;
 
         public CancellationToken Token => _source.Token;
+
+        internal JsonValueKind RequestIdKind { get; } = requestIdKind;
 
         public Task CancelAsync()
         {
@@ -224,6 +226,8 @@ internal sealed partial class ArcanumInternalToolServer
     /// <see cref="HandleLineSafelyAsync"/> can be asserted for sanitized error responses.
     /// </summary>
     internal Func<string, Exception?>? LineHandlerFaultForTesting { get; set; }
+
+    internal Action? BeforeToolCallRegistrationForTesting { get; set; }
 
     internal ArcanumInternalToolServer(
         ChannelReader<string> fromClient,
@@ -817,7 +821,10 @@ internal sealed partial class ArcanumInternalToolServer
 
         string requestKey = NormalizeRequestId(requestIdEl);
 
+        // Keep the normalized key for invocation bindings and duplicate detection, but require
+        // the original JSON kind before a notification can target the registered scope.
         return _inFlightToolCalls.TryGetValue(requestKey, out InFlightToolCall? toolCall)
+            && toolCall.RequestIdKind == requestIdEl.ValueKind
             ? toolCall.CancelAsync()
             : Task.CompletedTask;
     }
@@ -1153,7 +1160,9 @@ internal sealed partial class ArcanumInternalToolServer
     {
         string requestKey = NormalizeRequestId(rpcId);
 
-        InFlightToolCall toolScope = new(cancellationToken);
+        BeforeToolCallRegistrationForTesting?.Invoke();
+
+        InFlightToolCall toolScope = new(cancellationToken, rpcId.ValueKind);
 
         // Reject duplicate in-flight ids rather than overwriting the CTS (which would orphan the
         // first call's cancellation registration and break notifications/cancelled correlation).
