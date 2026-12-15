@@ -750,6 +750,7 @@ internal static class PromptEndpoints
                 SpellWorkspaceResolver workspaceResolver,
                 ICampaignRepository campaignRepository,
                 IArcanumIntelligenceProvider intelligence,
+                InferenceWorkRegistry workRegistry,
                 HttpContext ctx) =>
             {
                 string traceId = Activity.Current?.Id ?? ctx.TraceIdentifier;
@@ -765,98 +766,9 @@ internal static class PromptEndpoints
                         statusCode: StatusCodes.Status400BadRequest);
                 }
 
-                Prompt? prompt = await repo.GetByIdAsync(id, ctx.RequestAborted).ConfigureAwait(false);
-
-                if (prompt is null)
-                {
-                    Result<PromptResponseDto> notFound = Result<PromptResponseDto>.Failure(
-                        new Error(ErrorCodes.Prompt.NotFound, "No prompt exists with that identifier."));
-
-                    return Results.Json(
-                        ApiResponse<PromptResponseDto>.FromResult(notFound, traceId),
-                        ArcanumJsonContext.Default.ApiResponsePromptResponseDto,
-                        statusCode: StatusCodes.Status404NotFound);
-                }
-
-                Result<PromptRenderResultDto> renderResult = renderer.Render(prompt, body.Parameters);
-
-                if (renderResult.IsFailure)
-                {
-                    return Results.BadRequest(
-                        ApiResponse<PromptResponseDto>.FromResult(
-                            Result<PromptResponseDto>.Failure(renderResult.Error),
-                            traceId));
-                }
-
-                Result<string?> workspaceResult = await ExecuteWorkspaceResolver
-                    .ResolveAsync(workspace, body.Workspace, body.CampaignId, workspaceResolver, campaignRepository, ctx.RequestAborted)
-                    .ConfigureAwait(false);
-
-                IResult? workspaceFailure = SpellApiResults.MapOptionalWorkspaceFailure<PromptResponseDto>(
-                    workspaceResult,
-                    traceId,
-                    ArcanumJsonContext.Default.ApiResponsePromptResponseDto,
-                    out string? resolvedWorkspace);
-
-                if (workspaceFailure is not null)
-                {
-                    return workspaceFailure;
-                }
-
-                PingRequest ping = new(
-                    Prompt: body.UserMessage,
-                    Model: body.Model ?? prompt.Model,
-                    WorkingDirectory: resolvedWorkspace ?? string.Empty,
-                    SessionId: body.SessionId,
-                    SkipSpellRouting: true,
-                    Temperature: body.Temperature ?? (float?)prompt.Temperature,
-                    TopP: body.TopP ?? (float?)prompt.TopP,
-                    MaxOutputTokens: body.MaxOutputTokens ?? prompt.MaxOutputTokens,
-                    Stop: body.Stop,
-                    Seed: body.Seed,
-                    ResponseFormat: body.ResponseFormat,
-                    PresencePenalty: body.PresencePenalty,
-                    FrequencyPenalty: body.FrequencyPenalty,
-                    CampaignId: body.CampaignId,
-                    ToolPolicy: body.ToolPolicy,
-                    AdditionalSystemPrompt: renderResult.Value.RenderedText);
-
-                Result<CanonicalPingTurn> resolvedPing = await CanonicalPingResolution
-                    .ResolveTurnAsync(ping, ctx, ctx.RequestAborted)
-                    .ConfigureAwait(false);
-
-                if (resolvedPing.IsFailure)
-                {
-                    return Results.Json(
-                        ApiResponse<PromptResponseDto>.FromResult(
-                            Result<PromptResponseDto>.Failure(resolvedPing.Error),
-                            traceId),
-                        ArcanumJsonContext.Default.ApiResponsePromptResponseDto,
-                        statusCode: ArcanumErrorMapper.ResolveStatusCode(resolvedPing.Error.Code));
-                }
-
-                Result<PromptTurnResult> turn = await intelligence
-                    .ExecutePromptAsync(
-                        resolvedPing.Value.Request,
-                        ArcanumInvocationContexts.ForTurn(
-                            ctx,
-                            resolvedPing.Value.Request,
-                            resolvedPing.Value.Campaign),
-                        ctx.RequestAborted)
-                    .ConfigureAwait(false);
-
-                Result<PromptResponseDto> envelopeResult = turn.IsFailure
-                    ? Result<PromptResponseDto>.Failure(turn.Error)
-                    : Result<PromptResponseDto>.Success(PromptResponseDto.From(turn.Value));
-
-                ApiResponse<PromptResponseDto> response = ApiResponse<PromptResponseDto>.FromResult(envelopeResult, traceId);
-
-                return turn.IsSuccess
-                    ? Results.Ok(response)
-                    : Results.Json(
-                        response,
-                        ArcanumJsonContext.Default.ApiResponsePromptResponseDto,
-                        statusCode: ArcanumErrorMapper.ResolveStatusCode(turn.Error.Code));
+                return await InferenceWorkEndpoints.ExecuteBufferedAsync(
+                    ctx, workRegistry, new PingRequest(body.UserMessage, SessionId: body.SessionId), intelligence, ctx.RequestAborted,
+                    ct => PreparePromptExecuteAsync(id, workspace, body, repo, renderer, workspaceResolver, campaignRepository, ctx, ct)).ConfigureAwait(false);
             })
         .WithName("Prompt_Execute")
         .AllowCovenantContext()
@@ -874,6 +786,7 @@ internal static class PromptEndpoints
                 SpellWorkspaceResolver workspaceResolver,
                 ICampaignRepository campaignRepository,
                 IArcanumIntelligenceProvider intelligence,
+                InferenceWorkRegistry workRegistry,
                 HttpContext ctx) =>
             {
                 string traceId = Activity.Current?.Id ?? ctx.TraceIdentifier;
@@ -892,103 +805,9 @@ internal static class PromptEndpoints
                     return;
                 }
 
-                Prompt? prompt = await repo.GetByIdAsync(id, ctx.RequestAborted).ConfigureAwait(false);
-
-                if (prompt is null)
-                {
-                    ctx.Response.StatusCode = StatusCodes.Status404NotFound;
-
-                    await ctx.Response
-                        .WriteAsJsonAsync(
-                            ApiResponse<string>.FromResult(
-                                Result<string>.Failure(new Error(ErrorCodes.Prompt.NotFound, "No prompt exists with that identifier.")),
-                                traceId),
-                            ArcanumJsonContext.Default.ApiResponseString,
-                            cancellationToken: ctx.RequestAborted)
-                        .ConfigureAwait(false);
-
-                    return;
-                }
-
-                Result<PromptRenderResultDto> renderResult = renderer.Render(prompt, body.Parameters);
-
-                if (renderResult.IsFailure)
-                {
-                    ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
-
-                    await ctx.Response
-                        .WriteAsJsonAsync(
-                            ApiResponse<string>.FromResult(Result<string>.Failure(renderResult.Error), traceId),
-                            ArcanumJsonContext.Default.ApiResponseString,
-                            cancellationToken: ctx.RequestAborted)
-                        .ConfigureAwait(false);
-
-                    return;
-                }
-
-                Result<string?> workspaceResult = await ExecuteWorkspaceResolver
-                    .ResolveAsync(workspace, body.Workspace, body.CampaignId, workspaceResolver, campaignRepository, ctx.RequestAborted)
-                    .ConfigureAwait(false);
-
-                if (workspaceResult.IsFailure)
-                {
-                    ctx.Response.StatusCode = ArcanumErrorMapper.ResolveStatusCodeDefaultBadRequest(workspaceResult.Error.Code);
-
-                    await ctx.Response
-                        .WriteAsJsonAsync(
-                            ApiResponse<string>.FromResult(Result<string>.Failure(workspaceResult.Error), traceId),
-                            ArcanumJsonContext.Default.ApiResponseString,
-                            cancellationToken: ctx.RequestAborted)
-                        .ConfigureAwait(false);
-
-                    return;
-                }
-
-                PingRequest ping = new(
-                    Prompt: body.UserMessage,
-                    Model: body.Model ?? prompt.Model,
-                    WorkingDirectory: workspaceResult.Value ?? string.Empty,
-                    SessionId: body.SessionId,
-                    SkipSpellRouting: true,
-                    Temperature: body.Temperature ?? (float?)prompt.Temperature,
-                    TopP: body.TopP ?? (float?)prompt.TopP,
-                    MaxOutputTokens: body.MaxOutputTokens ?? prompt.MaxOutputTokens,
-                    Stop: body.Stop,
-                    Seed: body.Seed,
-                    ResponseFormat: body.ResponseFormat,
-                    PresencePenalty: body.PresencePenalty,
-                    FrequencyPenalty: body.FrequencyPenalty,
-                    CampaignId: body.CampaignId,
-                    ToolPolicy: body.ToolPolicy,
-                    AdditionalSystemPrompt: renderResult.Value.RenderedText);
-
-                Result<CanonicalPingTurn> resolvedPing = await CanonicalPingResolution
-                    .ResolveTurnAsync(ping, ctx, ctx.RequestAborted)
-                    .ConfigureAwait(false);
-
-                if (resolvedPing.IsFailure)
-                {
-                    ctx.Response.StatusCode = ArcanumErrorMapper.ResolveStatusCode(resolvedPing.Error.Code);
-
-                    await ctx.Response
-                        .WriteAsJsonAsync(
-                            ApiResponse<string>.FromResult(Result<string>.Failure(resolvedPing.Error), traceId),
-                            ArcanumJsonContext.Default.ApiResponseString,
-                            cancellationToken: ctx.RequestAborted)
-                        .ConfigureAwait(false);
-
-                    return;
-                }
-
-                await InferenceExecuteWriter
-                    .WriteStreamAsync(
-                        ctx,
-                        intelligence,
-                        resolvedPing.Value.Request,
-                        ctx.RequestAborted,
-                        auditContext: null,
-                        resolvedPing.Value.Campaign)
-                    .ConfigureAwait(false);
+                await InferenceWorkEndpoints.ExecuteAuthoredStreamAsync(
+                    ctx, workRegistry, new PingRequest(body.UserMessage, SessionId: body.SessionId), intelligence,
+                    ct => PreparePromptExecuteAsync(id, workspace, body, repo, renderer, workspaceResolver, campaignRepository, ctx, ct)).ConfigureAwait(false);
             })
         .WithName("Prompt_ExecuteStream")
         .WithMetadata(GrimoireStreamRouteMetadata.BillableDrain)
@@ -997,6 +816,54 @@ internal static class PromptEndpoints
         .AddEndpointFilter(IdempotencyEndpointFilters.ForBoundArgument(2, ArcanumJsonContext.Default.PromptExecuteRequest));
 
         return apiGroup;
+    }
+
+    private static async Task<(Result<CanonicalPingTurn> Turn, int? RefusalStatus)> PreparePromptExecuteAsync(
+        Guid id, string? workspace, PromptExecuteRequest body, IPromptRepository repo, PromptRenderer renderer,
+        SpellWorkspaceResolver workspaceResolver, ICampaignRepository campaignRepository, HttpContext context,
+        CancellationToken cancellationToken)
+    {
+        Prompt? prompt = await repo.GetByIdAsync(id, cancellationToken).ConfigureAwait(false);
+
+        if (prompt is null)
+        {
+            return (new Error(ErrorCodes.Prompt.NotFound, "No prompt exists with that identifier."),
+                StatusCodes.Status404NotFound);
+        }
+
+        Result<PromptRenderResultDto> render = renderer.Render(prompt, body.Parameters);
+
+        if (render.IsFailure) return (render.Error, StatusCodes.Status400BadRequest);
+
+        Result<string?> workspaceResult = await ExecuteWorkspaceResolver
+            .ResolveAsync(workspace, body.Workspace, body.CampaignId, workspaceResolver, campaignRepository, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (workspaceResult.IsFailure)
+            return (workspaceResult.Error, ArcanumErrorMapper.ResolveStatusCodeDefaultBadRequest(workspaceResult.Error.Code));
+
+        PingRequest ping = new(
+            Prompt: body.UserMessage,
+            Model: body.Model ?? prompt.Model,
+            WorkingDirectory: workspaceResult.Value ?? string.Empty,
+            SessionId: body.SessionId,
+            SkipSpellRouting: true,
+            Temperature: body.Temperature ?? (float?)prompt.Temperature,
+            TopP: body.TopP ?? (float?)prompt.TopP,
+            MaxOutputTokens: body.MaxOutputTokens ?? prompt.MaxOutputTokens,
+            Stop: body.Stop,
+            Seed: body.Seed,
+            ResponseFormat: body.ResponseFormat,
+            PresencePenalty: body.PresencePenalty,
+            FrequencyPenalty: body.FrequencyPenalty,
+            CampaignId: body.CampaignId,
+            ToolPolicy: body.ToolPolicy,
+            AdditionalSystemPrompt: render.Value.RenderedText);
+
+        Result<CanonicalPingTurn> resolved = await CanonicalPingResolution
+            .ResolveTurnAsync(ping, context, cancellationToken).ConfigureAwait(false);
+
+        return (resolved, null);
     }
 
     private static IResult CampaignNotFound(string traceId) =>

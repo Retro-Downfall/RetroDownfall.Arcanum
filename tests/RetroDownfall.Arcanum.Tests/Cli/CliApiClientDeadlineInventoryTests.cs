@@ -77,6 +77,7 @@ public sealed class CliApiClientDeadlineInventoryTests
         // A correction receipt can wait for a durable commit. Exact Stop waits for work to settle.
         // Keep recovery lookups on the same client while admission or settlement is in progress.
         "GetInferenceWorkMessageAsync",
+        "GetInferenceWorkMessageDraftAsync",
         "ListInferenceWorkMessagesAsync",
         "SendInferenceWorkMessageAsync",
         "StopInferenceWorkAsync",

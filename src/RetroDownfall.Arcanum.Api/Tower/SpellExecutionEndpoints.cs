@@ -37,6 +37,7 @@ internal static partial class SpellExecutionEndpoints
                 SpellWorkspaceResolver workspaceResolver,
                 ICampaignRepository campaignRepository,
                 IArcanumIntelligenceProvider intelligence,
+                InferenceWorkRegistry workRegistry,
                 HttpContext ctx) =>
             {
                 string traceId = Activity.Current?.Id ?? ctx.TraceIdentifier;
@@ -52,89 +53,9 @@ internal static partial class SpellExecutionEndpoints
                         statusCode: StatusCodes.Status400BadRequest);
                 }
 
-                Result<string?> workspaceResult = await ExecuteWorkspaceResolver
-                    .ResolveAsync(workspace, body.Workspace, body.CampaignId, workspaceResolver, campaignRepository, ctx.RequestAborted)
-                    .ConfigureAwait(false);
-
-                IResult? workspaceFailure = SpellApiResults.MapOptionalWorkspaceFailure<PromptResponseDto>(
-                    workspaceResult,
-                    traceId,
-                    ArcanumJsonContext.Default.ApiResponsePromptResponseDto,
-                    out string? resolvedWorkspace);
-
-                if (workspaceFailure is not null)
-                {
-                    return workspaceFailure;
-                }
-
-                SpellDetail? spell = await repo
-                    .GetAsync(name, resolvedWorkspace, ctx.RequestAborted)
-                    .ConfigureAwait(false);
-
-                if (spell is null)
-                {
-                    Result<PromptResponseDto> notFound = Result<PromptResponseDto>.Failure(
-                        new Error(ErrorCodes.Spell.NotFound, "No spell exists with that name in the resolved workspace."));
-
-                    return Results.Json(
-                        ApiResponse<PromptResponseDto>.FromResult(notFound, traceId),
-                        ArcanumJsonContext.Default.ApiResponsePromptResponseDto,
-                        statusCode: StatusCodes.Status404NotFound);
-                }
-
-                Result<PingRequest> pingResult = BuildSpellExecutePingRequest(
-                    body,
-                    name,
-                    spell,
-                    resolvedWorkspace ?? string.Empty,
-                    version);
-
-                if (pingResult.IsFailure)
-                {
-                    return Results.Json(
-                        ApiResponse<PromptResponseDto>.FromResult(
-                            Result<PromptResponseDto>.Failure(pingResult.Error),
-                            traceId),
-                        ArcanumJsonContext.Default.ApiResponsePromptResponseDto,
-                        statusCode: StatusCodes.Status400BadRequest);
-                }
-
-                Result<CanonicalPingTurn> resolvedPing = await CanonicalPingResolution
-                    .ResolveTurnAsync(pingResult.Value, ctx, ctx.RequestAborted)
-                    .ConfigureAwait(false);
-
-                if (resolvedPing.IsFailure)
-                {
-                    return Results.Json(
-                        ApiResponse<PromptResponseDto>.FromResult(
-                            Result<PromptResponseDto>.Failure(resolvedPing.Error),
-                            traceId),
-                        ArcanumJsonContext.Default.ApiResponsePromptResponseDto,
-                        statusCode: ArcanumErrorMapper.ResolveStatusCode(resolvedPing.Error.Code));
-                }
-
-                Result<PromptTurnResult> turn = await intelligence
-                    .ExecutePromptAsync(
-                        resolvedPing.Value.Request,
-                        ArcanumInvocationContexts.ForTurn(
-                            ctx,
-                            resolvedPing.Value.Request,
-                            resolvedPing.Value.Campaign),
-                        ctx.RequestAborted)
-                    .ConfigureAwait(false);
-
-                Result<PromptResponseDto> envelopeResult = turn.IsFailure
-                    ? Result<PromptResponseDto>.Failure(turn.Error)
-                    : Result<PromptResponseDto>.Success(PromptResponseDto.From(turn.Value));
-
-                ApiResponse<PromptResponseDto> response = ApiResponse<PromptResponseDto>.FromResult(envelopeResult, traceId);
-
-                return turn.IsSuccess
-                    ? Results.Ok(response)
-                    : Results.Json(
-                        response,
-                        ArcanumJsonContext.Default.ApiResponsePromptResponseDto,
-                        statusCode: ArcanumErrorMapper.ResolveStatusCode(turn.Error.Code));
+                return await InferenceWorkEndpoints.ExecuteBufferedAsync(
+                    ctx, workRegistry, new PingRequest(body.Prompt, SessionId: body.SessionId), intelligence, ctx.RequestAborted,
+                    ct => PrepareSpellExecuteAsync(name, workspace, version, body, repo, workspaceResolver, campaignRepository, ctx, ct)).ConfigureAwait(false);
             })
         .WithName("Spell_Execute")
         .AllowCovenantContext()
@@ -151,6 +72,7 @@ internal static partial class SpellExecutionEndpoints
                 SpellWorkspaceResolver workspaceResolver,
                 ICampaignRepository campaignRepository,
                 IArcanumIntelligenceProvider intelligence,
+                InferenceWorkRegistry workRegistry,
                 HttpContext ctx) =>
             {
                 string traceId = Activity.Current?.Id ?? ctx.TraceIdentifier;
@@ -172,92 +94,9 @@ internal static partial class SpellExecutionEndpoints
                     return;
                 }
 
-                Result<string?> workspaceResult = await ExecuteWorkspaceResolver
-                    .ResolveAsync(workspace, body.Workspace, body.CampaignId, workspaceResolver, campaignRepository, ctx.RequestAborted)
-                    .ConfigureAwait(false);
-
-                if (workspaceResult.IsFailure)
-                {
-                    ctx.Response.StatusCode = ArcanumErrorMapper.ResolveStatusCodeDefaultBadRequest(workspaceResult.Error.Code);
-
-                    await ctx.Response
-                        .WriteAsJsonAsync(
-                            ApiResponse<string>.FromResult(Result<string>.Failure(workspaceResult.Error), traceId),
-                            ArcanumJsonContext.Default.ApiResponseString,
-                            cancellationToken: ctx.RequestAborted)
-                        .ConfigureAwait(false);
-
-                    return;
-                }
-
-                SpellDetail? spell = await repo
-                    .GetAsync(name, workspaceResult.Value, ctx.RequestAborted)
-                    .ConfigureAwait(false);
-
-                if (spell is null)
-                {
-                    ctx.Response.StatusCode = StatusCodes.Status404NotFound;
-
-                    await ctx.Response
-                        .WriteAsJsonAsync(
-                            ApiResponse<string>.FromResult(
-                                Result<string>.Failure(new Error(ErrorCodes.Spell.NotFound, "No spell exists with that name in the resolved workspace.")),
-                                traceId),
-                            ArcanumJsonContext.Default.ApiResponseString,
-                            cancellationToken: ctx.RequestAborted)
-                        .ConfigureAwait(false);
-
-                    return;
-                }
-
-                Result<PingRequest> pingResult = BuildSpellExecutePingRequest(
-                    body,
-                    name,
-                    spell,
-                    workspaceResult.Value ?? string.Empty,
-                    version);
-
-                if (pingResult.IsFailure)
-                {
-                    ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
-
-                    await ctx.Response
-                        .WriteAsJsonAsync(
-                            ApiResponse<string>.FromResult(Result<string>.Failure(pingResult.Error), traceId),
-                            ArcanumJsonContext.Default.ApiResponseString,
-                            cancellationToken: ctx.RequestAborted)
-                        .ConfigureAwait(false);
-
-                    return;
-                }
-
-                Result<CanonicalPingTurn> resolvedPing = await CanonicalPingResolution
-                    .ResolveTurnAsync(pingResult.Value, ctx, ctx.RequestAborted)
-                    .ConfigureAwait(false);
-
-                if (resolvedPing.IsFailure)
-                {
-                    ctx.Response.StatusCode = ArcanumErrorMapper.ResolveStatusCode(resolvedPing.Error.Code);
-
-                    await ctx.Response
-                        .WriteAsJsonAsync(
-                            ApiResponse<string>.FromResult(Result<string>.Failure(resolvedPing.Error), traceId),
-                            ArcanumJsonContext.Default.ApiResponseString,
-                            cancellationToken: ctx.RequestAborted)
-                        .ConfigureAwait(false);
-
-                    return;
-                }
-
-                await InferenceExecuteWriter
-                    .WriteStreamAsync(
-                        ctx,
-                        intelligence,
-                        resolvedPing.Value.Request,
-                        ctx.RequestAborted,
-                        auditContext: null,
-                        resolvedPing.Value.Campaign)
-                    .ConfigureAwait(false);
+                await InferenceWorkEndpoints.ExecuteAuthoredStreamAsync(
+                    ctx, workRegistry, new PingRequest(body.Prompt, SessionId: body.SessionId), intelligence,
+                    ct => PrepareSpellExecuteAsync(name, workspace, version, body, repo, workspaceResolver, campaignRepository, ctx, ct)).ConfigureAwait(false);
             })
         .WithName("Spell_ExecuteStream")
         .WithMetadata(GrimoireStreamRouteMetadata.BillableDrain)
@@ -649,6 +488,37 @@ internal static partial class SpellExecutionEndpoints
         .AllowCovenantContext();
 
         return apiGroup;
+    }
+
+    private static async Task<(Result<CanonicalPingTurn> Turn, int? RefusalStatus)> PrepareSpellExecuteAsync(
+        string name, string? workspace, string? version, SpellExecuteRequest body, ISpellRepository repo,
+        SpellWorkspaceResolver workspaceResolver, ICampaignRepository campaignRepository, HttpContext context,
+        CancellationToken cancellationToken)
+    {
+        Result<string?> workspaceResult = await ExecuteWorkspaceResolver
+            .ResolveAsync(workspace, body.Workspace, body.CampaignId, workspaceResolver, campaignRepository, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (workspaceResult.IsFailure)
+            return (workspaceResult.Error, ArcanumErrorMapper.ResolveStatusCodeDefaultBadRequest(workspaceResult.Error.Code));
+
+        SpellDetail? spell = await repo.GetAsync(name, workspaceResult.Value, cancellationToken).ConfigureAwait(false);
+
+        if (spell is null)
+        {
+            return (new Error(ErrorCodes.Spell.NotFound, "No spell exists with that name in the resolved workspace."),
+                StatusCodes.Status404NotFound);
+        }
+
+        Result<PingRequest> ping = BuildSpellExecutePingRequest(body, name, spell,
+            workspaceResult.Value ?? string.Empty, version);
+
+        if (ping.IsFailure) return (ping.Error, StatusCodes.Status400BadRequest);
+
+        Result<CanonicalPingTurn> resolved = await CanonicalPingResolution
+            .ResolveTurnAsync(ping.Value, context, cancellationToken).ConfigureAwait(false);
+
+        return (resolved, null);
     }
 
     private static Result<PingRequest> BuildSpellExecutePingRequest(
