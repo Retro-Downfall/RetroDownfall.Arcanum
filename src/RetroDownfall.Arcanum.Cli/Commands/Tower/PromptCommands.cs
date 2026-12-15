@@ -551,9 +551,7 @@ public sealed class PromptCommands(
 
         if (result.IsFailure)
         {
-            WriteError(result.Error);
-
-            return CliFailureExit.ExitCode(result.Error);
+            return ExecuteResultRendering.WriteExecuteFailure(result.Error, themePalette, settings.Value.Host);
         }
 
         await ExecuteResultRendering.WriteExecuteResultAsync(result.Value, themePalette).ConfigureAwait(false);

@@ -13,7 +13,7 @@ namespace RetroDownfall.Arcanum.Cli.Services;
 /// contract. Only five command sites classified a <c>Connection.*</c> failure as
 /// <see cref="CliExitCode.NetworkError"/> before this; every other failed <c>Result</c> returned the
 /// generic exit code, so scripts could not tell "arcanum serve is down" (retryable) from a real domain
-/// failure. Every other failure keeps <see cref="CliExitCode.GenericError"/> unchanged.
+/// failure. A typed inference Stop uses <see cref="CliExitCode.Cancelled"/>.
 /// </summary>
 internal static class CliFailureExit
 {
@@ -28,21 +28,22 @@ internal static class CliFailureExit
     /// error frame carries.
     /// </summary>
     public static int ExitCode(string? errorCode) =>
-        IsConnectionFailure(errorCode)
-            ? (int)CliExitCode.NetworkError
-            : (int)CliExitCode.GenericError;
+        (int)Classify(errorCode, CliExitCode.GenericError);
 
     /// <summary>
     /// The exit code for a failure known by its error code where the calling command reports its own
     /// failures under a code other than <see cref="CliExitCode.GenericError"/> (a resolver that fails
     /// with <see cref="CliExitCode.ConfigurationError"/> when a name matches nothing, for one): a
     /// <c>Connection.*</c> code is still <see cref="CliExitCode.NetworkError"/>, because the host was
-    /// never asked, and every other failure keeps <paramref name="fallback"/>.
+    /// never asked. A typed inference Stop is cancellation. Other failures use <paramref name="fallback"/>.
     /// </summary>
     public static CliExitCode Classify(string? errorCode, CliExitCode fallback) =>
-        IsConnectionFailure(errorCode)
-            ? CliExitCode.NetworkError
-            : fallback;
+        errorCode switch
+        {
+            ErrorCodes.Hub.InferenceStopped => CliExitCode.Cancelled,
+            _ when IsConnectionFailure(errorCode) => CliExitCode.NetworkError,
+            _ => fallback,
+        };
 
     /// <summary>
     /// Names the base address the client tried on a <c>Connection.*</c> failure, so an operator on a

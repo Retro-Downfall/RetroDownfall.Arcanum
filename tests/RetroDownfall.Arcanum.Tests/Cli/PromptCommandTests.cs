@@ -222,6 +222,26 @@ public sealed class PromptCommandTests
             $"The prompt {verb} template preview emitted an unpaired surrogate.");
     }
 
+    [Fact]
+    public void Prompt_execute_reports_the_host_stop_as_cancellation()
+    {
+        RecordingHandler handler = new(_ => new HttpResponseMessage(HttpStatusCode.Conflict)
+        {
+            Content = new StringContent(
+                """
+                {"data":null,"isSuccess":false,"error":{"code":"Hub.InferenceStopped","message":"The inference was stopped by the operator."}}
+                """, System.Text.Encoding.UTF8, "application/json"),
+        });
+
+        CliTestResult result = RunCommand(handler, ["prompt", "execute", SampleId.ToString(), "--input", "hello"]);
+
+        Assert.Equal(130, result.ExitCode);
+
+        Assert.Contains("The inference was stopped by the operator.", result.Error, StringComparison.Ordinal);
+
+        Assert.Equal(string.Empty, result.Output.Trim());
+    }
+
     /// <summary>
     /// The tool-call argument preview on the stderr summary is capped at 200 characters and has the
     /// same surrogate obligation as every other preview.

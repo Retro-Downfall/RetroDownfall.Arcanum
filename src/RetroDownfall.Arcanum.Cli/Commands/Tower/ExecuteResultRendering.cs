@@ -1,4 +1,7 @@
+using RetroDownfall.Arcanum.Cli.Infrastructure;
+using RetroDownfall.Arcanum.Cli.Services;
 using RetroDownfall.Arcanum.Cli.UX;
+using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 using Spectre.Console;
@@ -13,6 +16,15 @@ namespace RetroDownfall.Arcanum.Cli.Commands.Tower;
 /// </summary>
 internal static class ExecuteResultRendering
 {
+    public static int WriteExecuteFailure(Error error, IThemePalette palette, HostSettings host)
+    {
+        CliErrorOutput.WriteMarkupLine(error.Code == ErrorCodes.Hub.InferenceStopped
+            ? palette.MutedMarkup(Markup.Escape(TerminalTextSanitizer.SanitizeLine(error.Message)))
+            : palette.ErrorMarkup(CliFailureExit.Annotate(error, host)));
+
+        return CliFailureExit.ExitCode(error);
+    }
+
     public static async Task WriteExecuteResultAsync(PromptResponseDto response, IThemePalette themePalette)
     {
         await Console.Out.WriteLineAsync(response.Text).ConfigureAwait(false);

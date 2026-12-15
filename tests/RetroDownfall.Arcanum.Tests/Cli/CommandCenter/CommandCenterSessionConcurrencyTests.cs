@@ -245,13 +245,26 @@ public sealed class CommandCenterSessionConcurrencyTests
         Assert.Null(h.State.TurnCts);
     }
 
-    [Fact]
-    public async Task Active_turn_rejects_another_submit_but_cancel_remains_available()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Active_turn_rejects_another_submit_but_cancel_remains_available(bool holdDiscovery)
     {
         TaskCompletionSource entered = NewSignal();
+        TaskCompletionSource discovering = NewSignal();
         using Handler handler = new(async (request, token) =>
         {
-            if (request.RequestUri!.AbsolutePath.Contains("intelligence", StringComparison.Ordinal))
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/intelligence/work")
+            {
+                discovering.TrySetResult();
+
+                if (holdDiscovery) await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
+
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+
+            if (path == "/api/intelligence/ping-stream")
             {
                 entered.TrySetResult();
                 await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
@@ -271,7 +284,18 @@ public sealed class CommandCenterSessionConcurrencyTests
             Assert.Equal("second", h.Window.Input.Text);
             Assert.Single(handler.Paths, static p => p.Contains("intelligence", StringComparison.Ordinal));
             Assert.True(h.State.Generating);
-            await h.Dispatch(CommandCenterAction.CancelTurn).WaitAsync(HangGuard);
+            Task stop = h.Dispatch(CommandCenterAction.CancelTurn);
+
+            await discovering.Task.WaitAsync(HangGuard);
+
+            if (holdDiscovery)
+            {
+                Assert.False(stop.IsCompleted);
+                Assert.Contains("Requesting Stop", h.State.FormatHeaderText(includeModel: false), StringComparison.Ordinal);
+                await h.Dispatch(CommandCenterAction.CancelTurn).WaitAsync(HangGuard);
+            }
+
+            await stop.WaitAsync(HangGuard);
             await first.WaitAsync(HangGuard);
             Assert.False(h.State.Generating);
             Assert.Null(h.State.TurnCts);
@@ -698,12 +722,213 @@ public sealed class CommandCenterSessionConcurrencyTests
         }
     }
 
-    private sealed class HeldStream() : MemoryStream(
-        """{"type":"error","message":"The inference was stopped by the operator.","data":"Hub.InferenceStopped"}"""u8.ToArray())
+    [Fact]
+    public async Task Stop_discovers_the_exact_submission_before_stream_headers_arrive()
+    {
+        Guid workId = Guid.NewGuid();
+        Guid unrelated = Guid.NewGuid();
+        Guid? submission = null;
+        TaskCompletionSource requestEntered = NewSignal();
+        TaskCompletionSource stopAccepted = NewSignal();
+        int discoveries = 0;
+
+        using Handler handler = new(async (request, token) =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/intelligence/ping-stream")
+            {
+                if (request.Headers.TryGetValues("X-Arcanum-Submission-Id", out IEnumerable<string>? values)
+                    && Guid.TryParse(Assert.Single(values), out Guid received))
+                {
+                    submission = received;
+                }
+
+                requestEntered.TrySetResult();
+                await stopAccepted.Task.WaitAsync(token);
+
+                return new HttpResponseMessage(HttpStatusCode.Conflict)
+                {
+                    Content = new StringContent(
+                        """{"isSuccess":false,"error":{"code":"Hub.InferenceStopped","message":"The inference was stopped by the operator."}}""",
+                        Encoding.UTF8, "application/json"),
+                };
+            }
+
+            if (path == "/api/intelligence/work" && request.Method == HttpMethod.Get)
+            {
+                InferenceWorkStatusDto distractor = new(unrelated, null, Epoch, "preparing", Guid.NewGuid());
+                InferenceWorkStatusDto[] visible = Interlocked.Increment(ref discoveries) == 1
+                    ? [distractor] : [distractor, new(workId, null, Epoch, "preparing", submission)];
+
+                return Json(new ApiResponse<InferenceWorkStatusDto[]>(visible, true, null),
+                    ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDtoArray);
+            }
+
+            if (path == $"/api/intelligence/work/{workId:D}/stop" && request.Method == HttpMethod.Post)
+            {
+                stopAccepted.TrySetResult();
+                return WorkStatus(workId, "stopRequested");
+            }
+
+            if (path == $"/api/intelligence/work/{workId:D}" && request.Method == HttpMethod.Get)
+                return WorkStatus(workId, "stopped");
+
+            return DefaultResponse(request);
+        });
+
+        await using Harness h = new(handler);
+        Task turn = h.Submit("stop while preparation holds the response");
+        try
+        {
+            await requestEntered.Task.WaitAsync(HangGuard);
+
+            Assert.True(submission.HasValue && submission.Value != Guid.Empty, "The stream request must be discoverable before its headers return.");
+
+            await h.Dispatch(CommandCenterAction.CancelTurn).WaitAsync(HangGuard);
+            await turn.WaitAsync(HangGuard);
+
+            Assert.Equal(2, discoveries);
+            Assert.Single(handler.Paths, path => path == $"/api/intelligence/work/{workId:D}/stop");
+            Assert.DoesNotContain(handler.Paths, path => path.StartsWith($"/api/intelligence/work/{unrelated:D}", StringComparison.Ordinal));
+            Assert.Contains(h.State.Log.Snapshot(), entry => entry.Kind == SessionLogEntryKind.Status
+                && entry.Text.Contains("stopped by the operator", StringComparison.Ordinal));
+        }
+        finally
+        {
+            stopAccepted.TrySetResult();
+            await turn.WaitAsync(HangGuard);
+        }
+    }
+
+    [Fact]
+    public async Task Stop_keeps_status_visible_until_the_host_reports_settlement_after_stream_eof()
+    {
+        Guid workId = Guid.NewGuid();
+        TaskCompletionSource readingSettlement = NewSignal();
+        TaskCompletionSource settle = NewSignal();
+        using HeldStream stream = new();
+
+        using Handler handler = new(async (request, token) =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/intelligence/ping-stream")
+            {
+                HttpResponseMessage response = new(HttpStatusCode.OK) { Content = new StreamContent(stream) };
+                response.Headers.Add("X-Arcanum-Work-Id", workId.ToString("D"));
+
+                return response;
+            }
+
+            if (path == $"/api/intelligence/work/{workId:D}/stop")
+                return WorkStatus(workId, "stopRequested");
+
+            if (path == $"/api/intelligence/work/{workId:D}")
+            {
+                readingSettlement.TrySetResult();
+                await settle.Task.WaitAsync(token);
+                return WorkStatus(workId, "interrupted");
+            }
+
+            return DefaultResponse(request);
+        });
+
+        await using Harness h = new(handler);
+        Task turn = h.Submit("stop and observe settlement");
+        Task? stop = null;
+        try
+        {
+            await stream.Reading.Task.WaitAsync(HangGuard);
+
+            stop = h.Dispatch(CommandCenterAction.CancelTurn);
+            await Task.WhenAny(stop, readingSettlement.Task).WaitAsync(HangGuard);
+
+            Assert.True(readingSettlement.Task.IsCompleted, "The Stop acknowledgement must be followed by an exact status read.");
+            Assert.Contains("Stop requested", h.State.FormatHeaderText(includeModel: false), StringComparison.Ordinal);
+
+            stream.Release.TrySetResult();
+            await stream.EndOfStream.Task.WaitAsync(HangGuard);
+
+            Assert.True(h.State.Generating);
+            Assert.Contains("Stop requested", h.State.FormatHeaderText(includeModel: false), StringComparison.Ordinal);
+
+            settle.TrySetResult();
+            await Task.WhenAll(stop, turn).WaitAsync(HangGuard);
+
+            Assert.False(h.State.Generating);
+            Assert.DoesNotContain("Stop requested", h.State.FormatHeaderText(includeModel: false), StringComparison.Ordinal);
+            Assert.Contains("interrupted", h.State.FooterHint, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            stream.Release.TrySetResult();
+            settle.TrySetResult();
+            await Task.WhenAll(turn, stop ?? Task.CompletedTask).WaitAsync(HangGuard);
+        }
+    }
+
+    [Theory]
+    [InlineData("completed", "Work already completed")]
+    [InlineData("stopRequested", "Stop settlement could not be confirmed")]
+    public async Task Stop_reports_the_confirmed_outcome_or_lost_status_read_while_the_stream_is_open(
+        string acknowledgement, string expectedStatus)
+    {
+        Guid workId = Guid.NewGuid();
+        using HeldStream stream = new("""{"type":"result","message":"Complete","data":"5"}""");
+
+        using Handler handler = new((request, _) =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/intelligence/ping-stream")
+            {
+                HttpResponseMessage response = new(HttpStatusCode.OK) { Content = new StreamContent(stream) };
+                response.Headers.Add("X-Arcanum-Work-Id", workId.ToString("D"));
+
+                return Task.FromResult(response);
+            }
+
+            if (path == $"/api/intelligence/work/{workId:D}/stop")
+                return Task.FromResult(WorkStatus(workId, acknowledgement));
+
+            if (path == $"/api/intelligence/work/{workId:D}")
+                throw new InvalidOperationException("Status transport could not read the response.");
+
+            return Task.FromResult(DefaultResponse(request));
+        });
+
+        await using Harness h = new(handler);
+        Task turn = h.Submit("observe Stop while the original stream is still open");
+        try
+        {
+            await stream.Reading.Task.WaitAsync(HangGuard);
+            CancellationTokenSource owner = Assert.IsAssignableFrom<CancellationTokenSource>(h.State.TurnCts);
+
+            await h.Dispatch(CommandCenterAction.CancelTurn).WaitAsync(HangGuard);
+
+            Assert.False(owner.IsCancellationRequested);
+            Assert.Contains(expectedStatus, h.State.FormatHeaderText(includeModel: false), StringComparison.Ordinal);
+            Assert.Equal(acknowledgement == "completed" ? 0 : 1,
+                handler.Paths.Count(path => path == $"/api/intelligence/work/{workId:D}"));
+        }
+        finally
+        {
+            stream.Release.TrySetResult();
+            await turn.WaitAsync(HangGuard);
+        }
+    }
+
+    private static HttpResponseMessage WorkStatus(Guid workId, string state) =>
+        Json(new ApiResponse<InferenceWorkStatusDto>(new(workId, null, Epoch, state), true, null),
+            ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDto);
+
+    private sealed class HeldStream(
+        string frame = """{"type":"error","message":"The inference was stopped by the operator.","data":"Hub.InferenceStopped"}""")
+        : MemoryStream(Encoding.UTF8.GetBytes(frame))
     {
         public TaskCompletionSource Reading { get; } = NewSignal();
 
         public TaskCompletionSource Release { get; } = NewSignal();
+
+        public TaskCompletionSource EndOfStream { get; } = NewSignal();
 
         public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer, CancellationToken cancellationToken = default)
@@ -712,7 +937,11 @@ public sealed class CommandCenterSessionConcurrencyTests
 
             await Release.Task.WaitAsync(cancellationToken);
 
-            return await base.ReadAsync(buffer, cancellationToken);
+            int count = await base.ReadAsync(buffer, cancellationToken);
+
+            if (count == 0) EndOfStream.TrySetResult();
+
+            return count;
         }
     }
 

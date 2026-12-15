@@ -1022,6 +1022,13 @@ public sealed partial class SpellEditorViewModel : ViewModelBase, IDisposable
 
                 Trace.Capture(ev);
 
+                if (ev is { Type: IntelligenceEventType.Error, Data: ErrorCodes.Hub.InferenceStopped })
+                {
+                    StatusText = "Execution stopped.";
+
+                    return;
+                }
+
                 if (ev.Type == IntelligenceEventType.Error)
                 {
                     hadError = true;

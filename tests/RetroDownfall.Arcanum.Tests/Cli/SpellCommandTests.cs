@@ -301,6 +301,26 @@ public sealed class SpellCommandTests
     }
 
     [Fact]
+    public void Spell_execute_reports_the_host_stop_as_cancellation()
+    {
+        RecordingHandler handler = new(_ => new HttpResponseMessage(HttpStatusCode.Conflict)
+        {
+            Content = new StringContent(
+                """
+                {"data":null,"isSuccess":false,"error":{"code":"Hub.InferenceStopped","message":"The inference was stopped by the operator."}}
+                """, System.Text.Encoding.UTF8, "application/json"),
+        });
+
+        CliTestResult result = RunCommand(handler, ["spell", "execute", "greet", "--input", "hi there"]);
+
+        Assert.Equal(130, result.ExitCode);
+
+        Assert.Contains("The inference was stopped by the operator.", result.Error, StringComparison.Ordinal);
+
+        Assert.Equal(string.Empty, result.Output.Trim());
+    }
+
+    [Fact]
     public void Spell_execute_posts_prompt_and_prints_response()
     {
         PromptResponseDto response = new("Hello, world!", null);

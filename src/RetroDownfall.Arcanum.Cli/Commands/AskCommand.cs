@@ -354,6 +354,17 @@ public sealed class AskCommand(
                     case IntelligenceEventType.Error:
 
                         _ = EphemeralReasoningRenderer.Flush(stderrConsole, streamContent, palette);
+
+                        if (evt.Data == ErrorCodes.Hub.InferenceStopped)
+                        {
+                            CliStreamDiagnostic.WriteMarkupLine(
+                                stderrConsole,
+                                streamContent,
+                                palette.MutedMarkup(Markup.Escape(TerminalTextSanitizer.SanitizeLine(evt.Message))));
+
+                            return (int)CliExitCode.Cancelled;
+                        }
+
                         CliStreamDiagnostic.WriteMarkupLine(
                             stderrConsole,
                             streamContent,

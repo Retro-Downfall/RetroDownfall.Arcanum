@@ -662,6 +662,10 @@ public sealed partial class TomeViewModel : ViewModelBase, IDisposable
                 }
                 break;
 
+            case IntelligenceEventType.Error when ev.Data == ErrorCodes.Hub.InferenceStopped:
+                AddMessage(new ChatMessageViewModel("status", ev.Message));
+                break;
+
             case IntelligenceEventType.Error:
                 AppendInlineError(ev.Message);
                 _foundryFloor.AppendLine($"Tome error: {ev.Message}");

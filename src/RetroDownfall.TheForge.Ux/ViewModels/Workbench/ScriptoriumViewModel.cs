@@ -1032,6 +1032,10 @@ public sealed partial class ScriptoriumViewModel : ViewModelBase, IDisposable
                 RunResultText += ev.Data ?? string.Empty;
                 break;
 
+            case IntelligenceEventType.Error when ev.Data == ErrorCodes.Hub.InferenceStopped:
+                StatusText = "Run stopped.";
+                break;
+
             case IntelligenceEventType.Error:
                 LastError = ev.Message;
 

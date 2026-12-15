@@ -131,7 +131,7 @@ internal static class InferenceWorkMessages
 
         using IDisposable order = await work.EnterMessageOrderAsync(CancellationToken.None).ConfigureAwait(false);
 
-        if (!work.HadInput) return true;
+        if (work.InboxSettlementConfirmed || !work.HadInput) return true;
 
         try
         {
@@ -141,9 +141,17 @@ internal static class InferenceWorkMessages
                 ? await store.HoldPendingAsync(work.Id, CancellationToken.None).ConfigureAwait(false)
                 : await store.InterruptPendingAsync(work.Id, CancellationToken.None).ConfigureAwait(false);
 
-            if (result.IsFailure) LogCloseFailure(context, work.Id, result.Error.Code);
+            if (result.IsSuccess)
+            {
+                // The response writer can settle the inbox before response finalization runs.
+                work.InboxSettlementConfirmed = true;
 
-            return result.IsSuccess;
+                return true;
+            }
+
+            LogCloseFailure(context, work.Id, result.Error.Code);
+
+            return false;
         }
         catch (Exception exception)
         {

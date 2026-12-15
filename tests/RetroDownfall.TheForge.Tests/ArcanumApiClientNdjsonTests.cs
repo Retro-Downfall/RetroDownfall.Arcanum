@@ -197,6 +197,47 @@ public sealed class ArcanumApiClientNdjsonTests
             static message => message.Contains("maximum line size", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Theory]
+    [InlineData("Hub.InferenceStopped")]
+    [InlineData("Hub.SessionTurnBusy")]
+    public async Task PostNdjsonStreamAsync_converts_the_stop_receipt_to_a_typed_event(string code)
+    {
+        string receipt = $$"""
+            {"data":null,"isSuccess":false,"error":{"code":"{{code}}","message":"The inference was stopped by the operator."} }
+            """;
+
+        ArcanumApiClient client = CreateClient(
+            new StatusCodeHandler(HttpStatusCode.Conflict, receipt),
+            NullLogger<ArcanumApiClient>.Instance);
+
+        await using IAsyncEnumerator<IntelligenceEvent> events = client.PostNdjsonStreamAsync(
+            "/api/intelligence/ping-stream", new PingRequest("hello"),
+            TheForgeJsonContext.Default.PingRequest, TheForgeJsonContext.Default.IntelligenceEvent,
+            CancellationToken.None).GetAsyncEnumerator();
+
+        if (code == "Hub.InferenceStopped")
+        {
+            Assert.True(await events.MoveNextAsync());
+
+            Assert.Equal(IntelligenceEventType.Error, events.Current.Type);
+
+            Assert.Equal("Hub.InferenceStopped", events.Current.Data);
+
+            Assert.Equal("The inference was stopped by the operator.", events.Current.Message);
+
+            Assert.False(await events.MoveNextAsync());
+        }
+        else
+        {
+            HttpRequestException error = await Assert.ThrowsAsync<HttpRequestException>(async () =>
+            {
+                _ = await events.MoveNextAsync();
+            });
+
+            Assert.Equal(HttpStatusCode.Conflict, error.StatusCode);
+        }
+    }
+
     [Fact]
     public async Task PostNdjsonStreamAsync_NonSuccessStatusCode_ThrowsInsteadOfYieldingNothing()
     {
@@ -474,14 +515,14 @@ public sealed class ArcanumApiClientNdjsonTests
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
-    private sealed class StatusCodeHandler(HttpStatusCode statusCode) : HttpMessageHandler
+    private sealed class StatusCodeHandler(HttpStatusCode statusCode, string body = "") : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken) =>
             Task.FromResult(new HttpResponseMessage(statusCode)
             {
-                Content = new StringContent(string.Empty),
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
             });
     }
 

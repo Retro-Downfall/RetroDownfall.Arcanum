@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -8,6 +9,7 @@ using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.TheForge.Core.Models;
+using RetroDownfall.TheForge.Core.Serialization;
 using RetroDownfall.TheForge.Core.Services;
 
 namespace RetroDownfall.TheForge.Ux.Services;
@@ -218,6 +220,22 @@ public sealed class ArcanumApiClient
 
             if (!response.IsSuccessStatusCode)
             {
+                if (response.StatusCode == HttpStatusCode.Conflict && typeof(TFrame) == typeof(IntelligenceEvent))
+                {
+                    byte[]? receipt = await BoundedHttpContentReader
+                        .TryReadAsync(response.Content, BoundedTextLineReader.DefaultMaxLineChars, cancellationToken)
+                        .ConfigureAwait(false);
+
+                    if (receipt is { Length: > 0 }
+                        && DeserializeOrLog(receipt, TheForgeJsonContext.Default.ApiResponseString, path) is
+                            { IsSuccess: false, Error: { Code: ErrorCodes.Hub.InferenceStopped } stopped })
+                    {
+                        yield return (TFrame)(object)new IntelligenceEvent(IntelligenceEventType.Error, stopped.Message, stopped.Code);
+
+                        yield break;
+                    }
+                }
+
                 _logger.LogWarning("NDJSON stream POST {Path} returned {StatusCode}.", path, (int)response.StatusCode);
 
                 throw new HttpRequestException(

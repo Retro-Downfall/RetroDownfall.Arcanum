@@ -298,20 +298,29 @@ internal sealed class CommandCenterState
     {
         lock (_turnWorkGate)
         {
-            return _turnWork is { StopRequested: false } work && ReferenceEquals(work.Owner, TurnCts)
+            return _turnWork is { StopCompletion: null } work && ReferenceEquals(work.Owner, TurnCts)
                 ? work.Id
                 : null;
         }
     }
 
-    private sealed class TurnWork(CancellationTokenSource owner, Guid id)
+    private sealed class TurnWork(CancellationTokenSource owner, Guid submissionId)
     {
         internal CancellationTokenSource Owner { get; } = owner;
 
-        internal Guid Id { get; } = id;
+        internal Guid SubmissionId { get; } = submissionId;
 
-        internal bool StopRequested { get; set; }
+        internal Guid? Id { get; set; }
+
+        internal bool ResponseFinished { get; set; }
+
+        internal TaskCompletionSource? StopCompletion { get; set; }
+
+        internal string? StopStatus { get; set; }
     }
+
+    internal readonly record struct TurnStopTarget(
+        CancellationTokenSource Owner, CancellationToken Token, Guid? WorkId, Guid? SubmissionId);
 
     /// <summary>
     /// The current turn's token source. The submit path owns it — it creates, publishes, and disposes
@@ -332,44 +341,93 @@ internal sealed class CommandCenterState
         }
     }
 
-    internal void BindTurnWork(CancellationToken ownerToken, Guid workId)
+    internal void RegisterTurnSubmission(CancellationToken ownerToken, Guid submissionId)
     {
         lock (_turnWorkGate)
         {
-            if (TurnCts is { } owner
-                && ownerToken.CanBeCanceled
-                && !ownerToken.IsCancellationRequested
-                && ownerToken == TurnTokenOr(CancellationToken.None)
-                && _turnWork is null)
+            if (TurnCts is { } owner && ownerToken.CanBeCanceled && !ownerToken.IsCancellationRequested
+                && ownerToken == TurnTokenOr(CancellationToken.None) && _turnWork is null)
             {
-                _turnWork = new TurnWork(owner, workId);
+                _turnWork = new TurnWork(owner, submissionId);
             }
         }
     }
 
-    internal (CancellationTokenSource Owner, Guid? WorkId)? CaptureTurnStop()
+    internal void BindTurnWork(CancellationToken ownerToken, Guid workId)
     {
         lock (_turnWorkGate)
         {
-            if (TurnCts is not { } owner)
+            if (_turnWork is { Id: null } work && ownerToken.CanBeCanceled && !ownerToken.IsCancellationRequested
+                && ownerToken == TurnTokenOr(CancellationToken.None))
             {
-                return null;
+                work.Id = workId;
+            }
+        }
+    }
+
+    internal TurnStopTarget? CaptureTurnStop()
+    {
+        lock (_turnWorkGate)
+        {
+            if (TurnCts is not { } owner) return null;
+
+            CancellationToken token = TurnTokenOr(CancellationToken.None);
+
+            if (_turnWork is not { StopCompletion: null, ResponseFinished: false } work)
+            {
+                // A second Stop releases the local stream and its observation of settlement.
+                return new(owner, token, null, null);
             }
 
-            if (_turnWork is not { } work || !ReferenceEquals(work.Owner, owner))
-            {
-                return (owner, null);
-            }
+            work.StopCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            if (work.StopRequested)
-            {
-                // Release the original client stream while the first host request remains in flight.
-                return (owner, null);
-            }
+            work.StopStatus = "Requesting Stop…";
 
-            work.StopRequested = true;
+            return new(owner, token, work.Id, work.SubmissionId);
+        }
+    }
 
-            return (owner, work.Id);
+    internal (Guid? WorkId, bool ResponseFinished) ReadStopTarget(CancellationTokenSource owner)
+    {
+        lock (_turnWorkGate)
+        {
+            return _turnWork is { } work && ReferenceEquals(work.Owner, owner)
+                ? (work.Id, work.ResponseFinished)
+                : (null, true);
+        }
+    }
+
+    internal void ShowStopStatus(CancellationTokenSource owner, string status)
+    {
+        lock (_turnWorkGate)
+        {
+            if (_turnWork is { } work && ReferenceEquals(work.Owner, owner)) work.StopStatus = status;
+        }
+    }
+
+    internal void CompleteStopObservation(CancellationTokenSource owner, string? status)
+    {
+        lock (_turnWorkGate)
+        {
+            if (_turnWork is not { } work || !ReferenceEquals(work.Owner, owner)) return;
+
+            work.StopStatus = status;
+
+            if (status is not null) FooterHint = status;
+
+            work.StopCompletion?.TrySetResult();
+        }
+    }
+
+    internal Task FinishTurnResponse(CancellationTokenSource owner)
+    {
+        lock (_turnWorkGate)
+        {
+            if (_turnWork is not { } work || !ReferenceEquals(work.Owner, owner)) return Task.CompletedTask;
+
+            work.ResponseFinished = true;
+
+            return work.StopCompletion?.Task ?? Task.CompletedTask;
         }
     }
 
@@ -536,11 +594,17 @@ internal sealed class CommandCenterState
 
         string sessionLine = FormatSessionHeader();
 
-        string generating = ThinkingActive
-            ? $" · {ThinkingDisplay} Ctrl+C cancel"
-            : Generating
-                ? " · Generating… Ctrl+C cancel"
-                : string.Empty;
+        string? stopStatus;
+
+        lock (_turnWorkGate) stopStatus = _turnWork?.StopStatus;
+
+        string generating = stopStatus is not null
+            ? $" · {stopStatus} Ctrl+C detach"
+            : ThinkingActive
+                ? $" · {ThinkingDisplay} Ctrl+C cancel"
+                : Generating
+                    ? " · Generating… Ctrl+C cancel"
+                    : string.Empty;
 
         string transient = string.IsNullOrWhiteSpace(TransientStatus)
             ? string.Empty

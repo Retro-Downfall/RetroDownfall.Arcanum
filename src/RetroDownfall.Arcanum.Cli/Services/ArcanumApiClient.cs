@@ -2154,10 +2154,11 @@ public sealed partial class ArcanumApiClient(
     public IAsyncEnumerable<IntelligenceEvent> AskStreamAsync(
         PingRequest body,
         CancellationToken cancellationToken = default) =>
-        AskStreamAsync(body, null, cancellationToken);
+        AskStreamAsync(body, null, null, cancellationToken);
 
     internal async IAsyncEnumerable<IntelligenceEvent> AskStreamAsync(
         PingRequest body,
+        Guid? submissionId,
         Action<Guid>? onWorkId,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -2186,6 +2187,11 @@ public sealed partial class ArcanumApiClient(
                         };
 
                         request.Content.Headers.ContentType = JsonUtf8ContentType;
+
+                        if (submissionId is { } id)
+                        {
+                            request.Headers.Add(ArcanumApiHeaders.InferenceSubmissionId, id.ToString("D"));
+                        }
 
                         return request;
                     },

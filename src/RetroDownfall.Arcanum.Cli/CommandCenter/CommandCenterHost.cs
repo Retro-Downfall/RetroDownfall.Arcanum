@@ -37,7 +37,7 @@ internal sealed class CommandCenterHost(
 
     ILogger<CommandCenterHost> logger) : ICommandCenterHost
 {
-    private readonly TimeProvider _shutdownClock = timeProvider;
+    private readonly TimeProvider _clock = timeProvider;
 
     public const string NoCommandCenterEnvVar = "ARCANUM_NO_COMMAND_CENTER";
 
@@ -779,7 +779,7 @@ internal sealed class CommandCenterHost(
 
         // Normal UI exit has already cancelled the run token. Give owned-host cleanup its own
         // short budget, including authentication, response headers and the response body.
-        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(5), _shutdownClock);
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(5), _clock);
 
         try
         {
@@ -870,37 +870,62 @@ internal sealed class CommandCenterHost(
         }
     }
 
+    private static readonly TimeSpan StopStatusPollInterval = TimeSpan.FromMilliseconds(250);
+
     private async Task StopTurnAsync(
-        CancellationTokenSource owner,
-        Guid? workId,
+        CommandCenterState state,
+        CommandCenterState.TurnStopTarget stop,
+        ChannelWriter<CommandCenterUiUpdate> ui,
         CancellationToken shutdown)
     {
-        if (workId is { } exactId)
+        if (stop.SubmissionId is { } submissionId)
         {
+            string? status = null;
+
+            _ = ui.TryWrite(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshHeader));
+
             try
             {
-                var stopped = await apiClient.StopInferenceWorkAsync(exactId, shutdown)
-                    .ConfigureAwait(false);
+                Guid? workId = stop.WorkId ?? await DiscoverStopWorkAsync(state, stop, submissionId).ConfigureAwait(false);
 
-                if (stopped.IsSuccess)
+                if (workId is { } exactId)
                 {
-                    return;
+                    // Detaching the original stream must not retract the exact host Stop request.
+                    Result<InferenceWorkStatusDto> stopped = await apiClient.StopInferenceWorkAsync(exactId, shutdown)
+                        .ConfigureAwait(false);
+
+                    if (stopped.IsSuccess && stopped.Value.WorkId == exactId)
+                    {
+                        status = await ObserveStopSettlementAsync(state, stop, ui, stopped.Value).ConfigureAwait(false);
+
+                        return;
+                    }
                 }
+
+                status = "Host Stop could not be confirmed.";
             }
-            catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
+            catch (OperationCanceledException) when (shutdown.IsCancellationRequested || stop.Token.IsCancellationRequested)
             {
                 return;
             }
             catch (Exception exception)
             {
-                logger.LogWarning("Could not send the inference Stop request ({ExceptionType}).",
+                logger.LogWarning("Could not confirm the inference Stop status ({ExceptionType}).",
                     exception.GetType().Name);
+
+                status = "Host Stop could not be confirmed.";
+            }
+            finally
+            {
+                state.CompleteStopObservation(stop.Owner, status);
+
+                _ = ui.TryWrite(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshAll));
             }
         }
 
         try
         {
-            await owner.CancelAsync().ConfigureAwait(false);
+            await stop.Owner.CancelAsync().ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
@@ -910,6 +935,74 @@ internal sealed class CommandCenterHost(
         {
             logger.LogWarning("A local turn cancellation callback failed ({ExceptionType}).",
                 exception.GetType().Name);
+        }
+    }
+
+    private async Task<Guid?> DiscoverStopWorkAsync(
+        CommandCenterState state, CommandCenterState.TurnStopTarget stop, Guid submissionId)
+    {
+        while (true)
+        {
+            stop.Token.ThrowIfCancellationRequested();
+
+            (Guid? workId, bool responseFinished) = state.ReadStopTarget(stop.Owner);
+
+            if (workId is not null || responseFinished) return workId;
+
+            Result<InferenceWorkStatusDto[]> work = await apiClient.ListInferenceWorkAsync(stop.Token).ConfigureAwait(false);
+
+            if (work.IsFailure) return null;
+
+            Guid[] matches = work.Value
+                .Where(item => item.SubmissionId == submissionId && item.WorkId != Guid.Empty)
+                .Select(item => item.WorkId)
+                .Take(2)
+                .ToArray();
+
+            if (matches is [Guid exactId]) return exactId;
+
+            if (matches.Length > 1) return null;
+
+            // Stop can race ahead of registration. Keep looking only while this request is live.
+            await Task.Delay(StopStatusPollInterval, _clock, stop.Token).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<string> ObserveStopSettlementAsync(
+        CommandCenterState state, CommandCenterState.TurnStopTarget stop,
+        ChannelWriter<CommandCenterUiUpdate> ui, InferenceWorkStatusDto current)
+    {
+        Guid workId = current.WorkId;
+
+        while (true)
+        {
+            stop.Token.ThrowIfCancellationRequested();
+
+            if (current.State is not ("stopRequested" or "settling"))
+            {
+                return current.State switch
+                {
+                    "completed" => "Work already completed.",
+                    "failed" => "Work failed.",
+                    "stopped" => "Work stopped locally.",
+                    "interrupted" => "Work was interrupted. Inspect the Session for its last saved state.",
+                    _ => "Stop settlement could not be confirmed.",
+                };
+            }
+
+            state.ShowStopStatus(stop.Owner, current.State == "stopRequested" ? "Stop requested…" : "Work settling…");
+
+            _ = ui.TryWrite(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshHeader));
+
+            Result<InferenceWorkStatusDto> status = await apiClient.GetInferenceWorkAsync(workId, stop.Token)
+                .ConfigureAwait(false);
+
+            if (status.IsFailure || status.Value.WorkId != workId) return "Stop settlement could not be confirmed.";
+
+            current = status.Value;
+
+            if (current.State is "stopRequested" or "settling")
+                await Task.Delay(StopStatusPollInterval, _clock, stop.Token).ConfigureAwait(false);
         }
     }
 
@@ -954,7 +1047,7 @@ internal sealed class CommandCenterHost(
 
                 if (state.CaptureTurnStop() is { } stop)
                 {
-                    await StopTurnAsync(stop.Owner, stop.WorkId, linked.Token).ConfigureAwait(false);
+                    await StopTurnAsync(state, stop, ui, linked.Token).ConfigureAwait(false);
                 }
 
                 break;
@@ -2672,6 +2765,19 @@ internal sealed class CommandCenterHost(
         }
         finally
         {
+            if (turnCts is not null)
+            {
+                try
+                {
+                    // A Stop frame can precede the host's usage, inbox and replay settlement.
+                    await state.FinishTurnResponse(turnCts).WaitAsync(turnCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (turnCts.IsCancellationRequested)
+                {
+                    // The operator detached the client or closed Command Center.
+                }
+            }
+
             state.EndTurn(turnCts);
 
             app.Invoke(() =>

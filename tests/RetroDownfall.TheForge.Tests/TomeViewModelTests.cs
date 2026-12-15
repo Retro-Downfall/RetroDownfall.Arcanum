@@ -481,6 +481,42 @@ public class TomeViewModelTests
     }
 
     [Fact]
+    public async Task SendAsync_operator_stop_displays_status_and_retains_partial_answer()
+    {
+        const string stoppedMessage = "The inference was stopped by the operator.";
+
+        FoundryFloorViewModel foundryFloor = new(new NullLogService());
+
+        FakeTomeDataSource dataSource = new()
+        {
+            Session = NewSession(),
+            PingEvents =
+            [
+                new IntelligenceEvent(IntelligenceEventType.Token, string.Empty, "partial answer"),
+                new IntelligenceEvent(IntelligenceEventType.Error, stoppedMessage, "Hub.InferenceStopped"),
+            ],
+        };
+
+        TomeViewModel viewModel = CreateViewModel(dataSource, foundryFloor);
+
+        await viewModel.LoadAsync(CancellationToken.None);
+
+        viewModel.InputText = "question";
+
+        await viewModel.SendAsync(CancellationToken.None);
+
+        Assert.Contains(viewModel.Messages, message => message.Role == "status" && message.Content == stoppedMessage);
+
+        Assert.Contains(viewModel.Messages, message => message.Role == "assistant" && message.Content == "partial answer");
+
+        Assert.DoesNotContain(viewModel.Messages, static message => message.Role == "error");
+
+        Assert.DoesNotContain(foundryFloor.Lines, static line => line.Contains("Tome error:"));
+
+        Assert.False(viewModel.IsStreaming);
+    }
+
+    [Fact]
     public async Task SendAsync_ErrorLogsToFoundryFloorAndAddsInlineError()
     {
         FoundryFloorViewModel foundryFloor = new(new NullLogService());

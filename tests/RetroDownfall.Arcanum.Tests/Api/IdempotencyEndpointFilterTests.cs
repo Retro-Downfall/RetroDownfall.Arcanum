@@ -2798,6 +2798,150 @@ public sealed class IdempotencyEndpointFilterOwnershipTests
         Assert.True(work.IsSettled);
     }
 
+    [Theory]
+    [InlineData(false, IdempotencyClaimState.Running)]
+    [InlineData(true, IdempotencyClaimState.Failed)]
+    public async Task Keyed_stop_is_interrupted_when_its_replay_receipt_cannot_be_confirmed(
+        bool writeThrows, IdempotencyClaimState claimState)
+    {
+        FakeClaimStore claims = new()
+        {
+            CompleteException = writeThrows ? new IOException("Stop receipt storage failed.") : null,
+        };
+
+        using ServiceProvider services = CreateServices(claims);
+
+        (TestEndpointFilterInvocationContext context, CompletionTrackingResponseFeature response) =
+            CreateContext(services, $"unconfirmed-stop-{Guid.NewGuid():N}", path: "/api/intelligence/ping-stream");
+
+        InferenceWorkRegistry registry = new(TimeProvider.System, NullLogger<InferenceWorkRegistry>.Instance);
+
+        InferenceWorkRegistry.Work? active = null;
+
+        await CreateFilter()(context, invocation =>
+        {
+            active = InferenceWorkEndpoints.Begin(invocation.HttpContext, registry, invocation.GetArgument<PingRequest>(0));
+
+            return ValueTask.FromResult<object?>(null);
+        });
+
+        InferenceWorkRegistry.Work work = Assert.IsType<InferenceWorkRegistry.Work>(active);
+
+        SessionTurnConcurrencyGate sessionGate = new();
+
+        Guid sessionId = Guid.NewGuid();
+
+        Assert.True(work.TryHoldSession(sessionGate, sessionId, out IDisposable? borrowed));
+
+        borrowed!.Dispose();
+
+        Assert.Equal("stopRequested", registry.Stop(work.Id)?.State);
+
+        if (!writeThrows)
+        {
+            // A fenced write can complete without throwing when ownership changed during Stop.
+            IdempotencyClaim claimed = Assert.IsType<IdempotencyClaim>(claims.Claim);
+
+            claims.Claim = claimed with { OwnerId = $"new-owner:{Guid.NewGuid():N}" };
+        }
+
+        await response.CompleteAsync();
+
+        Assert.Equal(1, claims.CompleteCallCount);
+
+        Assert.Equal(claimState, claims.Claim?.State);
+
+        Assert.Equal("interrupted", registry.Get(work.Id)?.State);
+
+        Assert.True(sessionGate.TryAcquire(sessionId, out IDisposable? nextLease));
+
+        nextLease!.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Keyed_stop_retains_successful_inbox_settlement_and_retries_a_failed_hold(bool firstWriteFails)
+    {
+        using EvolutionScratchDatabase database = EvolutionScratchDatabase.Create();
+
+        await using (var connection = await database.OpenAsync(default))
+        {
+            await GrimoireSchemaTestInstaller.InstallAndDrainCoreAsync(connection, 64, default);
+        }
+
+        ToggleInboxWrites connections = new(new FixtureOrdinaryConnectionFactory(database.ConnectionString));
+
+        SessionInputStore inbox = new(connections, new CovenantProcessBootIdentity());
+
+        FakeClaimStore claims = new();
+
+        using ServiceProvider services = CreateServices(claims, sessionInputs: inbox);
+
+        (TestEndpointFilterInvocationContext context, CompletionTrackingResponseFeature response) =
+            CreateContext(services, $"repeat-inbox-settlement-{Guid.NewGuid():N}", path: "/api/intelligence/ping-stream");
+
+        InferenceWorkRegistry registry = new(TimeProvider.System, NullLogger<InferenceWorkRegistry>.Instance);
+
+        InferenceWorkRegistry.Work? active = null;
+
+        await CreateFilter()(context, invocation =>
+        {
+            active = InferenceWorkEndpoints.Begin(invocation.HttpContext, registry, invocation.GetArgument<PingRequest>(0));
+
+            return ValueTask.FromResult<object?>(null);
+        });
+
+        InferenceWorkRegistry.Work work = Assert.IsType<InferenceWorkRegistry.Work>(active);
+
+        Guid messageId = Guid.NewGuid();
+
+        Result<InferenceWorkMessageReceiptDto> accepted = await inbox.AcceptAsync(
+            new SessionInputTarget(work.Id, null), messageId, new CovenantDigest(new byte[32]),
+            new SessionInputPayload(new PingRequest("hold this correction"), []), default);
+
+        Assert.True(accepted.IsSuccess, accepted.Error.Message);
+
+        work.NotePendingInput();
+
+        Assert.Equal("stopRequested", registry.Stop(work.Id)?.State);
+
+        connections.RefuseWrites = firstWriteFails;
+
+        await InferenceWorkEndpoints.WriteStoppedAsync(context.HttpContext);
+
+        Assert.Equal(StatusCodes.Status409Conflict, context.HttpContext.Response.StatusCode);
+
+        Assert.Equal(firstWriteFails ? InferenceWorkMessageStates.Pending : InferenceWorkMessageStates.Held,
+            (await inbox.ReadStatusAsync(work.Id, messageId, default)).Value?.State);
+
+        connections.RefuseWrites = !firstWriteFails;
+
+        await response.CompleteAsync();
+
+        Assert.Equal(InferenceWorkMessageStates.Held, (await inbox.ReadStatusAsync(work.Id, messageId, default)).Value?.State);
+
+        Assert.Equal(IdempotencyClaimState.Completed, claims.Claim?.State);
+
+        Assert.Equal("stopped", registry.Get(work.Id)?.State);
+    }
+
+    private sealed class ToggleInboxWrites(FixtureOrdinaryConnectionFactory connections) : IGrimoireOrdinaryConnectionFactory
+    {
+        public bool RefuseWrites { get; set; }
+
+        public Task<Result<IGrimoireOrdinaryConnectionLease>> AcquireScopedAsync(
+            Microsoft.Data.Sqlite.SqliteConnection connection, CovenantSqliteConnectionMode mode, CancellationToken cancellationToken) =>
+            connections.AcquireScopedAsync(connection, mode, cancellationToken);
+
+        public Task<Result<IGrimoireOrdinaryConnectionLease>> OpenFreshAsync(
+            GrimoireOrdinaryFreshConnectionKind kind, CancellationToken cancellationToken) =>
+            RefuseWrites && kind == GrimoireOrdinaryFreshConnectionKind.ReadWrite
+                ? Task.FromResult(Result<IGrimoireOrdinaryConnectionLease>.Failure(
+                    new Error(ErrorCodes.Grimoire.WriteFailed, "Inbox write fixture unavailable.")))
+                : connections.OpenFreshAsync(kind, cancellationToken);
+    }
+
     private static Func<EndpointFilterInvocationContext, EndpointFilterDelegate, ValueTask<object?>> CreateFilter() =>
         IdempotencyEndpointFilters.ForBoundArgument(0, ArcanumJsonContext.Default.PingRequest);
 

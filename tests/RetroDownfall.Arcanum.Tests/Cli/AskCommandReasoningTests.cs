@@ -620,6 +620,57 @@ public sealed class AskCommandReasoningTests
         Assert.DoesNotContain("/api/intelligence/ping-stream", handler.RequestPaths);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_reports_the_host_stop_as_cancellation(bool headersStarted)
+    {
+        const string stoppedMessage = "The inference was stopped by the operator.";
+
+        string response = headersStarted
+            ? SerializeFrames(
+                new IntelligenceEvent(IntelligenceEventType.Token, string.Empty, "partial answer"),
+                new IntelligenceEvent(IntelligenceEventType.Error, stoppedMessage, ErrorCodes.Hub.InferenceStopped))
+            : """
+            {"data":null,"isSuccess":false,"error":{"code":"Hub.InferenceStopped","message":"The inference was stopped by the operator."}}
+            """;
+
+        NdjsonHandler handler = new(response)
+        {
+            InferenceStatus = headersStarted ? HttpStatusCode.OK : HttpStatusCode.Conflict,
+        };
+
+        ServiceCollection services = new();
+
+        CliApplicationFactory.ConfigureCliServices(services, new ConfigurationManager());
+
+        services.AddSingleton<IApiKeyDigestCache, ApiKeyDigestCache>();
+
+        services.AddSingleton<IHttpClientFactory>(new FakeHttpClientFactory(handler));
+
+        services.AddSingleton<ISecretStore>(new FakeSecretStore());
+
+        CliTestHarness.AddKeyedArcanumResponder(services, "test-key");
+
+        services.AddSingleton<IEyeOfTheWorld, FakeEye>();
+
+        services.AddSingleton<IGrimoireCliInitialization, NoopGrimoireInitialization>();
+
+        services.AddSingleton<IChronosyncEngine, NoopChronosyncEngine>();
+
+        services.AddSingleton<IArcanumServeLauncher, NoopServeLauncher>();
+
+        CliTestResult result = await CliTestHarness.RunAsync(services, ["run", "question"]);
+
+        Assert.Equal(130, result.ExitCode);
+
+        Assert.Contains(stoppedMessage, result.Error, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("Error:", result.Error, StringComparison.Ordinal);
+
+        Assert.Equal(headersStarted ? "partial answer" : string.Empty, result.Output.Trim());
+    }
+
     private static string SerializeFrames(params IntelligenceEvent[] frames) =>
         string.Join(
             '\n',
@@ -658,6 +709,8 @@ public sealed class AskCommandReasoningTests
         public List<string> RequestPaths { get; } = [];
 
         public bool BoundSessionAvailable { get; set; } = true;
+
+        public HttpStatusCode InferenceStatus { get; init; } = HttpStatusCode.OK;
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -729,9 +782,10 @@ public sealed class AskCommandReasoningTests
                 });
             }
 
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            return Task.FromResult(new HttpResponseMessage(InferenceStatus)
             {
-                Content = new StringContent(ndjson, Encoding.UTF8, "application/x-ndjson"),
+                Content = new StringContent(ndjson, Encoding.UTF8,
+                    InferenceStatus == HttpStatusCode.OK ? "application/x-ndjson" : "application/json"),
             });
         }
     }

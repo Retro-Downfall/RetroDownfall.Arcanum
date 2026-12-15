@@ -116,6 +116,9 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
             }
         }
 
+        // Read and set while holding the message-order lease.
+        internal bool InboxSettlementConfirmed { get; set; }
+
         internal bool SupportsMessages { get; } = supportsMessages;
 
         internal bool CanAcceptInput
@@ -280,7 +283,7 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
             }
         }
 
-        internal async Task SettleAsync(bool inboxSettled = true)
+        internal async Task SettleAsync(bool settlementConfirmed = true)
         {
             Task? callbacks;
 
@@ -295,7 +298,7 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
                     Status = Status with { State = "settling" };
                 }
 
-                if (!inboxSettled) _terminalState = "interrupted";
+                if (!settlementConfirmed) _terminalState = "interrupted";
 
                 callbacks = StopCallbacks;
             }

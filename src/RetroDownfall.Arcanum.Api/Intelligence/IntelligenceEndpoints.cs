@@ -247,9 +247,11 @@ internal static class IntelligenceEndpoints
                         .ResolveTurnAsync(body, httpContext, preparation.Token)
                         .ConfigureAwait(false);
 
+                    work.StopToken.ThrowIfCancellationRequested();
+
                     preparation.Token.ThrowIfCancellationRequested();
                 }
-                catch (OperationCanceledException) when (preparation.IsCancellationRequested)
+                catch (OperationCanceledException) when (work.StopToken.IsCancellationRequested || preparation.IsCancellationRequested)
                 {
                     if (work.StopToken.IsCancellationRequested)
                     {
@@ -259,6 +261,16 @@ internal static class IntelligenceEndpoints
                     {
                         TurnContextGuards.MarkIdempotencyNeverCache(httpContext);
                     }
+
+                    return;
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    work.SealOutcome("failed");
+
+                    if (!work.StopToken.IsCancellationRequested) throw;
+
+                    await InferenceWorkEndpoints.WriteStoppedAsync(httpContext).ConfigureAwait(false);
 
                     return;
                 }

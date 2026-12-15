@@ -553,7 +553,7 @@ public static class IdempotencyEndpointFilters
         }
     }
 
-    private static async Task PersistClaimAsync(
+    private static async Task<bool> PersistClaimAsync(
         HttpContext httpContext,
         IIdempotencyClaimStore claimStore,
         Guid claimId,
@@ -568,18 +568,38 @@ public static class IdempotencyEndpointFilters
             {
                 // This key owns the whole work. Keep a content-free receipt even when a later
                 // attempt has a different transcript or the stream cannot be safely replayed.
-                ApiResponse<string> receipt = work.StopToken.IsCancellationRequested
+                bool stopped = work.StopToken.IsCancellationRequested;
+
+                ApiResponse<string> receipt = stopped
                     ? InferenceWorkEndpoints.StoppedResponse(httpContext)
                     : InferenceWorkEndpoints.SteeredResponse(httpContext);
 
                 string bodyReceipt = JsonSerializer.Serialize(receipt, ArcanumJsonContext.Default.ApiResponseString);
 
+                const string receiptContentType = "application/json; charset=utf-8";
+
                 await claimStore.CompleteAsync(
-                        claimId, ownerId, StatusCodes.Status409Conflict, "application/json; charset=utf-8",
+                        claimId, ownerId, StatusCodes.Status409Conflict, receiptContentType,
                         bodyReceipt, terminalStreamValid: true, runId: null, CancellationToken.None)
                     .ConfigureAwait(false);
 
-                return;
+                if (!stopped) return true;
+
+                // The owner-fenced update can affect zero rows when the lease changes.
+                IdempotencyClaim? saved = await claimStore.GetByIdAsync(claimId, CancellationToken.None).ConfigureAwait(false);
+
+                bool confirmed = saved is
+                    {
+                        State: IdempotencyClaimState.Completed,
+                        StatusCode: StatusCodes.Status409Conflict,
+                        TerminalStreamComplete: true,
+                    }
+                    && string.Equals(saved.ContentType, receiptContentType, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(saved.ResponseBody, bodyReceipt, StringComparison.Ordinal);
+
+                if (!confirmed) logger.LogWarning("Could not confirm the Stop replay receipt for idempotency claim {ClaimId}.", claimId);
+
+                return confirmed;
             }
 
             bool withinCap = teeStream.WithinCap;
@@ -635,7 +655,7 @@ public static class IdempotencyEndpointFilters
             {
                 await claimStore.MarkAbandonedAsync(claimId, ownerId, CancellationToken.None).ConfigureAwait(false);
 
-                return;
+                return true;
             }
 
             string body = Encoding.UTF8.GetString(buffered);
@@ -650,6 +670,8 @@ public static class IdempotencyEndpointFilters
                     runId: null,
                     CancellationToken.None)
                 .ConfigureAwait(false);
+
+            return true;
         }
         catch (Exception ex)
         {
@@ -669,6 +691,8 @@ public static class IdempotencyEndpointFilters
                     claimId,
                     markFailedException.GetType().Name);
             }
+
+            return false;
         }
     }
 
@@ -981,13 +1005,13 @@ public static class IdempotencyEndpointFilters
 
             InferenceWorkRegistry.Work? work = httpContext.Features.Get<InferenceWorkRegistry.Work>();
 
-            bool inboxSettled = false;
+            bool settlementConfirmed = false;
 
             try
             {
                 work?.CloseInputAdmission("interrupted");
 
-                inboxSettled = work is null || await InferenceWorkMessages.SettleInboxAsync(work, httpContext).ConfigureAwait(false);
+                settlementConfirmed = work is null || await InferenceWorkMessages.SettleInboxAsync(work, httpContext).ConfigureAwait(false);
 
                 _executionLifetime.Cancel();
 
@@ -1008,8 +1032,10 @@ public static class IdempotencyEndpointFilters
 
                 if (responseCompleted || work is not null && (work.StopToken.IsCancellationRequested || work.HadInput))
                 {
-                    await PersistClaimAsync(httpContext, claimStore, claimId, ownerId, teeStream, logger)
+                    bool persisted = await PersistClaimAsync(httpContext, claimStore, claimId, ownerId, teeStream, logger)
                         .ConfigureAwait(false);
+
+                    if (!persisted && work?.StopToken.IsCancellationRequested == true) settlementConfirmed = false;
                 }
                 else
                 {
@@ -1036,7 +1062,7 @@ public static class IdempotencyEndpointFilters
 
                 try
                 {
-                    if (work is not null) await work.SettleAsync(inboxSettled).ConfigureAwait(false);
+                    if (work is not null) await work.SettleAsync(settlementConfirmed).ConfigureAwait(false);
                 }
                 finally
                 {

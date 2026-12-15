@@ -159,11 +159,15 @@ internal sealed class CommandCenterChatRunner(
             // The coalescer holds back a chunk that arrives inside its flush interval; wrapping the stream
             // is what flushes that chunk when the model goes quiet instead of leaving it off the screen
             // until the next event.
+            Guid submissionId = Guid.NewGuid();
+
+            state.RegisterTurnSubmission(cancellationToken, submissionId);
+
             streamingRequestStarted = true;
 
             await foreach (IntelligenceEvent evt in coalescer
                                .WithTrailingFlushAsync(
-                                   apiClient.AskStreamAsync(ping,
+                                   apiClient.AskStreamAsync(ping, submissionId,
                                        workId =>
                                        {
                                            activeWorkId = workId;

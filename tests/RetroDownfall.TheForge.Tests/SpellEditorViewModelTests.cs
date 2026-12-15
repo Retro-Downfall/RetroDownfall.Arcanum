@@ -141,6 +141,38 @@ public class SpellEditorViewModelTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_host_stop_preserves_partial_output_and_uses_stopped_status()
+    {
+        FakeSpellEditorDataSource dataSource = new()
+        {
+            Spell = NewSpellDetail("mend-armor"),
+            ExecutionEvents =
+            [
+                new IntelligenceEvent(IntelligenceEventType.Token, string.Empty, "partial answer"),
+                new IntelligenceEvent(IntelligenceEventType.Error, "The inference was stopped by the operator.", "Hub.InferenceStopped"),
+            ],
+        };
+
+        FakeWhispersService whispers = new();
+
+        using SpellEditorViewModel viewModel = NewViewModel("mend-armor", dataSource, whispers: whispers);
+
+        await viewModel.LoadAsync(CancellationToken.None);
+
+        await viewModel.ExecuteAsync(CancellationToken.None);
+
+        Assert.False(viewModel.IsExecuting);
+
+        Assert.Contains(viewModel.ExecutionEvents, static evt => evt.Type == IntelligenceEventType.Token && evt.Data == "partial answer");
+
+        Assert.Equal("Execution stopped.", viewModel.StatusText);
+
+        Assert.Null(viewModel.LastError);
+
+        Assert.Empty(whispers.Calls);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_StreamsEventsAndOpensSessionWhenSessionBound()
     {
         NavigationService navigation = new();

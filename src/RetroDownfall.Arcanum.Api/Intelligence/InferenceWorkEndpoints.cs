@@ -198,7 +198,11 @@ internal static class InferenceWorkEndpoints
             {
                 work.SealOutcome("failed");
 
-                throw;
+                if (!work.StopToken.IsCancellationRequested) throw;
+
+                await WriteStoppedAsync(context).ConfigureAwait(false);
+
+                return;
             }
         }
 
