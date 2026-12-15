@@ -520,6 +520,113 @@ public sealed class ProviderWorkHotReloadTests
         }
     }
 
+    [Theory]
+    [InlineData(false, "beforeDispatch", "stopped")]
+    [InlineData(true, "beforeDispatch", "stopped")]
+    [InlineData(false, "inFlight", "pending")]
+    [InlineData(true, "inFlight", "pending")]
+    [InlineData(false, "completed", "stopped")]
+    [InlineData(true, "completed", "stopped")]
+    public async Task Operator_stop_only_reports_pending_for_an_unconfirmed_admitted_http_call(
+        bool streaming,
+        string stopPoint,
+        string expectedState)
+    {
+        using Capture capture = new(streaming);
+
+        TaskCompletionSource enteredTransport = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        if (stopPoint == "inFlight")
+        {
+            capture.BeforeResponse = async cancellationToken =>
+            {
+                enteredTransport.TrySetResult();
+
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            };
+        }
+
+        MutableTestOptionsMonitor<ArcanumSettings> options = new(Settings());
+
+        using ChatClientLease lease = await new ChatClientFactory(capture, options).ResolveClientAsync(null, CancellationToken.None);
+
+        InferenceWorkRegistry registry = new(TimeProvider.System, NullLogger<InferenceWorkRegistry>.Instance);
+
+        PingRequest request = new("One request");
+
+        InferenceWorkRegistry.Work work = registry.Begin(request);
+
+        work.MarkRunning(request);
+
+        await using InferenceWorkAttempt attempt = work.BeginAttempt(null, work.StopToken);
+
+        using IDisposable ambient = attempt.Enter();
+
+        TimeSpan guard = TimeSpan.FromSeconds(15);
+
+        if (stopPoint == "beforeDispatch") Assert.Equal("stopRequested", registry.Stop(work.Id)?.State);
+
+        Task providerCall = InvokeProviderAsync();
+
+        try
+        {
+            if (stopPoint == "inFlight")
+            {
+                await enteredTransport.Task.WaitAsync(guard);
+
+                Assert.Equal("stopRequested", registry.Stop(work.Id)?.State);
+            }
+
+            if (stopPoint == "completed")
+                await providerCall.WaitAsync(guard);
+            else
+                _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => providerCall.WaitAsync(guard));
+
+            await work.SettleAsync().WaitAsync(guard);
+
+            Assert.Equal(expectedState, registry.Get(work.Id)?.State);
+
+            Assert.Empty(registry.ListActive());
+
+            Assert.Equal(stopPoint == "beforeDispatch" ? 0 : 1, capture.Bodies.Count);
+        }
+        finally
+        {
+            _ = registry.Stop(work.Id);
+
+            if (!work.IsSettled) await work.SettleAsync().WaitAsync(guard);
+        }
+
+        async Task InvokeProviderAsync()
+        {
+            ChatMessage[] messages = [new(ChatRole.User, request.Prompt)];
+
+            if (!streaming)
+            {
+                ChatResponse result = await lease.ChatClient.GetResponseAsync(messages, cancellationToken: attempt.Token);
+
+                Assert.Equal(ChatFinishReason.Stop, result.FinishReason);
+
+                Assert.Equal("stopRequested", registry.Stop(work.Id)?.State);
+
+                return;
+            }
+
+            await foreach (ChatResponseUpdate update in lease.ChatClient.GetStreamingResponseAsync(messages, cancellationToken: attempt.Token))
+            {
+                if (update.FinishReason is null) continue;
+
+                Assert.Equal(ChatFinishReason.Stop, update.FinishReason);
+
+                Assert.Equal("stopRequested", registry.Stop(work.Id)?.State);
+
+                return;
+            }
+
+            Assert.Fail("The provider stream ended without its terminal update.");
+        }
+    }
+
     private static async Task SendAsync(ModelCallExecutor executor, ChatClientLease lease, bool streaming, CancellationToken token)
     {
         ModelCallContext context = new(lease.Provider, lease.ResolvedModel, 0, 0);
@@ -606,6 +713,8 @@ public sealed class ProviderWorkHotReloadTests
 
         internal Exception? Failure { get; set; }
 
+        internal Func<CancellationToken, Task>? BeforeResponse { get; set; }
+
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -615,6 +724,8 @@ public sealed class ProviderWorkHotReloadTests
             Uris.Add(request.RequestUri!);
 
             if (Failure is { } failure) throw failure;
+
+            if (BeforeResponse is { } beforeResponse) await beforeResponse(cancellationToken);
 
             string body = request.RequestUri!.AbsolutePath.EndsWith("/embeddings", StringComparison.Ordinal)
                 ? "{\"object\":\"list\",\"data\":[{\"object\":\"embedding\",\"embedding\":[0.1,0.2,0.3],\"index\":0}],\"model\":\"fixture-model\",\"usage\":{\"prompt_tokens\":1,\"total_tokens\":1}}"

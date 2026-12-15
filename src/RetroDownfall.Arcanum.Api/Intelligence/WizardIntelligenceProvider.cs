@@ -5402,6 +5402,8 @@ public sealed partial class WizardIntelligenceProvider(
             ]);
             }
 
+            Action? onReplySaved = workAttempt is null ? null : workAttempt.Work.MarkReplySaved;
+
             bool finalizeOk = streaming
                 ? await grimoireTurnWriter
                     .TryFinalizeStreamedAssistantEntryAsync(
@@ -5410,7 +5412,8 @@ public sealed partial class WizardIntelligenceProvider(
                         targetModel,
                         inferenceToken,
                         covenantScope?.DerivedSensitivity,
-                        covenantCommit)
+                        covenantCommit,
+                        onReplySaved)
                     .ConfigureAwait(false)
                 : await grimoireTurnWriter
                     .TryFinalizeBufferedAssistantEntryAsync(
@@ -5419,7 +5422,8 @@ public sealed partial class WizardIntelligenceProvider(
                         targetModel,
                         inferenceToken,
                         covenantScope?.DerivedSensitivity,
-                        covenantCommit)
+                        covenantCommit,
+                        onReplySaved)
                     .ConfigureAwait(false);
 
             if (!finalizeOk)

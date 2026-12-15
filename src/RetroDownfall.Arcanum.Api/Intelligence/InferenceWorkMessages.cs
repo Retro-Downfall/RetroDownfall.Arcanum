@@ -137,12 +137,19 @@ internal static class InferenceWorkMessages
         {
             if (context.RequestServices.GetService<ISessionInputStore>() is not { } store) return false;
 
-            Result<IReadOnlyList<InferenceWorkMessageReceiptDto>> result = work.StopToken.IsCancellationRequested
+            bool stopRequested = work.StopToken.IsCancellationRequested;
+
+            Result<IReadOnlyList<InferenceWorkMessageReceiptDto>> result = stopRequested
                 ? await store.HoldPendingAsync(work.Id, CancellationToken.None).ConfigureAwait(false)
                 : await store.InterruptPendingAsync(work.Id, CancellationToken.None).ConfigureAwait(false);
 
             if (result.IsSuccess)
             {
+                if (stopRequested && result.Value.Any(static receipt => receipt.State == InferenceWorkMessageStates.Held))
+                {
+                    work.MarkCorrectionHeld();
+                }
+
                 // The response writer can settle the inbox before response finalization runs.
                 work.InboxSettlementConfirmed = true;
 

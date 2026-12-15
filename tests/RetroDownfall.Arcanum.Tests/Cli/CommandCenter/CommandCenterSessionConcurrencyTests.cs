@@ -916,6 +916,109 @@ public sealed class CommandCenterSessionConcurrencyTests
         }
     }
 
+    [Theory]
+    [InlineData("stopped", true)]
+    [InlineData("pending", true)]
+    [InlineData("stopped", false)]
+    [InlineData("pending", false)]
+    [InlineData("interrupted", false)]
+    public async Task Stop_preserves_the_confirmed_outcome_when_stream_and_status_finish_in_either_order(
+        string finalState, bool settlesBeforeStream)
+    {
+        Guid workId = Guid.NewGuid();
+
+        string workPath = $"/api/intelligence/work/{workId:D}";
+
+        string detail = finalState == "pending" ? "Remote termination is unconfirmed." : "Reply saved; correction held.";
+
+        string expectedStatus = finalState switch
+        {
+            "stopped" => $"Work stopped. {detail}",
+            "interrupted" => $"Work was interrupted. {detail}",
+            _ => $"Stop pending. {detail}",
+        };
+
+        TaskCompletionSource readingStatus = NewSignal();
+
+        TaskCompletionSource settle = NewSignal();
+
+        using HeldStream stream = new($$"""
+            {"type":"workMessage","message":"Correction held.","workMessage":{"workId":"{{workId:D}}","messageId":"{{Guid.NewGuid():D}}","order":1,"state":"held"} }
+            {"type":"error","message":"{{expectedStatus}}","data":"Hub.InferenceStopped"}
+            """);
+
+        using Handler handler = new(async (request, token) =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/intelligence/ping-stream")
+            {
+                HttpResponseMessage response = new(HttpStatusCode.OK) { Content = new StreamContent(stream) };
+                response.Headers.Add("X-Arcanum-Work-Id", workId.ToString("D"));
+
+                return response;
+            }
+
+            if (path == $"{workPath}/stop")
+                return settlesBeforeStream ? FinalStatus() : WorkStatus(workId, "stopRequested");
+
+            if (path == workPath)
+            {
+                readingStatus.TrySetResult();
+                await settle.Task.WaitAsync(token);
+
+                return FinalStatus();
+            }
+
+            return DefaultResponse(request);
+        });
+
+        await using Harness h = new(handler);
+
+        Task turn = h.Submit("stop while a correction is held");
+
+        Task? stop = null;
+        try
+        {
+            await stream.Reading.Task.WaitAsync(HangGuard);
+
+            stop = h.Dispatch(CommandCenterAction.CancelTurn);
+
+            if (settlesBeforeStream)
+            {
+                await stop.WaitAsync(HangGuard);
+
+                Assert.Contains(expectedStatus, h.State.FormatHeaderText(includeModel: false), StringComparison.Ordinal);
+                Assert.DoesNotContain(workPath, handler.Paths);
+            }
+            else
+            {
+                await readingStatus.Task.WaitAsync(HangGuard);
+            }
+
+            stream.Release.TrySetResult();
+            await stream.EndOfStream.Task.WaitAsync(HangGuard);
+
+            settle.TrySetResult();
+            await Task.WhenAll(stop, turn).WaitAsync(HangGuard);
+
+            Assert.False(h.State.Generating);
+            Assert.Equal(expectedStatus, h.State.FooterHint);
+        }
+        finally
+        {
+            stream.Release.TrySetResult();
+            settle.TrySetResult();
+            await Task.WhenAll(turn, stop ?? Task.CompletedTask).WaitAsync(HangGuard);
+        }
+
+        HttpResponseMessage FinalStatus() => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                $$"""{"isSuccess":true,"data":{"workId":"{{workId:D}}","startedAt":"{{Epoch:O}}","state":"{{finalState}}","stopDetail":"{{detail}}"} }""",
+                Encoding.UTF8, "application/json"),
+        };
+    }
+
     private static HttpResponseMessage WorkStatus(Guid workId, string state) =>
         Json(new ApiResponse<InferenceWorkStatusDto>(new(workId, null, Epoch, state), true, null),
             ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDto);

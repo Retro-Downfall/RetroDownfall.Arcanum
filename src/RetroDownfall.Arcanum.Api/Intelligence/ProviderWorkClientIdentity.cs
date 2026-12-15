@@ -105,7 +105,11 @@ internal sealed class ProviderWorkClientIdentity
 
             try
             {
-                return await base.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
+                ChatResponse response = await base.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
+
+                scope.FinishRemoteDispatch(confirmed: true);
+
+                return response;
             }
             catch (Exception exception) when (scope.IsNoSend(exception))
             {
@@ -122,9 +126,25 @@ internal sealed class ProviderWorkClientIdentity
         {
             ProviderWorkDispatchPolicy.Scope call = identity.DispatchPolicy.CreateCall();
 
-            await using IAsyncEnumerator<ChatResponseUpdate> stream = base.GetStreamingResponseAsync(messages, options, cancellationToken).GetAsyncEnumerator(cancellationToken);
+            try
+            {
+                await using IAsyncEnumerator<ChatResponseUpdate> stream = base.GetStreamingResponseAsync(messages, options, cancellationToken).GetAsyncEnumerator(cancellationToken);
 
-            while (await MoveNextAsync(stream, call).ConfigureAwait(false)) yield return stream.Current;
+                while (await MoveNextAsync(stream, call).ConfigureAwait(false))
+                {
+                    ChatResponseUpdate update = stream.Current;
+
+                    // EOF can be the consequence of dropping the transport. A finish frame is
+                    // the provider's own evidence that generation for this call has ended.
+                    if (update.FinishReason is not null) call.FinishRemoteDispatch(confirmed: true);
+
+                    yield return update;
+                }
+            }
+            finally
+            {
+                call.FinishRemoteDispatch(confirmed: false);
+            }
         }
 
         private async ValueTask<bool> MoveNextAsync(IAsyncEnumerator<ChatResponseUpdate> stream, ProviderWorkDispatchPolicy.Scope call)
@@ -162,7 +182,11 @@ internal sealed class ProviderWorkClientIdentity
 
             try
             {
-                return await base.GenerateAsync(values, options, cancellationToken).ConfigureAwait(false);
+                GeneratedEmbeddings<Embedding<float>> response = await base.GenerateAsync(values, options, cancellationToken).ConfigureAwait(false);
+
+                scope.FinishRemoteDispatch(confirmed: true);
+
+                return response;
             }
             catch (Exception exception) when (scope.IsNoSend(exception))
             {

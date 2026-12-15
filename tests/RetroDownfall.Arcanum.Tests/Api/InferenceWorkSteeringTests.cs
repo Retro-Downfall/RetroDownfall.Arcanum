@@ -13,6 +13,7 @@ using RetroDownfall.Arcanum.Api.Serialization;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
+using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Storage;
 using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Tests.Fixtures;
@@ -258,6 +259,258 @@ public sealed class InferenceWorkSteeringTests
         finally
         {
             chat.AllowSettlement();
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stop_after_reply_commit_reports_the_saved_reply_and_holds_the_pending_correction(bool keyed)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        const string savedReply = "The original answer was saved.";
+        const string correction = "Apply a correction to the saved answer.";
+        const string stopMessage = "Reply saved; correction held.";
+
+        SteeringChat chat = new() { FirstAnswer = savedReply };
+
+        TaskCompletionSource replyFinalized = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        TaskCompletionSource finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using ArcanumWebApplicationFactory factory = CreateHeldReplyFactory(chat, replyFinalized, finish.Task);
+
+        using HttpClient sender = factory.CreateAuthenticatedClient();
+
+        using HttpClient operatorClient = factory.CreateAuthenticatedClient();
+
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(35));
+
+        CancellationToken token = deadline.Token;
+
+        HttpRequestMessage NewRequest()
+        {
+            HttpRequestMessage request = new(HttpMethod.Post, "/api/intelligence/ping-stream")
+            {
+                Content = JsonContent.Create(new PingRequest("Run the original task.", SkipSpellRouting: true, DisableAllTools: true),
+                    ArcanumJsonContext.Default.PingRequest),
+            };
+
+            if (keyed) request.Headers.Add("Idempotency-Key", "stop-with-reply-saved");
+
+            return request;
+        }
+
+        try
+        {
+            using HttpRequestMessage request = NewRequest();
+
+            using HttpResponseMessage active = await sender.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+
+            Assert.Equal(HttpStatusCode.OK, active.StatusCode);
+
+            Guid workId = Guid.Parse(Assert.Single(active.Headers.GetValues("X-Arcanum-Work-Id")));
+
+            string workUrl = $"/api/intelligence/work/{workId:D}";
+
+            await replyFinalized.Task.WaitAsync(token);
+
+            var running = await operatorClient.GetFromJsonAsync(workUrl, ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDto, token);
+
+            Guid sessionId = Assert.IsType<Guid>(running?.Data?.SessionId);
+
+            string entriesUrl = $"/api/sessions/{sessionId:D}/entries";
+
+            var beforeStop = await operatorClient.GetFromJsonAsync(entriesUrl, ArcanumJsonContext.Default.ApiResponseEntryDtoArray, token);
+
+            Assert.Contains(Assert.IsType<EntryDto[]>(beforeStop?.Data), entry => entry.Content == savedReply);
+
+            InferenceWorkMessageRequest message = new(Guid.NewGuid(), new PingRequest(correction));
+
+            using HttpResponseMessage queued = await operatorClient.PostAsync($"{workUrl}/messages",
+                JsonContent.Create(message, ArcanumJsonContext.Default.InferenceWorkMessageRequest), token);
+
+            Assert.Equal(HttpStatusCode.OK, queued.StatusCode);
+
+            var pending = await queued.Content.ReadFromJsonAsync(ArcanumJsonContext.Default.ApiResponseInferenceWorkMessageReceiptDto, token);
+
+            Assert.Equal(InferenceWorkMessageStates.Pending, pending?.Data?.State);
+
+            using HttpResponseMessage stopped = await operatorClient.PostAsync($"{workUrl}/stop", null, token);
+
+            Assert.Equal(HttpStatusCode.OK, stopped.StatusCode);
+
+            var acknowledged = await stopped.Content.ReadFromJsonAsync(ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDto, token);
+
+            Assert.Equal("stopRequested", acknowledged?.Data?.State);
+
+            finish.TrySetResult();
+
+            string events = await active.Content.ReadAsStringAsync(token);
+
+            Assert.Contains("Hub.InferenceStopped", events, StringComparison.Ordinal);
+
+            Assert.Contains(stopMessage, events, StringComparison.Ordinal);
+
+            Assert.DoesNotContain("\"type\":\"workContinuation\"", events, StringComparison.Ordinal);
+
+            JsonElement settled;
+
+            while (true)
+            {
+                using HttpResponseMessage status = await operatorClient.GetAsync(workUrl, token);
+
+                Assert.Equal(HttpStatusCode.OK, status.StatusCode);
+
+                using JsonDocument body = JsonDocument.Parse(await status.Content.ReadAsStringAsync(token));
+
+                JsonElement data = body.RootElement.GetProperty("data");
+
+                if (data.GetProperty("state").GetString() != "stopRequested")
+                {
+                    settled = data.Clone();
+                    break;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(25), token);
+            }
+
+            Assert.Equal("stopped", settled.GetProperty("state").GetString());
+
+            Assert.Equal(stopMessage, settled.GetProperty("stopDetail").GetString());
+
+            var retained = await operatorClient.GetFromJsonAsync($"{workUrl}/messages/{message.MessageId:D}",
+                ArcanumJsonContext.Default.ApiResponseInferenceWorkMessageReceiptDto, token);
+
+            Assert.Equal(InferenceWorkMessageStates.Held, retained?.Data?.State);
+
+            Assert.Null(retained?.Data?.UserEntryId);
+
+            var afterStop = await operatorClient.GetFromJsonAsync(entriesUrl, ArcanumJsonContext.Default.ApiResponseEntryDtoArray, token);
+
+            EntryDto[] entries = Assert.IsType<EntryDto[]>(afterStop?.Data);
+
+            Assert.Single(entries, entry => entry.Content == savedReply);
+
+            Assert.DoesNotContain(entries, entry => entry.Content == correction);
+
+            if (keyed)
+            {
+                using HttpRequestMessage retry = NewRequest();
+
+                using HttpResponseMessage replay = await sender.SendAsync(retry, token);
+
+                Assert.Equal(HttpStatusCode.Conflict, replay.StatusCode);
+
+                string receipt = await replay.Content.ReadAsStringAsync(token);
+
+                Assert.Contains("Hub.InferenceStopped", receipt, StringComparison.Ordinal);
+
+                Assert.Contains(stopMessage, receipt, StringComparison.Ordinal);
+
+                Assert.DoesNotContain(savedReply, receipt, StringComparison.Ordinal);
+
+                Assert.DoesNotContain(correction, receipt, StringComparison.Ordinal);
+            }
+
+            Assert.Equal(1, chat.DispatchCount);
+        }
+        finally
+        {
+            finish.TrySetResult();
+        }
+    }
+
+    [SkippableFact]
+    public async Task Stop_after_reply_commit_with_no_pending_input_reports_natural_completion()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        const string reply = "The task is complete.";
+
+        SteeringChat chat = new() { FirstAnswer = reply };
+
+        TaskCompletionSource replyFinalized = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        TaskCompletionSource finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using ArcanumWebApplicationFactory factory = CreateHeldReplyFactory(chat, replyFinalized, finish.Task);
+
+        using HttpClient sender = factory.CreateAuthenticatedClient();
+
+        using HttpClient operatorClient = factory.CreateAuthenticatedClient();
+
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(35));
+
+        CancellationToken token = deadline.Token;
+
+        static HttpRequestMessage NewRequest()
+        {
+            HttpRequestMessage request = new(HttpMethod.Post, "/api/intelligence/ping-stream")
+            {
+                Content = JsonContent.Create(new PingRequest("Run the original task.", SkipSpellRouting: true, DisableAllTools: true),
+                    ArcanumJsonContext.Default.PingRequest),
+            };
+
+            request.Headers.Add("Idempotency-Key", "late-stop-no-pending-input");
+
+            return request;
+        }
+
+        try
+        {
+            using HttpRequestMessage request = NewRequest();
+
+            using HttpResponseMessage active = await sender.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+
+            Assert.Equal(HttpStatusCode.OK, active.StatusCode);
+
+            Guid workId = Guid.Parse(Assert.Single(active.Headers.GetValues("X-Arcanum-Work-Id")));
+
+            string stopUrl = $"/api/intelligence/work/{workId:D}/stop";
+
+            await replyFinalized.Task.WaitAsync(token);
+
+            using HttpResponseMessage lateStop = await operatorClient.PostAsync(stopUrl, null, token);
+
+            Assert.Equal(HttpStatusCode.OK, lateStop.StatusCode);
+
+            var status = await lateStop.Content.ReadFromJsonAsync(ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDto, token);
+
+            Assert.Contains(status?.Data?.State, new[] { "settling", "completed" });
+
+            finish.TrySetResult();
+
+            string events = await active.Content.ReadAsStringAsync(token);
+
+            Assert.Contains(reply, events, StringComparison.Ordinal);
+
+            Assert.Contains("\"type\":\"result\"", events, StringComparison.Ordinal);
+
+            Assert.DoesNotContain("Hub.InferenceStopped", events, StringComparison.Ordinal);
+
+            using HttpRequestMessage retry = NewRequest();
+
+            using HttpResponseMessage replay = await sender.SendAsync(retry, token);
+
+            Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+
+            Assert.Equal(events, await replay.Content.ReadAsStringAsync(token));
+
+            using HttpResponseMessage repeatedStop = await operatorClient.PostAsync(stopUrl, null, token);
+
+            Assert.Equal(HttpStatusCode.OK, repeatedStop.StatusCode);
+
+            var outcome = await repeatedStop.Content.ReadFromJsonAsync(ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDto, token);
+
+            Assert.Equal("completed", outcome?.Data?.State);
+
+            Assert.Equal(1, chat.DispatchCount);
+        }
+        finally
+        {
+            finish.TrySetResult();
         }
     }
 
@@ -644,6 +897,46 @@ public sealed class InferenceWorkSteeringTests
         Assert.Equal(2, chat.DispatchCount);
     }
 
+    private static ArcanumWebApplicationFactory CreateHeldReplyFactory(
+        SteeringChat chat, TaskCompletionSource replyFinalized, Task finish) => new()
+    {
+        ServiceOverrides = services =>
+        {
+            services.RemoveAll<IArcanumIntelligenceProvider>();
+            services.AddScoped<IArcanumIntelligenceProvider>(sp =>
+                new HoldResultInference(sp.GetRequiredService<WizardIntelligenceProvider>(), replyFinalized, finish));
+            services.RemoveAll<IChatClientFactory>();
+            services.AddSingleton<IChatClientFactory>(sp =>
+                new SteeringChatFactory(chat, sp.GetRequiredService<IOptions<ArcanumSettings>>().Value.Providers[0]));
+        },
+    };
+
+    private sealed class HoldResultInference(WizardIntelligenceProvider inner, TaskCompletionSource replyFinalized, Task finish)
+        : IArcanumIntelligenceProvider
+    {
+        public Task<Result<PromptTurnResult>> ExecutePromptAsync(
+            PingRequest request, ArcanumInvocationContext invocationContext, CancellationToken cancellationToken,
+            InferenceAuditContext? auditContext = null) =>
+            inner.ExecutePromptAsync(request, invocationContext, cancellationToken, auditContext);
+
+        public async IAsyncEnumerable<IntelligenceEvent> StreamPromptAsync(
+            PingRequest request, ArcanumInvocationContext invocationContext,
+            [EnumeratorCancellation] CancellationToken cancellationToken, InferenceAuditContext? auditContext = null)
+        {
+            await foreach (IntelligenceEvent frame in inner.StreamPromptAsync(request, invocationContext, cancellationToken, auditContext))
+            {
+                if (frame.Type == IntelligenceEventType.Result)
+                {
+                    replyFinalized.TrySetResult();
+
+                    await finish;
+                }
+
+                yield return frame;
+            }
+        }
+    }
+
     private sealed class SteeringChatFactory(SteeringChat chat, ProviderSettings provider) : IChatClientFactory
     {
         public Task<ChatClientLease> ResolveClientAsync(string? targetModel, CancellationToken cancellationToken) =>
@@ -670,6 +963,8 @@ public sealed class InferenceWorkSteeringTests
         internal IEnumerable<string> ObservedContinuationText => _observedContinuationText;
 
         internal bool AskHuman { get; init; }
+
+        internal string? FirstAnswer { get; init; }
 
         internal Task FirstCall => _firstCall.Task;
 
@@ -703,6 +998,13 @@ public sealed class InferenceWorkSteeringTests
                     {
                         FinishReason = ChatFinishReason.ToolCalls,
                     };
+
+                    yield break;
+                }
+
+                if (FirstAnswer is { } answer)
+                {
+                    yield return new ChatResponseUpdate(ChatRole.Assistant, answer) { FinishReason = ChatFinishReason.Stop };
 
                     yield break;
                 }

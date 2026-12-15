@@ -139,7 +139,7 @@ internal static class InferenceWorkEndpoints
 
             if (!work.StopToken.IsCancellationRequested) throw;
 
-            turn = Stopped;
+            turn = StopError(context);
 
             refusalStatus = null;
         }
@@ -232,8 +232,10 @@ internal static class InferenceWorkEndpoints
         {
             if (context.Response.HasStarted)
             {
+                Error error = StopError(context);
+
                 await InferenceExecuteWriter.WritePreflightEventAsync(
-                    context, new IntelligenceEvent(IntelligenceEventType.Error, Stopped.Message, Stopped.Code), client)
+                    context, new IntelligenceEvent(IntelligenceEventType.Error, error.Message, error.Code), client)
                     .ConfigureAwait(false);
 
                 return;
@@ -252,7 +254,11 @@ internal static class InferenceWorkEndpoints
     }
 
     internal static ApiResponse<string> StoppedResponse(HttpContext context) =>
-        ApiResponse<string>.FromResult(Result<string>.Failure(Stopped), TraceId(context));
+        ApiResponse<string>.FromResult(Result<string>.Failure(StopError(context)), TraceId(context));
+
+    private static Error StopError(HttpContext context) =>
+        context.Features.Get<InferenceWorkRegistry.Work>()?.DescribeStop() is { } message
+            ? Stopped with { Message = message } : Stopped;
 
     internal static ApiResponse<string> SteeredResponse(HttpContext context) =>
         ApiResponse<string>.FromResult(Result<string>.Failure(

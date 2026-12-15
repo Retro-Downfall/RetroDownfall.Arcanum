@@ -984,7 +984,10 @@ internal sealed class CommandCenterHost(
                 {
                     "completed" => "Work already completed.",
                     "failed" => "Work failed.",
+                    "stopped" when current.StopDetail is { Length: > 0 } detail => $"Work stopped. {detail}",
                     "stopped" => "Work stopped locally.",
+                    "pending" => $"Stop pending. {current.StopDetail ?? "Remote termination is unconfirmed."}",
+                    "interrupted" when current.StopDetail is { Length: > 0 } detail => $"Work was interrupted. {detail}",
                     "interrupted" => "Work was interrupted. Inspect the Session for its last saved state.",
                     _ => "Stop settlement could not be confirmed.",
                 };

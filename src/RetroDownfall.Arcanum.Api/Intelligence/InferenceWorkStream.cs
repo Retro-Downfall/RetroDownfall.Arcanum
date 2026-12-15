@@ -153,6 +153,18 @@ internal static class InferenceWorkStream
 
         ct.ThrowIfCancellationRequested();
 
+        async Task<Result<IReadOnlyList<InferenceWorkMessageReceiptDto>>> HoldPendingAsync()
+        {
+            Result<IReadOnlyList<InferenceWorkMessageReceiptDto>> held = await store.HoldPendingAsync(work.Id, ct).ConfigureAwait(false);
+
+            if (held.IsSuccess && held.Value.Any(static receipt => receipt.State == InferenceWorkMessageStates.Held))
+            {
+                work.MarkCorrectionHeld();
+            }
+
+            return held;
+        }
+
         Selection Finish(IReadOnlyList<InferenceWorkMessageReceiptDto> changed, Error? error = null)
         {
             work.CloseInputAdmission(error is null ? terminalState : "failed");
@@ -167,7 +179,7 @@ internal static class InferenceWorkStream
 
         if (!canContinue || work.SessionId is not { } sessionId)
         {
-            Result<IReadOnlyList<InferenceWorkMessageReceiptDto>> held = await store.HoldPendingAsync(work.Id, ct).ConfigureAwait(false);
+            Result<IReadOnlyList<InferenceWorkMessageReceiptDto>> held = await HoldPendingAsync().ConfigureAwait(false);
 
             return held.IsSuccess ? Finish(held.Value) : Finish([], held.Error);
         }
@@ -241,7 +253,7 @@ internal static class InferenceWorkStream
             changed.Add(failed.Value);
 
             // Later instructions may depend on this one. Hold them for the operator.
-            Result<IReadOnlyList<InferenceWorkMessageReceiptDto>> remaining = await store.HoldPendingAsync(work.Id, ct).ConfigureAwait(false);
+            Result<IReadOnlyList<InferenceWorkMessageReceiptDto>> remaining = await HoldPendingAsync().ConfigureAwait(false);
 
             if (remaining.IsSuccess) changed.AddRange(remaining.Value);
 

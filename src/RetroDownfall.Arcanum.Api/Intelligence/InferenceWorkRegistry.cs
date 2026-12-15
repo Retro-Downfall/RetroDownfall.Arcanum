@@ -69,7 +69,7 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
                 return null;
             }
 
-            if (work.Status.State is "preparing" or "running")
+            if (work.Status.State is ("preparing" or "running") && !work.TryCompleteSavedReplyUnderLock())
             {
                 work.Status = work.Status with { State = "stopRequested" };
 
@@ -99,6 +99,16 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
         private bool _hadInput;
 
         private bool _toolCleanupUnconfirmed;
+
+        private bool _replySaved;
+
+        private bool _currentReplySaved;
+
+        private bool _correctionHeld;
+
+        private int _activeRemoteDispatches;
+
+        private bool _remoteStopUnconfirmed;
 
         internal PingRequest Request { get; private set; } = request;
 
@@ -174,7 +184,13 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
         internal void SelectPendingInput(bool hasMore)
         {
-            lock (owner._gate) _waiting = hasMore;
+            lock (owner._gate)
+            {
+                _waiting = hasMore;
+
+                // The selected correction is still work to do even when the inbox has no other items.
+                _currentReplySaved = false;
+            }
         }
 
         internal InferenceWorkAttempt BeginAttempt(StoredSessionInput? input, CancellationToken cancellationToken)
@@ -298,22 +314,103 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
             lock (owner._gate) _toolCleanupUnconfirmed = true;
         }
 
+        internal void MarkReplySaved()
+        {
+            lock (owner._gate)
+            {
+                _replySaved = true;
+
+                _currentReplySaved = true;
+            }
+        }
+
+        internal bool TryCompleteSavedReplyUnderLock()
+        {
+            if (!_currentReplySaved || _waiting || _toolCleanupUnconfirmed || IsRemoteStopPending || !_messageOrder.Wait(0))
+            {
+                return false;
+            }
+
+            try
+            {
+                // An in-flight inbox operation may already have earned durable admission.
+                // With the lease held, settlement can close admission without racing that write.
+                _admissionClosed = true;
+
+                SealOutcomeUnderLock("completed");
+
+                return true;
+            }
+            finally
+            {
+                _messageOrder.Release();
+            }
+        }
+
+        internal void MarkCorrectionHeld()
+        {
+            lock (owner._gate) _correctionHeld = true;
+        }
+
+        internal void BeginRemoteDispatch()
+        {
+            lock (owner._gate)
+            {
+                if (Status.State is not ("preparing" or "running"))
+                {
+                    throw new OperationCanceledException("The inference work no longer accepts remote dispatch.");
+                }
+
+                _activeRemoteDispatches++;
+            }
+        }
+
+        internal void FinishRemoteDispatch(bool confirmed)
+        {
+            lock (owner._gate)
+            {
+                _activeRemoteDispatches--;
+
+                if (!confirmed && Status.State == "stopRequested") _remoteStopUnconfirmed = true;
+            }
+        }
+
+        private bool IsRemoteStopPending => _remoteStopUnconfirmed || _activeRemoteDispatches != 0;
+
+        private string? StopDetailUnderLock()
+        {
+            string? saved = _replySaved && _correctionHeld ? "Reply saved; correction held." : null;
+
+            if (!IsRemoteStopPending) return saved;
+
+            const string remote = "Remote termination is unconfirmed.";
+
+            return saved is null ? remote : $"{remote} {saved}";
+        }
+
+        internal string? DescribeStop()
+        {
+            lock (owner._gate)
+            {
+                string? detail = StopDetailUnderLock();
+
+                if (detail is null) return null;
+
+                string outcome = IsRemoteStopPending ? "Stop pending."
+                    : _toolCleanupUnconfirmed ? "Work was interrupted."
+                    : "Work stopped.";
+
+                return $"{outcome} {detail}";
+            }
+        }
+
         internal async Task SettleAsync(bool settlementConfirmed = true)
         {
             Task? callbacks;
 
             lock (owner._gate)
             {
-                if (Status.State == "stopRequested")
-                {
-                    _terminalState = _toolCleanupUnconfirmed ? "interrupted" : "stopped";
-                }
-                else
-                {
-                    Status = Status with { State = "settling" };
-                }
-
-                if (!settlementConfirmed) _terminalState = "interrupted";
+                if (Status.State != "stopRequested") Status = Status with { State = "settling" };
 
                 callbacks = StopCallbacks;
             }
@@ -344,7 +441,14 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
                 StopCallbacks = null;
 
-                Status = Status with { State = _terminalState };
+                bool stopped = Status.State == "stopRequested";
+
+                string terminal = stopped && IsRemoteStopPending ? "pending"
+                    : !settlementConfirmed || (stopped && _toolCleanupUnconfirmed) ? "interrupted"
+                    : stopped ? "stopped"
+                    : _terminalState;
+
+                Status = Status with { State = terminal, StopDetail = stopped ? StopDetailUnderLock() : null };
 
                 owner._settled.Enqueue(Id);
 

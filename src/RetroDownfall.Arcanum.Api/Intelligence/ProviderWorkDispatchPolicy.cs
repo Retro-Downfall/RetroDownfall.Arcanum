@@ -60,17 +60,48 @@ internal sealed class ProviderWorkDispatchPolicy(ProviderWorkClientIdentity iden
 
     internal sealed class Scope(ProviderWorkDispatchPolicy owner, Scope? previous) : IDisposable
     {
+        private readonly InferenceWorkRegistry.Work? _work = InferenceWorkAttempt.Current?.Work;
+
+        private readonly CancellationToken _operatorStopToken = InferenceWorkAttempt.OperatorStopToken;
+
         private Exception? _refusal;
 
         private bool _transportEntered;
 
+        private bool _remoteDispatchOpen;
+
         internal Exception Refuse() => _refusal = new RouteRefusal();
 
-        internal void EnterTransport() => _transportEntered = true;
+        internal void EnterTransport()
+        {
+            _operatorStopToken.ThrowIfCancellationRequested();
+
+            if (_transportEntered) return;
+
+            _work?.BeginRemoteDispatch();
+
+            _remoteDispatchOpen = _work is not null;
+
+            _transportEntered = true;
+        }
+
+        internal void FinishRemoteDispatch(bool confirmed)
+        {
+            if (!_remoteDispatchOpen) return;
+
+            _remoteDispatchOpen = false;
+
+            _work!.FinishRemoteDispatch(confirmed);
+        }
 
         internal bool IsNoSend(Exception exception) => !_transportEntered && ReferenceEquals(_refusal, exception);
 
-        public void Dispose() => owner._current.Value = previous;
+        public void Dispose()
+        {
+            owner._current.Value = previous;
+
+            FinishRemoteDispatch(confirmed: false);
+        }
     }
 
     private sealed class Restore(ProviderWorkDispatchPolicy owner, Scope? previous) : IDisposable

@@ -1628,6 +1628,11 @@ public sealed class ToolExecutionPipeline(
             ? new AIFunctionArguments(fcc.Arguments)
             : [];
 
+        using IDisposable? dispatch = InferenceWorkAttempt.Current is { } attempt
+            ? McpToolDispatchObserver.Enter(InferenceWorkAttempt.OperatorStopToken,
+                attempt.Work.BeginRemoteDispatch, attempt.Work.FinishRemoteDispatch)
+            : null;
+
         object? output = await func
             .InvokeAsync(args, cancellationToken)
             .ConfigureAwait(false);

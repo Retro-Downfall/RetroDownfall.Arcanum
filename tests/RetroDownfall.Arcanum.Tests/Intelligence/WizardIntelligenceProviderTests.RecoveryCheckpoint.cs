@@ -645,7 +645,13 @@ public sealed partial class WizardIntelligenceProviderTests
 
         CancellationToken ct = deadline.Token;
 
-        using HttpRequestMessage request = RecoveryRequest("/api/intelligence/ping-stream", RepairRequest(session));
+        const string pendingMessage = "Stop pending. Remote termination is unconfirmed.";
+
+        string key = Guid.NewGuid().ToString("D");
+
+        PingRequest ping = RepairRequest(session);
+
+        using HttpRequestMessage request = RecoveryRequest("/api/intelligence/ping-stream", ping, key);
 
         using HttpResponseMessage original = await sender.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
 
@@ -704,9 +710,53 @@ public sealed partial class WizardIntelligenceProviderTests
             releaseCallbacks.TrySetResult();
         }
 
-        Assert.Contains(ErrorCodes.Hub.InferenceStopped, await reader.ReadToEndAsync(ct), StringComparison.Ordinal);
+        string tail = await reader.ReadToEndAsync(ct);
 
         await responseCompleted.Task.WaitAsync(ct);
+
+        string workUrl = $"/api/intelligence/work/{workId:D}";
+
+        var settled = await controller.GetFromJsonAsync(workUrl, ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDto, ct);
+
+        Assert.Equal("pending", settled?.Data?.State);
+
+        Assert.Equal("Remote termination is unconfirmed.", settled?.Data?.StopDetail);
+
+        SessionTurnConcurrencyGate sessions = host.Services.GetRequiredService<SessionTurnConcurrencyGate>();
+
+        Assert.True(sessions.TryAcquire(session, out IDisposable? lease));
+
+        using (lease)
+        {
+            Assert.NotNull(lease);
+        }
+
+        using HttpResponseMessage repeatedStop = await controller.PostAsync(workUrl + "/stop", null, ct);
+
+        var repeat = await repeatedStop.Content.ReadFromJsonAsync(ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDto, ct);
+
+        Assert.Equal("pending", repeat?.Data?.State);
+
+        var active = await controller.GetFromJsonAsync(
+            "/api/intelligence/work", ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDtoArray, ct);
+
+        Assert.DoesNotContain(Assert.IsType<InferenceWorkStatusDto[]>(active?.Data), item => item.WorkId == workId);
+
+        Assert.Contains(ErrorCodes.Hub.InferenceStopped, tail, StringComparison.Ordinal);
+
+        Assert.Contains(pendingMessage, tail, StringComparison.Ordinal);
+
+        using HttpRequestMessage retry = RecoveryRequest("/api/intelligence/ping-stream", ping, key);
+
+        using HttpResponseMessage replay = await sender.SendAsync(retry, ct);
+
+        Assert.Equal(HttpStatusCode.Conflict, replay.StatusCode);
+
+        var receipt = await replay.Content.ReadFromJsonAsync(ArcanumJsonContext.Default.ApiResponseString, ct);
+
+        Assert.Equal(ErrorCodes.Hub.InferenceStopped, receipt?.Error?.Code);
+
+        Assert.Equal(pendingMessage, receipt?.Error?.Message);
 
         Assert.Equal(0, prompts.WaiterCountForTesting);
 

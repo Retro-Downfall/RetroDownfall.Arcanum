@@ -26,6 +26,8 @@ internal sealed class SdkMcpClientWrapper : IMcpClient
 {
     private readonly IClientTransport _clientTransport;
 
+    private readonly McpToolDispatchObserver.Transport? _observedTransport;
+
     private WorkspaceMutationFence.OpaqueEffect? _opaqueEffect;
 
     public bool IsHostOwned { get; }
@@ -124,6 +126,8 @@ internal sealed class SdkMcpClientWrapper : IMcpClient
 
         _clientTransport = clientTransport;
 
+        _observedTransport = IsHostOwned ? null : new McpToolDispatchObserver.Transport(clientTransport);
+
         _internalServer = internalServer;
 
         _clientOptions = clientOptions;
@@ -173,7 +177,7 @@ internal sealed class SdkMcpClientWrapper : IMcpClient
 
                 _sdkClient = await SdkMcpClient
                     .CreateAsync(
-                        _clientTransport,
+                        _observedTransport ?? _clientTransport,
                         _clientOptions,
                         _loggerFactory,
                         initialization.Token)
@@ -422,11 +426,17 @@ internal sealed class SdkMcpClientWrapper : IMcpClient
         // as this call is in flight.
         using IDisposable elicitationScope = _elicitationSink.Enter(HumanPromptLiveEmitterAmbient.Current);
 
+        using McpToolDispatchObserver.Transport.Call? dispatch = _observedTransport?.ObserveCall();
+
         try
         {
-            return await _sdkClient
+            CallToolResult result = await _sdkClient
                 .CallToolAsync(toolName, arguments, progress: null, options: null, linked.Token)
                 .ConfigureAwait(false);
+
+            dispatch?.Finish(confirmed: true);
+
+            return result;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

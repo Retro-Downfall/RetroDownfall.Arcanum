@@ -145,7 +145,8 @@ public sealed class GrimoireTurnWriter(
         string targetModel,
         CancellationToken cancellationToken,
         ProviderCallSensitivity? sensitivity = null,
-        CovenantTurnCommitBinding? covenantCommit = null)
+        CovenantTurnCommitBinding? covenantCommit = null,
+        Action? onReplySaved = null)
     {
         return await TryFinalizeAssistantEntryCoreAsync(
             handle,
@@ -153,7 +154,8 @@ public sealed class GrimoireTurnWriter(
             targetModel,
             cancellationToken,
             sensitivity,
-            covenantCommit).ConfigureAwait(false);
+            covenantCommit,
+            onReplySaved).ConfigureAwait(false);
     }
 
     /// <inheritdoc cref="TryFinalizeBufferedAssistantEntryAsync"/>
@@ -163,7 +165,8 @@ public sealed class GrimoireTurnWriter(
         string targetModel,
         CancellationToken cancellationToken,
         ProviderCallSensitivity? sensitivity = null,
-        CovenantTurnCommitBinding? covenantCommit = null)
+        CovenantTurnCommitBinding? covenantCommit = null,
+        Action? onReplySaved = null)
     {
         return await TryFinalizeAssistantEntryCoreAsync(
             handle,
@@ -171,7 +174,8 @@ public sealed class GrimoireTurnWriter(
             targetModel,
             cancellationToken,
             sensitivity,
-            covenantCommit).ConfigureAwait(false);
+            covenantCommit,
+            onReplySaved).ConfigureAwait(false);
     }
 
     public async Task<bool> ResolveInterruptedAsync(
@@ -1225,8 +1229,9 @@ public sealed class GrimoireTurnWriter(
         string finalText,
         string targetModel,
         CancellationToken cancellationToken,
-        ProviderCallSensitivity? sensitivity = null,
-        CovenantTurnCommitBinding? covenantCommit = null)
+        ProviderCallSensitivity? sensitivity,
+        CovenantTurnCommitBinding? covenantCommit,
+        Action? onReplySaved)
     {
         if (handle.AssistantEntryId is not { } finalizeId)
         {
@@ -1270,11 +1275,12 @@ public sealed class GrimoireTurnWriter(
                 }
             }
 
-            publication.Token.ThrowIfCancellationRequested();
-
-            // Persistence succeeded — mark immediately so callers treat the turn as saved even if
-            // hub publication fails below.
+            // Once the answer is durable, cancellation may end its delivery but cannot undo the save.
             handle.IsFinalized = true;
+
+            onReplySaved?.Invoke();
+
+            publication.Token.ThrowIfCancellationRequested();
 
             // The matching durable receipt already proved the reply saved. Claim settlement is
             // recoverable from that receipt on exact-key acquisition; it cannot reverse commit truth.

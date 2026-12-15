@@ -252,6 +252,12 @@ internal sealed class CommandCenterState
 
             if (ReferenceEquals(captured, turnCts))
             {
+                // The stream can deliver a correction receipt after the host's Stop status.
+                if (_turnWork is { StopCompletion.Task.IsCompletedSuccessfully: true, StopStatus: { } stopStatus })
+                {
+                    FooterHint = stopStatus;
+                }
+
                 _turnWork = null;
             }
         }
