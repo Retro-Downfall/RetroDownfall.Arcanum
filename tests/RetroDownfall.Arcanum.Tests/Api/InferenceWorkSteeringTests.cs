@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
@@ -11,6 +12,9 @@ using RetroDownfall.Arcanum.Api.Intelligence;
 using RetroDownfall.Arcanum.Api.Serialization;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
+using RetroDownfall.Arcanum.Core.Intelligence.Models;
+using RetroDownfall.Arcanum.Core.Storage;
+using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Tests.Fixtures;
 
 namespace RetroDownfall.Arcanum.Tests.Api;
@@ -253,6 +257,197 @@ public sealed class InferenceWorkSteeringTests
         }
         finally
         {
+            chat.AllowSettlement();
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stop_during_selected_correction_preparation_holds_the_input_despite_a_late_refusal(bool keyed)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        SteeringChat chat = new();
+
+        Guid attachmentId = Guid.NewGuid();
+
+        ConcurrentDictionary<Guid, SessionAttachmentRecord> attachments = new();
+
+        TaskCompletionSource<CancellationToken> selected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        TaskCompletionSource allowRefusal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        TaskCompletionSource callbackStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        TaskCompletionSource releaseCallback = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        int validations = 0;
+
+        await using ArcanumWebApplicationFactory factory = new()
+        {
+            SettingsOverride = settings =>
+            {
+                settings.Features.Attachments = true;
+
+                return settings;
+            },
+            ServiceOverrides = services =>
+            {
+                services.RemoveAll<IArcanumIntelligenceProvider>();
+                services.AddScoped<IArcanumIntelligenceProvider>(sp => sp.GetRequiredService<WizardIntelligenceProvider>());
+                services.RemoveAll<IChatClientFactory>();
+                services.AddSingleton<IChatClientFactory>(sp =>
+                    new SteeringChatFactory(chat, sp.GetRequiredService<IOptions<ArcanumSettings>>().Value.Providers[0]));
+                services.RemoveAll<ISessionAttachmentStore>();
+                services.AddSingleton<ISessionAttachmentStore>(new NoOpSessionAttachmentStore(
+                    records: attachments,
+                    validateReferences: async ct =>
+                    {
+                        if (Interlocked.Increment(ref validations) == 1) return;
+
+                        selected.TrySetResult(ct);
+
+                        await allowRefusal.Task;
+
+                        throw new SessionAttachmentReferenceException(attachmentId, SessionAttachmentReferenceFailure.NotFound);
+                    }));
+            },
+        };
+
+        using HttpClient sender = factory.CreateAuthenticatedClient();
+
+        using HttpClient operatorClient = factory.CreateAuthenticatedClient();
+
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(35));
+
+        CancellationToken token = deadline.Token;
+
+        using HttpResponseMessage created = await operatorClient.PostAsync("/api/sessions",
+            JsonContent.Create(new CreateSessionRequest(null, "Stop during correction preparation"),
+                ArcanumJsonContext.Default.CreateSessionRequest), token);
+
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+
+        var session = await created.Content.ReadFromJsonAsync(ArcanumJsonContext.Default.ApiResponseSessionDetailDto, token);
+
+        Guid sessionId = Assert.IsType<SessionDetailDto>(session?.Data).Id;
+
+        attachments[attachmentId] = new(attachmentId, sessionId, null, null, SessionAttachmentState.Bound,
+            "context.txt", "context.txt", 1, "context.txt", new string('a', 64), "text/plain", 7,
+            SessionAttachmentKind.Text, DateTimeOffset.UtcNow);
+
+        using HttpRequestMessage request = new(HttpMethod.Post, "/api/intelligence/ping-stream")
+        {
+            Content = JsonContent.Create(
+                new PingRequest("Run the original task.", SessionId: sessionId, SkipSpellRouting: true, DisableAllTools: true),
+                ArcanumJsonContext.Default.PingRequest),
+        };
+
+        if (keyed) request.Headers.Add("Idempotency-Key", "stop-during-correction-preparation");
+
+        CancellationTokenRegistration registration = default;
+
+        try
+        {
+            using HttpResponseMessage stream = await sender.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+
+            Assert.Equal(HttpStatusCode.OK, stream.StatusCode);
+
+            Guid workId = Guid.Parse(Assert.Single(stream.Headers.GetValues("X-Arcanum-Work-Id")));
+
+            await chat.FirstCall.WaitAsync(token);
+
+            const string correction = "Keep this correction for later.";
+
+            InferenceWorkMessageRequest message = new(Guid.NewGuid(), new PingRequest(correction, AttachmentReferences: [attachmentId]));
+
+            string workUrl = $"/api/intelligence/work/{workId:D}";
+
+            using HttpResponseMessage queued = await operatorClient.PostAsync($"{workUrl}/messages",
+                JsonContent.Create(message, ArcanumJsonContext.Default.InferenceWorkMessageRequest), token);
+
+            Assert.Equal(HttpStatusCode.OK, queued.StatusCode);
+
+            await chat.FirstInterrupted.WaitAsync(token);
+
+            chat.AllowSettlement();
+
+            CancellationToken preparationToken = await selected.Task.WaitAsync(token);
+
+            InferenceWorkRegistry registry = factory.Services.GetRequiredService<InferenceWorkRegistry>();
+
+            registration = registry.Find(workId)!.StopToken.Register(() =>
+            {
+                callbackStarted.TrySetResult();
+
+                releaseCallback.Task.GetAwaiter().GetResult();
+            });
+
+            using HttpResponseMessage stopped = await operatorClient.PostAsync($"{workUrl}/stop", null, token)
+                .WaitAsync(TimeSpan.FromSeconds(5), token);
+
+            Assert.Equal(HttpStatusCode.OK, stopped.StatusCode);
+
+            using JsonDocument status = JsonDocument.Parse(await stopped.Content.ReadAsStringAsync(token));
+
+            Assert.Equal("stopRequested", status.RootElement.GetProperty("data").GetProperty("state").GetString());
+
+            await callbackStarted.Task.WaitAsync(token);
+
+            Assert.False(preparationToken.IsCancellationRequested);
+
+            allowRefusal.TrySetResult();
+
+            // The stopped frame follows inbox settlement and is written while the Stop callback runs.
+            using StreamReader lines = new(await stream.Content.ReadAsStreamAsync(token));
+
+            bool sawStopped = false;
+
+            while (await lines.ReadLineAsync(token) is { } line)
+            {
+                Assert.DoesNotContain("\"type\":\"workContinuation\"", line, StringComparison.Ordinal);
+
+                if (!line.Contains("Hub.InferenceStopped", StringComparison.Ordinal)) continue;
+
+                sawStopped = true;
+                break;
+            }
+
+            Assert.True(sawStopped);
+
+            Assert.False(preparationToken.IsCancellationRequested);
+
+            using HttpResponseMessage fetched = await operatorClient.GetAsync($"{workUrl}/messages/{message.MessageId:D}", token);
+
+            Assert.Equal(HttpStatusCode.OK, fetched.StatusCode);
+
+            var result = await fetched.Content.ReadFromJsonAsync(ArcanumJsonContext.Default.ApiResponseInferenceWorkMessageReceiptDto, token);
+
+            InferenceWorkMessageReceiptDto receipt = Assert.IsType<InferenceWorkMessageReceiptDto>(result?.Data);
+
+            Assert.Equal(InferenceWorkMessageStates.Held, receipt.State);
+
+            Assert.Null(receipt.UserEntryId);
+
+            Assert.Equal(1, chat.DispatchCount);
+
+            using HttpResponseMessage entries = await operatorClient.GetAsync($"/api/sessions/{sessionId:D}/entries", token);
+
+            Assert.Equal(HttpStatusCode.OK, entries.StatusCode);
+
+            var history = await entries.Content.ReadFromJsonAsync(ArcanumJsonContext.Default.ApiResponseEntryDtoArray, token);
+
+            Assert.DoesNotContain(Assert.IsType<EntryDto[]>(history?.Data), entry => entry.Content == correction);
+        }
+        finally
+        {
+            releaseCallback.TrySetResult();
+
+            registration.Dispose();
+
+            allowRefusal.TrySetResult();
+
             chat.AllowSettlement();
         }
     }

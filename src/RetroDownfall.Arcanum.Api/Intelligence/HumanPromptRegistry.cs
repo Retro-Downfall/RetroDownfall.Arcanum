@@ -6,8 +6,7 @@ namespace RetroDownfall.Arcanum.Api.Intelligence;
 /// <summary>
 /// In-process registry: MCP <c>ask_human</c> and standard MCP elicitation await
 /// <see cref="TrySubmitResponse"/> (HTTP or CLI) without blocking threads.
-/// Capacity is owned by <see cref="IHumanPromptReservation"/>; submit/cancel complete
-/// the waiter but do not release the admission slot.
+/// A reservation holds its admission slot until disposal or exact Stop of its owning work.
 /// </summary>
 public sealed class HumanPromptRegistry : IHumanPromptRegistry
 {
@@ -40,6 +39,8 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
 
         if (!_waiters.TryGetValue(promptId, out PromptWaiter? waiter))
         {
+            InferenceWorkAttempt.ThrowIfDispatchCancelled(cancellationToken);
+
             throw new InvalidOperationException(
                 $"No human prompt reservation exists for promptId '{promptId}'.");
         }
@@ -73,7 +74,7 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
             return false;
         }
 
-        // Completes the waiter only — capacity stays held until the reservation owner disposes.
+        // Submitting completes the waiter without releasing its admission slot.
         return waiter.TrySubmit(response);
     }
 
@@ -89,21 +90,39 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
     {
         InferenceWorkAttempt.ThrowIfDispatchCancelled(cancellationToken);
 
-        await _admission.WaitAsync(cancellationToken).ConfigureAwait(false);
+        InferenceWorkRegistry.Work? work = InferenceWorkAttempt.Current?.Work;
+
+        CancellationToken stop = InferenceWorkAttempt.OperatorStopToken;
+
+        using CancellationTokenSource? admissionCancellation = stop.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stop)
+            : null;
+
+        await _admission.WaitAsync(admissionCancellation?.Token ?? cancellationToken).ConfigureAwait(false);
 
         try
         {
             InferenceWorkAttempt.ThrowIfDispatchCancelled(cancellationToken);
 
-            PromptWaiter waiter = new(InferenceWorkAttempt.Current?.Work);
-
-            if (!_waiters.TryAdd(promptId, waiter))
+            IHumanPromptReservation Install()
             {
-                throw new InvalidOperationException(
-                    $"A human prompt is already registered for promptId '{promptId}'. Use a new UUID for each ask_human call.");
+                PromptWaiter waiter = new(work);
+
+                if (!_waiters.TryAdd(promptId, waiter))
+                {
+                    throw new InvalidOperationException(
+                        $"A human prompt is already registered for promptId '{promptId}'. Use a new UUID for each ask_human call.");
+                }
+
+                return new Reservation(this, promptId, waiter, stop);
             }
 
-            return new Reservation(this, promptId, waiter);
+            // Publish the reservation and its cleanup callback together before Stop can be accepted.
+            IHumanPromptReservation? reservation = work is null
+                ? Install()
+                : work.AdmitHumanPromptAction<IHumanPromptReservation?>(Install, refused: null);
+
+            return reservation ?? throw new OperationCanceledException("The prompt's inference work has closed.", stop);
         }
         catch
         {
@@ -139,9 +158,9 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
         if (_waiters.TryRemove(new KeyValuePair<string, PromptWaiter>(promptId, waiter)))
         {
             _ = waiter.Completion.TrySetCanceled(CancellationToken.None);
-        }
 
-        _admission.Release();
+            _admission.Release();
+        }
     }
 
     private sealed class PromptWaiter(InferenceWorkRegistry.Work? work)
@@ -150,7 +169,7 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
 
         internal bool TrySubmit(string response) => work is null
             ? Completion.TrySetResult(response)
-            : work.TryAcceptHumanResponse(() => Completion.TrySetResult(response));
+            : work.AdmitHumanPromptAction(() => Completion.TrySetResult(response), refused: false);
     }
 
     private sealed class Reservation : IHumanPromptReservation
@@ -159,16 +178,21 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
 
         private readonly PromptWaiter _waiter;
 
-        private int _disposed;
+        private readonly Lock _releaseGate = new();
+
+        private readonly CancellationTokenRegistration _stopRegistration;
 
         public Reservation(
             HumanPromptRegistry registry,
             string promptId,
-            PromptWaiter waiter)
+            PromptWaiter waiter,
+            CancellationToken stop)
         {
             _registry = registry;
             PromptId = promptId;
             _waiter = waiter;
+
+            _stopRegistration = stop.UnsafeRegister(static state => ((Reservation)state!).Release(), this);
         }
 
         public string PromptId { get; }
@@ -180,14 +204,15 @@ public sealed class HumanPromptRegistry : IHumanPromptRegistry
 
         public ValueTask DisposeAsync()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            {
-                return ValueTask.CompletedTask;
-            }
+            Release();
 
-            _registry.ReleaseReservation(PromptId, _waiter);
+            return _stopRegistration.DisposeAsync();
+        }
 
-            return ValueTask.CompletedTask;
+        private void Release()
+        {
+            // If owner disposal races Stop, its release must finish before the Stop callback returns.
+            lock (_releaseGate) _registry.ReleaseReservation(PromptId, _waiter);
         }
     }
 

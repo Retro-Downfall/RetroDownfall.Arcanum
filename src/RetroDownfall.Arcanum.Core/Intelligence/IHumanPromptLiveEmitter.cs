@@ -11,5 +11,9 @@ public interface IHumanPromptLiveEmitter
     /// <summary>Retires unanswered prompts for this execution without cancelling its tools.</summary>
     CancellationToken PromptRetirementToken => CancellationToken.None;
 
+    /// <summary>Reserves a prompt in the turn that owns this live channel.</summary>
+    Task<IHumanPromptReservation> ReservePromptAsync(IHumanPromptRegistry registry, CancellationToken cancellationToken) =>
+        registry.CreateReservationAsync(cancellationToken);
+
     ValueTask EmitAsync(IntelligenceEvent evt, CancellationToken cancellationToken);
 }

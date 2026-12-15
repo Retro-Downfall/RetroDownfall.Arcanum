@@ -3115,8 +3115,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                 // One emitter instance per turn: the MCP connection's elicitation sink tells turns apart
                 // by emitter identity, so every tool call of this turn must present the same instance.
-                liveHumanPromptEmitter = new ChannelHumanPromptLiveEmitter(
-                    liveHumanPromptChannel, workAttempt?.PromptRetirementToken ?? CancellationToken.None);
+                liveHumanPromptEmitter = new ChannelHumanPromptLiveEmitter(liveHumanPromptChannel, workAttempt);
 
                 liveHumanPromptEmit = async (evt, ct) =>
                 {
@@ -5812,9 +5811,18 @@ public sealed partial class WizardIntelligenceProvider(
     private static bool IsAskHumanTool(FunctionCallContent fcc) =>
         string.Equals(fcc.Name, "ask_human", StringComparison.Ordinal);
 
-    private sealed class ChannelHumanPromptLiveEmitter(Channel<IntelligenceEvent> channel, CancellationToken promptRetirementToken) : IHumanPromptLiveEmitter
+    private sealed class ChannelHumanPromptLiveEmitter(Channel<IntelligenceEvent> channel, InferenceWorkAttempt? attempt) : IHumanPromptLiveEmitter
     {
-        public CancellationToken PromptRetirementToken { get; } = promptRetirementToken;
+        public CancellationToken PromptRetirementToken { get; } = attempt?.PromptRetirementToken ?? CancellationToken.None;
+
+        public async Task<IHumanPromptReservation> ReservePromptAsync(
+            IHumanPromptRegistry registry, CancellationToken cancellationToken)
+        {
+            // The MCP receive loop does not inherit the tool call's work scope.
+            using IDisposable? active = attempt?.Enter();
+
+            return await registry.CreateReservationAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         public ValueTask EmitAsync(IntelligenceEvent evt, CancellationToken cancellationToken) =>
             channel.Writer.WriteAsync(evt, cancellationToken);

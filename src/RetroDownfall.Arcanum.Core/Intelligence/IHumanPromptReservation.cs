@@ -1,8 +1,8 @@
 namespace RetroDownfall.Arcanum.Core.Intelligence;
 
 /// <summary>
-/// Host-owned handle for one admitted human-prompt waiter slot. Dispose releases capacity exactly once;
-/// cancellation and <see cref="IHumanPromptRegistry.TrySubmitResponse"/> must not.
+/// Host-owned handle for one admitted human-prompt waiter slot. Disposal or exact Stop of the
+/// owning inference work releases capacity exactly once.
 /// </summary>
 public interface IHumanPromptReservation : IAsyncDisposable
 {
@@ -10,8 +10,8 @@ public interface IHumanPromptReservation : IAsyncDisposable
     string PromptId { get; }
 
     /// <summary>
-    /// Waits for <see cref="IHumanPromptRegistry.TrySubmitResponse"/> or caller cancellation.
-    /// Does not release capacity; the owner must <see cref="IAsyncDisposable.DisposeAsync"/>.
+    /// Waits for <see cref="IHumanPromptRegistry.TrySubmitResponse"/>, caller cancellation, or exact
+    /// Stop. The owner must <see cref="IAsyncDisposable.DisposeAsync"/> even if the wait is cancelled.
     /// </summary>
     Task<string> WaitAsync(CancellationToken cancellationToken);
 }

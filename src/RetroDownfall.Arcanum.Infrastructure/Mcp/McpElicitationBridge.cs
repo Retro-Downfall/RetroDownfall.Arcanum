@@ -86,8 +86,8 @@ internal sealed class McpElicitationBridge(IHumanPromptRegistry humanPromptRegis
 
         try
         {
-            IHumanPromptReservation reservation = await humanPromptRegistry
-                .CreateReservationAsync(waitToken)
+            IHumanPromptReservation reservation = await emitter
+                .ReservePromptAsync(humanPromptRegistry, waitToken)
                 .ConfigureAwait(false);
 
             await using (reservation.ConfigureAwait(false))

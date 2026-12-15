@@ -15,8 +15,10 @@ using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Storage;
 using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Data;
+using RetroDownfall.Arcanum.Infrastructure.Mcp;
 using RetroDownfall.Arcanum.Secrets.Security;
 using RetroDownfall.Arcanum.Tests.Fixtures;
+using RetroDownfall.Arcanum.Tests.Mcp;
 using RetroDownfall.Arcanum.Tests.Support;
 
 namespace RetroDownfall.Arcanum.Tests.Intelligence;
@@ -582,6 +584,137 @@ public sealed partial class WizardIntelligenceProviderTests
         }
 
         Assert.Equal(1, chat.StreamingCallCount);
+    }
+
+    [SkippableFact]
+    public async Task Exact_stop_retires_McpElicitation_before_linked_cancellation_arrives()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        await using FakeElicitingMcpServer server = new();
+
+        HumanPromptRegistry prompts = new();
+
+        await using SdkMcpClientWrapper mcp = await CreateElicitationCapableClientAsync(server, prompts);
+
+        using JsonDocument schema = JsonDocument.Parse("""{"type":"object","properties":{}}""");
+
+        McpBridgeTool tool = new(FakeElicitingMcpServer.ToolName, "Asks the operator a question.", schema.RootElement,
+            mcp, toolOutputCapBytes: 65536);
+
+        ScriptingChatClient chat = new();
+
+        chat.EnqueueStreamToolCall(FakeElicitingMcpServer.ToolName, "stop-live-elicitation");
+
+        await using ArcanumWebApplicationFactory host = RecoveryHost(
+            chat, DefaultProvider(), new InMemoryOsCredentialStore(), otherTool: tool);
+
+        var previous = host.ServiceOverrides;
+
+        host.ServiceOverrides = services =>
+        {
+            previous!(services);
+            services.RemoveAll<IHumanPromptRegistry>();
+            services.AddSingleton<IHumanPromptRegistry>(prompts);
+        };
+
+        TaskCompletionSource responseCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        host.BeforeEndpoint = async (context, next) =>
+        {
+            if (context.Request.Path == "/api/intelligence/ping-stream")
+            {
+                context.Response.OnCompleted(() =>
+                {
+                    responseCompleted.TrySetResult();
+
+                    return Task.CompletedTask;
+                });
+            }
+
+            await next(context);
+        };
+
+        using HttpClient sender = host.CreateAuthenticatedClient();
+
+        using HttpClient controller = host.CreateAuthenticatedClient();
+
+        Guid session = await CreateRecoverySessionAsync(sender);
+
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(25));
+
+        CancellationToken ct = deadline.Token;
+
+        using HttpRequestMessage request = RecoveryRequest("/api/intelligence/ping-stream", RepairRequest(session));
+
+        using HttpResponseMessage original = await sender.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+
+        Assert.Equal(HttpStatusCode.OK, original.StatusCode);
+
+        Guid workId = Guid.Parse(Assert.Single(original.Headers.GetValues("X-Arcanum-Work-Id")));
+
+        using StreamReader reader = new(await original.Content.ReadAsStreamAsync(ct));
+
+        IntelligenceEvent asked = await ReadRecoveryFrameAsync(reader,
+            static frame => frame is { Type: IntelligenceEventType.ToolCall, ToolCall.Name: "ask_human" }, ct);
+
+        using JsonDocument arguments = JsonDocument.Parse(asked.ToolCall!.ArgumentsJson);
+
+        string promptId = arguments.RootElement.GetProperty("promptId").GetString()!;
+
+        Assert.Equal(1, prompts.WaiterCountForTesting);
+
+        InferenceWorkRegistry.Work work = Assert.IsType<InferenceWorkRegistry.Work>(
+            host.Services.GetRequiredService<InferenceWorkRegistry>().Find(workId));
+
+        TaskCompletionSource callbackEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        TaskCompletionSource releaseCallbacks = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using CancellationTokenRegistration held = work.StopToken.Register(() =>
+        {
+            callbackEntered.TrySetResult();
+
+            releaseCallbacks.Task.GetAwaiter().GetResult();
+        });
+
+        try
+        {
+            using HttpResponseMessage stop = await controller.PostAsync($"/api/intelligence/work/{workId:D}/stop", null, ct);
+
+            Assert.Equal(HttpStatusCode.OK, stop.StatusCode);
+
+            ApiResponse<InferenceWorkStatusDto>? acknowledgement = await stop.Content.ReadFromJsonAsync(
+                ArcanumJsonContext.Default.ApiResponseInferenceWorkStatusDto, ct);
+
+            Assert.Equal("stopRequested", acknowledgement?.Data?.State);
+
+            await callbackEntered.Task.WaitAsync(ct);
+
+            using HttpResponseMessage lateAnswer = await controller.PostAsync("/api/intelligence/human-response",
+                JsonContent.Create(new SubmitHumanResponseRequest(promptId, "42"), ArcanumJsonContext.Default.SubmitHumanResponseRequest), ct);
+
+            Assert.Equal(HttpStatusCode.NotFound, lateAnswer.StatusCode);
+
+            Assert.Contains(ErrorCodes.Intelligence.HumanPromptNotFound,
+                await lateAnswer.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+        }
+        finally
+        {
+            releaseCallbacks.TrySetResult();
+        }
+
+        Assert.Contains(ErrorCodes.Hub.InferenceStopped, await reader.ReadToEndAsync(ct), StringComparison.Ordinal);
+
+        await responseCompleted.Task.WaitAsync(ct);
+
+        Assert.Equal(0, prompts.WaiterCountForTesting);
+
+        Assert.Equal(HumanPromptRegistry.MaxConcurrentWaiters, prompts.AvailableSlotsForTesting);
+
+        Assert.Equal(1, chat.StreamingCallCount);
+
+        Assert.DoesNotContain("accept:42", server.ElicitationOutcomes);
     }
 
     [SkippableFact]

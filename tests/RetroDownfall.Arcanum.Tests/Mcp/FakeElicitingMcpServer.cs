@@ -261,7 +261,7 @@ internal sealed class FakeElicitingMcpServer : IAsyncDisposable
         while (true)
         {
             JsonObject message = await ReadMessageAsync(bound.Token)
-                ?? throw new InvalidOperationException($"The client closed the channel before answering '{id}'.");
+                ?? throw new ChannelClosedException($"The client closed the channel before answering '{id}'.");
 
             if (message["method"] is null)
             {

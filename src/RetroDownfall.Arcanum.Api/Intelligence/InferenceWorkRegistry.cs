@@ -164,11 +164,11 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
             }
         }
 
-        internal bool TryAcceptHumanResponse(Func<bool> deliver)
+        internal T AdmitHumanPromptAction<T>(Func<T> action, T refused)
         {
             lock (owner._gate)
             {
-                return Status.State is ("preparing" or "running") && deliver();
+                return Status.State is "preparing" or "running" ? action() : refused;
             }
         }
 

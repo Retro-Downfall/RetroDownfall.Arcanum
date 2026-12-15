@@ -18,7 +18,8 @@ internal sealed class NoOpSessionAttachmentStore(
     Func<Exception>? lookupFailure = null,
     Func<Guid, string, int?, SessionAttachmentRecord?>? logicalLookup = null,
     Func<Exception>? validationFailure = null,
-    SessionAttachmentRecord? persistedRecord = null) : ISessionAttachmentStore
+    SessionAttachmentRecord? persistedRecord = null,
+    Func<CancellationToken, Task>? validateReferences = null) : ISessionAttachmentStore
 {
     public SessionAttachmentForkScope BeginForkCopyScope(Guid forkSessionId) => new NoOpForkScope();
 
@@ -177,7 +178,8 @@ internal sealed class NoOpSessionAttachmentStore(
         Guid sessionId,
         IReadOnlyList<Guid> attachmentIds,
         CancellationToken cancellationToken = default) =>
-        validationFailure is null ? Task.CompletedTask : Task.FromException(validationFailure());
+        validateReferences?.Invoke(cancellationToken)
+        ?? (validationFailure is null ? Task.CompletedTask : Task.FromException(validationFailure()));
 
     public async Task<IDisposable> AcquireSessionGateAsync(
         Guid sessionId,

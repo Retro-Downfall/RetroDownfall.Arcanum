@@ -49,11 +49,16 @@ internal sealed class WorkStopWithDelayedCallbacks : IAsyncDisposable
         Assert.False(Attempt.Token.IsCancellationRequested);
     }
 
-    public async ValueTask DisposeAsync()
+    public async Task ReleaseCallbacksAsync()
     {
         _release.TrySetResult();
 
         if (Work.StopCallbacks is { } callbacks) await callbacks;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await ReleaseCallbacksAsync();
 
         await _callback.DisposeAsync();
 

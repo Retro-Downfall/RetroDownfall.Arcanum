@@ -231,6 +231,9 @@ internal static class InferenceWorkStream
                 }
             }
 
+            // Stop can close admission before its linked cancellation reaches this selection.
+            work.StopToken.ThrowIfCancellationRequested();
+
             Result<InferenceWorkMessageReceiptDto> failed = await store.FailPendingAsync(target, next.Receipt.MessageId, ct).ConfigureAwait(false);
 
             if (failed.IsFailure) return Finish(changed, failed.Error);

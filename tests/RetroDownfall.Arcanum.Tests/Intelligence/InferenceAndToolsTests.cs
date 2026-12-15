@@ -328,8 +328,10 @@ public sealed class HumanPromptRegistryTests
         Assert.Equal(0, registry.WaiterCountForTesting);
     }
 
-    [Fact]
-    public async Task Stop_refuses_a_queued_human_prompt_when_capacity_becomes_available()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Stop_refuses_a_queued_human_prompt_with_an_independent_wait_token(bool freeSlotBeforeCallbacks)
     {
         HumanPromptRegistry registry = new();
 
@@ -346,13 +348,20 @@ public sealed class HumanPromptRegistryTests
 
             using IDisposable active = work.Attempt.Enter();
 
-            Task<IHumanPromptReservation> queued = registry.CreateReservationAsync(work.Attempt.Token);
+            Task<IHumanPromptReservation> queued = registry.CreateReservationAsync(CancellationToken.None);
 
             Assert.False(queued.IsCompleted);
 
             await work.StopAsync();
 
-            await unrelated[0].DisposeAsync();
+            if (freeSlotBeforeCallbacks)
+            {
+                await unrelated[0].DisposeAsync();
+            }
+            else
+            {
+                await work.ReleaseCallbacksAsync();
+            }
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             {
@@ -363,7 +372,7 @@ public sealed class HumanPromptRegistryTests
 
             Assert.Equal("unrelated answer", await unrelated[1].WaitAsync(CancellationToken.None));
 
-            Assert.Equal(1, registry.AvailableSlotsForTesting);
+            Assert.Equal(freeSlotBeforeCallbacks ? 1 : 0, registry.AvailableSlotsForTesting);
         }
         finally
         {
