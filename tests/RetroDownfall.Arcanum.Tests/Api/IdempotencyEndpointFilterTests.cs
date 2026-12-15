@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Api.Intelligence;
 using RetroDownfall.Arcanum.Api.Intelligence.OpenAi;
@@ -12,13 +13,16 @@ using RetroDownfall.Arcanum.Api.Serialization;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Covenant;
 using RetroDownfall.Arcanum.Core.Intelligence;
+using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Intelligence.Spells;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Storage;
 using RetroDownfall.Arcanum.Core.Storage.Entities;
 using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Data;
+using RetroDownfall.Arcanum.Infrastructure.Data.Covenant;
 using RetroDownfall.Arcanum.Infrastructure.Intelligence.Spells;
+using RetroDownfall.Arcanum.Infrastructure.Repositories;
 using RetroDownfall.Arcanum.Tests.Fixtures;
 using RetroDownfall.Arcanum.Tests.Support;
 
@@ -2656,12 +2660,151 @@ public sealed class IdempotencyEndpointFilterOwnershipTests
         Assert.Null(store.Claim?.ResponseBody);
     }
 
+    [Fact]
+    public async Task Keyed_finalization_joins_admitted_message_before_persisting_replay_outcome()
+    {
+        using EvolutionScratchDatabase database = EvolutionScratchDatabase.Create();
+
+        await using (var connection = await database.OpenAsync(default))
+        {
+            await GrimoireSchemaTestInstaller.InstallAndDrainCoreAsync(connection, 64, default);
+        }
+
+        ISessionInputStore inbox = new SessionInputStore(
+            new FixtureOrdinaryConnectionFactory(database.ConnectionString), new CovenantProcessBootIdentity());
+
+        FakeClaimStore claims = new();
+
+        using ServiceProvider services = CreateServices(claims, sessionInputs: inbox);
+
+        const string route = "/api/intelligence/ping-stream";
+
+        string key = $"in-flight-correction-{Guid.NewGuid():N}";
+
+        (TestEndpointFilterInvocationContext context, CompletionTrackingResponseFeature response) =
+            CreateContext(services, key, path: route);
+
+        InferenceWorkRegistry registry = new(TimeProvider.System, NullLogger<InferenceWorkRegistry>.Instance);
+
+        InferenceWorkRegistry.Work? active = null;
+
+        await CreateFilter()(context, invocation =>
+        {
+            active = InferenceWorkEndpoints.Begin(invocation.HttpContext, registry, invocation.GetArgument<PingRequest>(0));
+
+            // The real stream writer sets this on a provider exception that escaped the iterator.
+            TurnContextGuards.MarkIdempotencyNeverCache(invocation.HttpContext);
+
+            return ValueTask.FromResult<object?>(null);
+        });
+
+        InferenceWorkRegistry.Work work = Assert.IsType<InferenceWorkRegistry.Work>(active);
+
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
+
+        CancellationToken ct = deadline.Token;
+
+        Guid messageId = Guid.NewGuid();
+
+        Task complete;
+
+        using (await work.EnterMessageOrderAsync(ct))
+        {
+            Assert.True(work.CanAcceptInput);
+
+            complete = response.CompleteAsync();
+
+            // The admission lease represents a submission that already passed its admissibility
+            // check. Let finalization reach closure (or prematurely abandon the key) before
+            // releasing the accepted write. The wait observes state, not elapsed execution time.
+            while (work.CanAcceptInput && claims.MarkAbandonedCallCount == 0)
+            {
+                await Task.Delay(1, ct);
+            }
+
+            Result<InferenceWorkMessageReceiptDto> accepted = await inbox.AcceptAsync(
+                new SessionInputTarget(work.Id, null), messageId, new CovenantDigest(new byte[32]),
+                new SessionInputPayload(new PingRequest("preserve the correction"), []), ct);
+
+            Assert.True(accepted.IsSuccess, accepted.Error.Message);
+
+            work.NotePendingInput();
+        }
+
+        await complete.WaitAsync(ct);
+
+        Assert.Equal(InferenceWorkMessageStates.Interrupted,
+            (await inbox.ReadStatusAsync(work.Id, messageId, ct)).Value?.State);
+
+        Assert.Equal(IdempotencyClaimState.Completed, claims.Claim?.State);
+
+        Assert.Equal(StatusCodes.Status409Conflict, claims.Claim?.StatusCode);
+
+        Assert.Contains(ErrorCodes.Hub.InferenceWorkSteered, claims.Claim?.ResponseBody, StringComparison.Ordinal);
+
+        Assert.Equal(0, claims.MarkAbandonedCallCount);
+    }
+
+    [Fact]
+    public async Task Keyed_stop_releases_session_with_interrupted_status_when_inbox_cannot_settle()
+    {
+        // The fresh SQLite fixture has no inbox schema. The real store returns a typed
+        // persistence failure when it attempts to hold an already accepted correction.
+        using EvolutionScratchDatabase database = EvolutionScratchDatabase.Create();
+
+        ISessionInputStore inbox = new SessionInputStore(
+            new FixtureOrdinaryConnectionFactory(database.ConnectionString), new CovenantProcessBootIdentity());
+
+        using ServiceProvider services = CreateServices(new FakeClaimStore(), sessionInputs: inbox);
+
+        (TestEndpointFilterInvocationContext context, CompletionTrackingResponseFeature response) =
+            CreateContext(services, $"unavailable-inbox-{Guid.NewGuid():N}", path: "/api/intelligence/ping-stream");
+
+        InferenceWorkRegistry registry = new(TimeProvider.System, NullLogger<InferenceWorkRegistry>.Instance);
+
+        InferenceWorkRegistry.Work? active = null;
+
+        await CreateFilter()(context, invocation =>
+        {
+            active = InferenceWorkEndpoints.Begin(invocation.HttpContext, registry, invocation.GetArgument<PingRequest>(0));
+
+            return ValueTask.FromResult<object?>(null);
+        });
+
+        InferenceWorkRegistry.Work work = Assert.IsType<InferenceWorkRegistry.Work>(active);
+
+        SessionTurnConcurrencyGate sessionGate = new();
+
+        Guid sessionId = Guid.NewGuid();
+
+        Assert.True(work.TryHoldSession(sessionGate, sessionId, out IDisposable? borrowed));
+
+        borrowed!.Dispose();
+
+        Assert.False(sessionGate.TryAcquire(sessionId, out _));
+
+        work.NotePendingInput();
+
+        Assert.Equal("stopRequested", registry.Stop(work.Id)?.State);
+
+        await response.CompleteAsync();
+
+        Assert.True(sessionGate.TryAcquire(sessionId, out IDisposable? nextLease));
+
+        nextLease!.Dispose();
+
+        Assert.Equal("interrupted", registry.Get(work.Id)?.State);
+
+        Assert.True(work.IsSettled);
+    }
+
     private static Func<EndpointFilterInvocationContext, EndpointFilterDelegate, ValueTask<object?>> CreateFilter() =>
         IdempotencyEndpointFilters.ForBoundArgument(0, ArcanumJsonContext.Default.PingRequest);
 
     private static ServiceProvider CreateServices(
         FakeClaimStore store,
-        IdempotencyLeaseTiming? timing = null)
+        IdempotencyLeaseTiming? timing = null,
+        ISessionInputStore? sessionInputs = null)
     {
         ServiceCollection services = new();
 
@@ -2677,6 +2820,11 @@ public sealed class IdempotencyEndpointFilterOwnershipTests
         if (timing is not null)
         {
             services.AddSingleton(timing);
+        }
+
+        if (sessionInputs is not null)
+        {
+            services.AddSingleton(sessionInputs);
         }
 
         return services.BuildServiceProvider();

@@ -12,6 +12,21 @@ namespace RetroDownfall.Arcanum.Api.Intelligence;
 /// <summary>Joins each attempt before admitting another one under the same work and Session owner.</summary>
 internal static class InferenceWorkStream
 {
+    internal static async IAsyncEnumerable<IntelligenceEvent> RunUnsteeredAsync(
+        HttpContext context, InferenceWorkRegistry.Work work, IArcanumIntelligenceProvider intelligence,
+        PingRequest request, CanonicalCampaignContext? campaign, InferenceAuditContext? audit,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await using InferenceWorkAttempt attempt = work.BeginAttempt(null, cancellationToken);
+
+        await using ScopedFrames frames = new(context, intelligence, request, campaign, audit, attempt);
+
+        while (await frames.MoveNextAsync().ConfigureAwait(false))
+        {
+            yield return frames.Current;
+        }
+    }
+
     internal static async IAsyncEnumerable<IntelligenceEvent> RunAsync(
         HttpContext context, InferenceWorkRegistry.Work work, IArcanumIntelligenceProvider intelligence,
         PingRequest original, CanonicalCampaignContext? campaign, InferenceAuditContext? audit,

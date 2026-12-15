@@ -244,13 +244,24 @@ internal static class InferenceExecuteWriter
 
             TimeSpan interval = heartbeatInterval ?? ResolveHeartbeatInterval(services);
 
-            IAsyncEnumerable<IntelligenceEvent> frames = work is not null
-                && !request.ForwardClientTools && !InferenceContextBuilder.HasStatelessMessages(request)
+            IAsyncEnumerable<IntelligenceEvent> frames;
+
+            if (work is null)
+            {
+                frames = intelligence.StreamPromptAsync(
+                    request, ArcanumInvocationContexts.ForTurn(httpContext, request, campaign), ct, auditContext);
+            }
+            else if (work.SupportsMessages && !request.ForwardClientTools && !InferenceContextBuilder.HasStatelessMessages(request)
                 && services?.GetService<ISessionInputStore>() is { } inputs
-                && services.GetService<InferenceWorkMessagePreparation>() is { } messagePreparation
-                    ? InferenceWorkStream.RunAsync(httpContext, work, intelligence, request, campaign, auditContext,
-                        inputs, messagePreparation, ct)
-                    : intelligence.StreamPromptAsync(request, ArcanumInvocationContexts.ForTurn(httpContext, request, campaign), ct, auditContext);
+                && services.GetService<InferenceWorkMessagePreparation>() is { } messagePreparation)
+            {
+                frames = InferenceWorkStream.RunAsync(
+                    httpContext, work, intelligence, request, campaign, auditContext, inputs, messagePreparation, ct);
+            }
+            else
+            {
+                frames = InferenceWorkStream.RunUnsteeredAsync(httpContext, work, intelligence, request, campaign, auditContext, ct);
+            }
 
             await foreach (IntelligenceEvent? tick in WithHeartbeats(frames, interval, ct).ConfigureAwait(false))
             {
@@ -399,6 +410,15 @@ internal static class InferenceExecuteWriter
                 return;
             }
 
+            work?.SealOutcome("failed");
+
+            if (operatorStop.IsCancellationRequested)
+            {
+                if (!transportToken.IsCancellationRequested) await InferenceWorkEndpoints.WriteStoppedAsync(httpContext).ConfigureAwait(false);
+
+                return;
+            }
+
             logger.LogError(
                 "Stream inference failed with exception type {ExceptionType} (responseStarted={ResponseStarted}, trace={TraceId}).",
                 failure.GetType().FullName,
@@ -450,6 +470,15 @@ internal static class InferenceExecuteWriter
         }
         catch (Exception ex)
         {
+            work?.SealOutcome("failed");
+
+            if (operatorStop.IsCancellationRequested)
+            {
+                if (!transportToken.IsCancellationRequested) await InferenceWorkEndpoints.WriteStoppedAsync(httpContext).ConfigureAwait(false);
+
+                return;
+            }
+
             logger.LogError(
                 "Stream inference failed with exception type {ExceptionType} (responseStarted={ResponseStarted}, trace={TraceId}).",
                 ex.GetType().FullName,

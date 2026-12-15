@@ -18,13 +18,13 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
     private readonly Queue<Guid> _settled = new();
 
-    internal Work Begin(PingRequest request)
+    internal Work Begin(PingRequest request, bool supportsMessages = true, Guid? submissionId = null)
     {
         lock (_gate)
         {
             Guid id = Guid.NewGuid();
 
-            Work work = new(this, new InferenceWorkStatusDto(id, null, clock.GetUtcNow(), "preparing"), request);
+            Work work = new(this, new InferenceWorkStatusDto(id, null, clock.GetUtcNow(), "preparing", submissionId), request, supportsMessages);
 
             _work.Add(id, work);
 
@@ -80,7 +80,7 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
         }
     }
 
-    internal sealed class Work(InferenceWorkRegistry owner, InferenceWorkStatusDto status, PingRequest request)
+    internal sealed class Work(InferenceWorkRegistry owner, InferenceWorkStatusDto status, PingRequest request, bool supportsMessages)
     {
         private string _terminalState = "interrupted";
 
@@ -116,13 +116,15 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
             }
         }
 
+        internal bool SupportsMessages { get; } = supportsMessages;
+
         internal bool CanAcceptInput
         {
             get
             {
                 lock (owner._gate)
                 {
-                    return !_admissionClosed && Status.State is ("preparing" or "running")
+                    return SupportsMessages && !_admissionClosed && Status.State is ("preparing" or "running")
                         && !Request.ForwardClientTools && !InferenceContextBuilder.HasStatelessMessages(Request);
                 }
             }
@@ -153,7 +155,7 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
                 _waiting = true;
 
-                _attempt?.RequestSteering();
+                if (Status.State is "preparing" or "running") _attempt?.RequestSteering();
             }
         }
 
@@ -166,6 +168,8 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
         {
             lock (owner._gate)
             {
+                StopToken.ThrowIfCancellationRequested();
+
                 cancellationToken.ThrowIfCancellationRequested();
 
                 InferenceWorkAttempt attempt = new(this, input, cancellationToken);
@@ -276,7 +280,7 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
             }
         }
 
-        internal async Task SettleAsync()
+        internal async Task SettleAsync(bool inboxSettled = true)
         {
             Task? callbacks;
 
@@ -290,6 +294,8 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
                 {
                     Status = Status with { State = "settling" };
                 }
+
+                if (!inboxSettled) _terminalState = "interrupted";
 
                 callbacks = StopCallbacks;
             }

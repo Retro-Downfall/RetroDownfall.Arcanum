@@ -2,6 +2,10 @@ using System.Diagnostics;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Primitives;
+using RetroDownfall.Arcanum.Api.Primitives;
 using RetroDownfall.Arcanum.Api.Security;
 using RetroDownfall.Arcanum.Api.Serialization;
 using RetroDownfall.Arcanum.Api.Streaming;
@@ -16,6 +20,9 @@ internal static class InferenceWorkEndpoints
 {
     internal static readonly Error Stopped =
         new(ErrorCodes.Hub.InferenceStopped, "The inference was stopped by the operator.");
+
+    internal static readonly Error NotFound =
+        new(ErrorCodes.Hub.InferenceWorkNotFound, "No inference work matches that identifier.");
 
     internal static void MapInferenceWorkEndpoints(this RouteGroupBuilder group)
     {
@@ -37,9 +44,15 @@ internal static class InferenceWorkEndpoints
         group.MapInferenceWorkMessages();
     }
 
-    internal static InferenceWorkRegistry.Work Begin(HttpContext context, InferenceWorkRegistry registry, PingRequest request)
+    internal static InferenceWorkRegistry.Work Begin(
+        HttpContext context, InferenceWorkRegistry registry, PingRequest request, bool supportsMessages = true)
     {
-        InferenceWorkRegistry.Work work = registry.Begin(request);
+        StringValues submission = context.Request.Headers[ArcanumApiHeaders.InferenceSubmissionId];
+
+        Guid? submissionId = submission.Count == 1 && Guid.TryParseExact(submission[0], "D", out Guid id) && id != Guid.Empty
+            ? id : null;
+
+        InferenceWorkRegistry.Work work = registry.Begin(request, supportsMessages, submissionId);
 
         context.Features.Set(work);
 
@@ -49,13 +62,152 @@ internal static class InferenceWorkEndpoints
         {
             context.Response.OnCompleted(async () =>
             {
-                await InferenceWorkMessages.SettleInboxAsync(work, context).ConfigureAwait(false);
+                bool inboxSettled = false;
 
-                await work.SettleAsync().ConfigureAwait(false);
+                try
+                {
+                    inboxSettled = await InferenceWorkMessages.SettleInboxAsync(work, context).ConfigureAwait(false);
+                }
+                finally
+                {
+                    await work.SettleAsync(inboxSettled).ConfigureAwait(false);
+                }
             });
         }
 
         return work;
+    }
+
+    internal static CancellationTokenSource LinkPreparation(
+        HttpContext context, InferenceWorkRegistry.Work work, CancellationToken requestCancellation) =>
+        CancellationTokenSource.CreateLinkedTokenSource(
+            requestCancellation,
+            work.StopToken,
+            TurnIdempotencyAmbient.OwnershipLostToken,
+            context.RequestServices.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None);
+
+    internal static async Task<IResult> ExecuteBufferedAsync(
+        HttpContext context, InferenceWorkRegistry registry, PingRequest submission,
+        IArcanumIntelligenceProvider intelligence, CancellationToken cancellationToken,
+        Func<CancellationToken, Task<(Result<CanonicalPingTurn> Turn, int? RefusalStatus)>> prepare,
+        InferenceAuditContext? audit = null)
+    {
+        InferenceWorkRegistry.Work work = Begin(context, registry, submission, supportsMessages: false);
+
+        using CancellationTokenSource execution = LinkPreparation(context, work, cancellationToken);
+
+        Result<PromptTurnResult> turn;
+
+        int? refusalStatus = null;
+
+        try
+        {
+            (Result<CanonicalPingTurn> resolved, refusalStatus) = await prepare(execution.Token).ConfigureAwait(false);
+
+            work.StopToken.ThrowIfCancellationRequested();
+
+            execution.Token.ThrowIfCancellationRequested();
+
+            if (resolved.IsFailure)
+            {
+                turn = resolved.Error;
+            }
+            else
+            {
+                CanonicalPingTurn canonical = resolved.Value;
+
+                work.MarkRunning(canonical.Request);
+
+                await using InferenceWorkAttempt attempt = work.BeginAttempt(null, execution.Token);
+
+                using IDisposable active = attempt.Enter();
+
+                turn = await intelligence.ExecutePromptAsync(canonical.Request,
+                    ArcanumInvocationContexts.ForTurn(context, canonical.Request, canonical.Campaign), attempt.Token, audit)
+                    .ConfigureAwait(false);
+            }
+
+            work.SealOutcome(turn.IsSuccess ? "completed" : "failed");
+
+            work.StopToken.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (work.StopToken.IsCancellationRequested)
+        {
+            turn = Stopped;
+
+            refusalStatus = null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            work.SealOutcome("failed");
+
+            throw;
+        }
+
+        Result<PromptResponseDto> result = turn.IsFailure ? turn.Error : PromptResponseDto.From(turn.Value);
+
+        return Results.Json(ApiResponse<PromptResponseDto>.FromResult(result, TraceId(context)),
+            ArcanumJsonContext.Default.ApiResponsePromptResponseDto,
+            statusCode: result.IsSuccess ? StatusCodes.Status200OK : refusalStatus ?? ArcanumErrorMapper.ResolveStatusCode(result.Error.Code));
+    }
+
+    internal static async Task ExecuteAuthoredStreamAsync(
+        HttpContext context, InferenceWorkRegistry registry, PingRequest submission,
+        IArcanumIntelligenceProvider intelligence,
+        Func<CancellationToken, Task<(Result<CanonicalPingTurn> Turn, int? RefusalStatus)>> prepare)
+    {
+        InferenceWorkRegistry.Work work = Begin(context, registry, submission, supportsMessages: false);
+
+        Result<CanonicalPingTurn> resolved;
+
+        using (CancellationTokenSource preparation = LinkPreparation(context, work, context.RequestAborted))
+        {
+            try
+            {
+                int? refusalStatus;
+
+                (resolved, refusalStatus) = await prepare(preparation.Token).ConfigureAwait(false);
+
+                work.StopToken.ThrowIfCancellationRequested();
+
+                preparation.Token.ThrowIfCancellationRequested();
+
+                if (resolved.IsFailure)
+                {
+                    work.SealOutcome("failed");
+
+                    work.StopToken.ThrowIfCancellationRequested();
+
+                    context.Response.StatusCode = refusalStatus ?? ArcanumErrorMapper.ResolveStatusCode(resolved.Error.Code);
+
+                    await context.Response.WriteAsJsonAsync(
+                        ApiResponse<string>.FromResult(Result<string>.Failure(resolved.Error), TraceId(context)),
+                        ArcanumJsonContext.Default.ApiResponseString,
+                        cancellationToken: context.RequestAborted).ConfigureAwait(false);
+
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (work.StopToken.IsCancellationRequested)
+            {
+                await WriteStoppedAsync(context).ConfigureAwait(false);
+
+                return;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                work.SealOutcome("failed");
+
+                throw;
+            }
+        }
+
+        CanonicalPingTurn canonical = resolved.Value;
+
+        work.MarkRunning(canonical.Request);
+
+        await InferenceExecuteWriter.WriteStreamAsync(
+            context, intelligence, canonical.Request, context.RequestAborted, campaign: canonical.Campaign).ConfigureAwait(false);
     }
 
     internal static async Task WriteStoppedAsync(HttpContext context)
@@ -108,7 +260,7 @@ internal static class InferenceWorkEndpoints
         Result<InferenceWorkStatusDto> result = status is not null
             ? Result<InferenceWorkStatusDto>.Success(status)
             : Result<InferenceWorkStatusDto>.Failure(
-                new Error(ErrorCodes.Hub.InferenceWorkNotFound, "No inference work matches that identifier."));
+                NotFound);
 
         return Results.Json(
             ApiResponse<InferenceWorkStatusDto>.FromResult(result, TraceId(context)),

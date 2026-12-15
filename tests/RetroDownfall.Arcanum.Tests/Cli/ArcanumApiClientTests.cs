@@ -1656,6 +1656,44 @@ public sealed class ArcanumApiClientTests
     }
 
     [Fact]
+    public async Task GetInferenceWorkMessageDraftAsync_reads_the_exact_held_message()
+    {
+        Guid workId = Guid.Parse("995ff857-814e-4b72-b583-96b1f8f297ed");
+
+        Guid messageId = Guid.Parse("4f6c90ab-914b-41ab-b739-a4f0e95179b4");
+
+        const string prompt = "Keep this correction for later.";
+
+        InferenceWorkMessageReceiptDto receipt = new(workId, messageId, 7, InferenceWorkMessageStates.Held);
+
+        InferenceWorkMessageDraftDto draft = new(receipt, new SessionInputPayload(new PingRequest(prompt), []));
+
+        RecordingHandler handler = new(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(
+                new ApiResponse<InferenceWorkMessageDraftDto>(draft, true, null),
+                ArcanumJsonContext.Default.ApiResponseInferenceWorkMessageDraftDto)),
+        });
+
+        ArcanumApiClient client = CreateClient(handler, apiKey: "test-key");
+
+        Result<InferenceWorkMessageDraftDto> result = await client.GetInferenceWorkMessageDraftAsync(
+            workId, messageId, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+
+        Assert.Equal(receipt, result.Value.Receipt);
+
+        Assert.Equal(prompt, result.Value.Payload.Input.Prompt);
+
+        HttpRequestMessage request = Assert.Single(handler.Requests);
+
+        Assert.Equal(HttpMethod.Get, request.Method);
+
+        Assert.Equal($"/api/intelligence/work/{workId:D}/messages/{messageId:D}/draft", request.RequestUri!.AbsolutePath);
+    }
+
+    [Fact]
     public async Task GetSessionAttachmentsAsync_deserializes_bound_rows()
     {
         Guid attachmentId = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");

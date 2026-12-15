@@ -192,6 +192,8 @@ The bottom row shows the hints for the focused region that fit, most important f
 
 During an active turn, Enter sends ordinary composer text and staged attachments to that exact turn. The composer clears after Arcanum acknowledges the same draft. A refused or unconfirmed send keeps the text and attachments. Press Enter again on an unconfirmed draft to retry the same message and attachment snapshot.
 
+Command Center targets the host work ID returned by native chat. Stop acknowledgement means cancellation was requested. The host owns the turn until its Session and message receipts settle. Automation clients can discover the same work while preparation is blocked through the authenticated native work API, using a submission UUID for correlation and the returned work UUID for control. See the API reference's native inference work control contract.
+
 ### The model drop-down
 
 `/model <name>` needs you to know the model id before you can type it. That is fine for models you wrote into `arcanum.json` yourself, but a Familiar's catalogue belongs to the vendor and changes without a configuration edit, so Command Center also carries a model control in the header.

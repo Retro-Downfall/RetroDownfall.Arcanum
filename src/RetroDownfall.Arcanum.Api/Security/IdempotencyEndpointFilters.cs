@@ -979,8 +979,16 @@ public static class IdempotencyEndpointFilters
                 return;
             }
 
+            InferenceWorkRegistry.Work? work = httpContext.Features.Get<InferenceWorkRegistry.Work>();
+
+            bool inboxSettled = false;
+
             try
             {
+                work?.CloseInputAdmission("interrupted");
+
+                inboxSettled = work is null || await InferenceWorkMessages.SettleInboxAsync(work, httpContext).ConfigureAwait(false);
+
                 _executionLifetime.Cancel();
 
                 try
@@ -998,9 +1006,7 @@ public static class IdempotencyEndpointFilters
                         ex.GetType().Name);
                 }
 
-                if (responseCompleted
-                    || httpContext.Features.Get<InferenceWorkRegistry.Work>() is { } workToReplay
-                        && (workToReplay.StopToken.IsCancellationRequested || workToReplay.HadInput))
+                if (responseCompleted || work is not null && (work.StopToken.IsCancellationRequested || work.HadInput))
                 {
                     await PersistClaimAsync(httpContext, claimStore, claimId, ownerId, teeStream, logger)
                         .ConfigureAwait(false);
@@ -1030,12 +1036,7 @@ public static class IdempotencyEndpointFilters
 
                 try
                 {
-                    if (httpContext.Features.Get<InferenceWorkRegistry.Work>() is { } work)
-                    {
-                        await InferenceWorkMessages.SettleInboxAsync(work, httpContext).ConfigureAwait(false);
-
-                        await work.SettleAsync().ConfigureAwait(false);
-                    }
+                    if (work is not null) await work.SettleAsync(inboxSettled).ConfigureAwait(false);
                 }
                 finally
                 {
