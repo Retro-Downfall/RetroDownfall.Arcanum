@@ -7,6 +7,7 @@ using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Storage;
 using RetroDownfall.Arcanum.Infrastructure.Hosting;
+using RetroDownfall.Arcanum.Tests.Fixtures;
 using RetroDownfall.Arcanum.Tests.Support;
 using MeAiChatMessage = Microsoft.Extensions.AI.ChatMessage;
 
@@ -246,6 +247,65 @@ public sealed partial class WizardIntelligenceProviderTests
         (Guid _, InferenceRunStatus status) = Assert.Single(runs.CompletedRuns);
 
         Assert.Equal(InferenceRunStatus.Abandoned, status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Accepted_stop_settles_the_run_as_abandoned_before_linked_cancellation_arrives(bool streaming)
+    {
+        await using WorkStopWithDelayedCallbacks work = new();
+
+        using IDisposable active = work.Attempt.Enter();
+
+        ScriptingChatClient chat = new();
+
+        chat.EnqueueBufferedResponder(async _ =>
+        {
+            await work.StopAsync();
+
+            work.Work.StopToken.ThrowIfCancellationRequested();
+
+            return new ChatResponse(new MeAiChatMessage(ChatRole.Assistant, "unexpected answer"));
+        });
+
+        async IAsyncEnumerable<ChatResponseUpdate> StreamThenStop()
+        {
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "partial answer");
+
+            await work.StopAsync();
+
+            work.Work.StopToken.ThrowIfCancellationRequested();
+        }
+
+        chat.EnqueueStreamResponder(_ => StreamThenStop());
+
+        RecordingTurnRunWriter runs = new();
+
+        WizardIntelligenceProvider wizard = CreateWizard(chat, turnRunWriter: runs);
+
+        PingRequest request = BaseRequest() with { Prompt = "cancel", SkipSpellRouting = true, DisableMcpTools = true };
+
+        Exception? failure = await Record.ExceptionAsync(async () =>
+        {
+            if (streaming)
+            {
+                await foreach (IntelligenceEvent _ in wizard.StreamPromptAsync(
+                    request, InvocationContexts.AttendedSession(), work.Attempt.Token))
+                {
+                }
+            }
+            else
+            {
+                await wizard.ExecutePromptAsync(request, InvocationContexts.AttendedSession(), work.Attempt.Token);
+            }
+        });
+
+        (Guid _, InferenceRunStatus status) = Assert.Single(runs.CompletedRuns);
+
+        Assert.Equal(InferenceRunStatus.Abandoned, status);
+
+        Assert.IsAssignableFrom<OperationCanceledException>(failure);
     }
 
     /// <summary>

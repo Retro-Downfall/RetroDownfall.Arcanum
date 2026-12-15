@@ -358,6 +358,8 @@ public sealed partial class ModelCallExecutor : IModelCallExecutor
 
             try
             {
+                InferenceWorkAttempt.ThrowIfDispatchCancelled(providerToken);
+
                 if (observation is not null) observation.Stage = FailureOrigin.ModelInvocation;
 
                 if (context?.GuildBinding is GuildProviderCallBinding guild)
@@ -439,7 +441,7 @@ public sealed partial class ModelCallExecutor : IModelCallExecutor
         {
             throw;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(cancellationToken))
         {
             throw;
         }
@@ -593,6 +595,8 @@ public sealed partial class ModelCallExecutor : IModelCallExecutor
 
         try
         {
+            InferenceWorkAttempt.ThrowIfDispatchCancelled(providerToken);
+
             if (observation is not null) observation.Stage = FailureOrigin.ModelInvocation;
 
             await using IAsyncEnumerator<ChatResponseUpdate> stream = chatClient.GetStreamingResponseAsync(
@@ -802,6 +806,8 @@ public sealed partial class ModelCallExecutor : IModelCallExecutor
 
         try
         {
+            InferenceWorkAttempt.ThrowIfDispatchCancelled(ct);
+
             if (observation is not null) observation.Stage = FailureOrigin.ModelInvocation;
 
             return (await stream.MoveNextAsync().ConfigureAwait(false), null);

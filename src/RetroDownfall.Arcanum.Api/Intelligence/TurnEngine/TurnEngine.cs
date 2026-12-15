@@ -96,6 +96,8 @@ internal sealed class TurnEngine(
             }
         }
 
+        TurnCanceledException.ThrowIfRequested(InferenceWorkAttempt.OperatorStopToken);
+
         TurnCanceledException.ThrowIfRequested(executionToken);
     }
 
@@ -143,7 +145,7 @@ internal sealed class TurnEngine(
         {
             throw;
         }
-        catch (OperationCanceledException) when (executionToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(executionToken))
         {
             if (!emitter.TerminalEmitted)
             {

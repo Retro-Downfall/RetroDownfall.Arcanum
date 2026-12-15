@@ -167,15 +167,34 @@ public sealed class InferenceWorkControlTests
     }
 
     [SkippableTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Buffered_work_is_discoverable_and_stoppable_while_inference_is_blocked(bool keyed)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Buffered_work_is_discoverable_and_stoppable_while_inference_is_blocked(bool keyed, bool cleanupFault)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
-        HeldInference inference = new();
+        HeldInference inference = new() { ThrowOnCancellationCleanup = cleanupFault };
+
+        TaskCompletionSource responseCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await using ArcanumWebApplicationFactory factory = CreateFactory(inference);
+
+        factory.BeforeEndpoint = async (context, next) =>
+        {
+            if (context.Request.Path == "/api/intelligence/ping")
+            {
+                context.Response.OnCompleted(() =>
+                {
+                    responseCompleted.TrySetResult();
+
+                    return Task.CompletedTask;
+                });
+            }
+
+            await next(context);
+        };
 
         using HttpClient sender = factory.CreateAuthenticatedClient();
 
@@ -233,6 +252,8 @@ public sealed class InferenceWorkControlTests
             Assert.Contains("Hub.InferenceStopped", await stopped.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
 
             Assert.Equal(work.WorkId, Guid.Parse(Assert.Single(stopped.Headers.GetValues("X-Arcanum-Work-Id"))));
+
+            await responseCompleted.Task.WaitAsync(ct);
 
             if (keyed)
             {
@@ -567,6 +588,8 @@ public sealed class InferenceWorkControlTests
 
         public bool ThrowOnRelease { get; init; }
 
+        public bool ThrowOnCancellationCleanup { get; init; }
+
         public TaskCompletionSource DispatchStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public TaskCompletionSource CancellationObserved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -598,6 +621,11 @@ public sealed class InferenceWorkControlTests
                 if (cancellationToken.IsCancellationRequested) CancellationObserved.TrySetResult();
 
                 await AllowSettlement.Task;
+
+                if (ThrowOnCancellationCleanup && cancellationToken.IsCancellationRequested)
+                {
+                    throw new IOException("Test provider cleanup failed after cancellation.");
+                }
             }
         }
 

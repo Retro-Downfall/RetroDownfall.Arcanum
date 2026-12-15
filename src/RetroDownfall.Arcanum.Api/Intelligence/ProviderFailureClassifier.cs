@@ -22,12 +22,12 @@ internal static class ProviderFailureClassifier
     /// </remarks>
     internal static bool IsConnectivityFailure(Exception ex, CancellationToken callerToken)
     {
-        if (ex is HttpRequestException or System.Net.Sockets.SocketException)
+        if (InferenceWorkAttempt.IsCancellationRequested(callerToken))
         {
-            return true;
+            return false;
         }
 
-        if (ex is TaskCanceledException { InnerException: TimeoutException })
+        if (ex is HttpRequestException or System.Net.Sockets.SocketException or OperationCanceledException)
         {
             return true;
         }
@@ -43,11 +43,6 @@ internal static class ProviderFailureClassifier
                 is FamiliarProcessFailure.NotInstalled
                 or FamiliarProcessFailure.StartFailed
                 or FamiliarProcessFailure.TimedOut;
-        }
-
-        if (ex is OperationCanceledException)
-        {
-            return !callerToken.IsCancellationRequested;
         }
 
         if (ex is ClientResultException clientResultEx)

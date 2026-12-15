@@ -131,17 +131,17 @@ internal static class InferenceWorkEndpoints
 
             work.StopToken.ThrowIfCancellationRequested();
         }
-        catch (OperationCanceledException) when (work.StopToken.IsCancellationRequested)
+        catch (Exception exception) when (exception is not OperationCanceledException || work.StopToken.IsCancellationRequested)
         {
+            // Seal an ordinary failure against Stop under the registry gate. If Stop won before
+            // teardown faulted, the original request and keyed replay both report that outcome.
+            if (exception is not OperationCanceledException) work.SealOutcome("failed");
+
+            if (!work.StopToken.IsCancellationRequested) throw;
+
             turn = Stopped;
 
             refusalStatus = null;
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            work.SealOutcome("failed");
-
-            throw;
         }
 
         Result<PromptResponseDto> result = turn.IsFailure ? turn.Error : PromptResponseDto.From(turn.Value);

@@ -92,6 +92,65 @@ public sealed class WizardIntelligenceProviderFallbackTests : IAsyncLifetime
         Assert.True(tracker.IsHealthy(providerB.Name));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Accepted_stop_during_resolution_does_not_mark_provider_unhealthy_or_fall_back(bool streaming)
+    {
+        await using WorkStopWithDelayedCallbacks work = new();
+
+        using IDisposable active = work.Attempt.Enter();
+
+        ProviderSettings providerA = MakeProvider("provider-a");
+
+        ProviderSettings providerB = MakeProvider("provider-b");
+
+        RecordingChatClientFactory factory = new();
+
+        factory.CandidateResolvers[providerA.Name] = () =>
+        {
+            work.StopAsync().GetAwaiter().GetResult();
+
+            throw streaming
+                ? new TaskCanceledException("provider timed out while resolving", new TimeoutException())
+                : new HttpRequestException("provider transport failed while resolving");
+        };
+
+        ScriptingChatClient fallback = new();
+
+        fallback.EnqueueText("unexpected fallback");
+
+        fallback.EnqueueStreamTokens("unexpected fallback");
+
+        factory.CandidateResolvers[providerB.Name] = () => MakeLease(fallback, providerB);
+
+        ProviderHealthTracker tracker = CreateTracker(healthFailureThreshold: 1);
+
+        WizardIntelligenceProvider wizard = CreateWizard(factory, tracker, providerA, providerB);
+
+        Exception? failure = await Record.ExceptionAsync(async () =>
+        {
+            if (streaming)
+            {
+                await foreach (IntelligenceEvent _ in wizard.StreamPromptAsync(
+                    BaseRequest(), InvocationContexts.AttendedSession(), work.Attempt.Token))
+                {
+                }
+            }
+            else
+            {
+                await wizard.ExecutePromptAsync(
+                    BaseRequest(), InvocationContexts.AttendedSession(), work.Attempt.Token);
+            }
+        });
+
+        Assert.Equal([providerA.Name], factory.CandidateCallOrder);
+
+        Assert.True(tracker.IsHealthy(providerA.Name));
+
+        Assert.IsAssignableFrom<OperationCanceledException>(failure);
+    }
+
     [Fact]
     public async Task ExecutePromptAsync_reports_the_successful_lease_model_after_fallback()
     {

@@ -874,12 +874,14 @@ public sealed partial class WizardIntelligenceProvider(
                     {
                         throw;
                     }
-                    catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+                    catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(callerToken))
                     {
                         throw;
                     }
                     catch (Exception ex)
                     {
+                        InferenceWorkAttempt.OperatorStopToken.ThrowIfCancellationRequested();
+
                         // Only mark the provider unhealthy for a genuine connectivity failure — matching
                         // the inference-failure handling below (attempt.IsConnectivityFailure). A lease
                         // construction error can also be a local misconfiguration or transient overload,
@@ -969,7 +971,7 @@ public sealed partial class WizardIntelligenceProvider(
         }
         finally
         {
-            await ResolveDeferredTurnAsync(seed, !callerToken.IsCancellationRequested && lastFailure.IsFailure ? lastFailure.Error : null).ConfigureAwait(false);
+            await ResolveDeferredTurnAsync(seed, !InferenceWorkAttempt.IsCancellationRequested(callerToken) && lastFailure.IsFailure ? lastFailure.Error : null).ConfigureAwait(false);
         }
 
         return lastFailure;
@@ -1051,7 +1053,7 @@ public sealed partial class WizardIntelligenceProvider(
         {
             throw;
         }
-        catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(callerToken))
         {
             throw;
         }
@@ -1241,7 +1243,7 @@ public sealed partial class WizardIntelligenceProvider(
                     {
                         throw;
                     }
-                    catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+                    catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(callerToken))
                     {
                         throw;
                     }
@@ -1342,7 +1344,7 @@ public sealed partial class WizardIntelligenceProvider(
                     {
                         throw;
                     }
-                    catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+                    catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(callerToken))
                     {
                         throw;
                     }
@@ -1356,6 +1358,8 @@ public sealed partial class WizardIntelligenceProvider(
 
                 if (leaseBuildFailure is not null)
                 {
+                    InferenceWorkAttempt.OperatorStopToken.ThrowIfCancellationRequested();
+
                     // Only mark the provider unhealthy for a genuine connectivity failure — a local
                     // misconfiguration or transient overload does not mean the provider itself is down.
                     bool buildFailureIsConnectivity = chatClientFactory is not ChatClientFactory
@@ -1412,7 +1416,7 @@ public sealed partial class WizardIntelligenceProvider(
                 {
                     throw;
                 }
-                catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(callerToken))
                 {
                     throw;
                 }
@@ -1505,7 +1509,7 @@ public sealed partial class WizardIntelligenceProvider(
                     {
                         throw;
                     }
-                    catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+                    catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(callerToken))
                     {
                         throw;
                     }
@@ -1616,7 +1620,7 @@ public sealed partial class WizardIntelligenceProvider(
                     {
                         throw;
                     }
-                    catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+                    catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(callerToken))
                     {
                         throw;
                     }
@@ -1812,7 +1816,7 @@ public sealed partial class WizardIntelligenceProvider(
                 {
                     throw;
                 }
-                catch (OperationCanceledException) when (callerToken.IsCancellationRequested || inferenceToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(callerToken) || inferenceToken.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -2002,7 +2006,7 @@ public sealed partial class WizardIntelligenceProvider(
                     {
                         RecordTerminal(new Error(ErrorCodes.Hub.InferenceWorkSteered, "This attempt was interrupted by a correction."));
                     }
-                    else if (callerToken.IsCancellationRequested && CanSaveRecovery())
+                    else if (InferenceWorkAttempt.IsCancellationRequested(callerToken) && CanSaveRecovery())
                     {
                         var progress = await ReadSessionRecoveryProgressAsync(grimoireTurn.ClaimLease!).ConfigureAwait(false);
 
@@ -3920,7 +3924,7 @@ public sealed partial class WizardIntelligenceProvider(
                                 {
                                     throw;
                                 }
-                                catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+                                catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(callerToken))
                                 {
                                     // Filtered on the caller's token, as ModelCallExecutor's buffered path
                                     // is: a provider timeout surfaces as a cancellation while the caller is
@@ -5570,7 +5574,7 @@ public sealed partial class WizardIntelligenceProvider(
                 InferenceRunStatus completionStatus =
                     streamAccountingStatus != InferenceRunStatus.Completed
                     && !failureReported
-                    && (callerToken.IsCancellationRequested || inferenceToken.IsCancellationRequested)
+                    && (InferenceWorkAttempt.IsCancellationRequested(callerToken) || inferenceToken.IsCancellationRequested)
                         ? InferenceRunStatus.Abandoned
                         : streamAccountingStatus;
 

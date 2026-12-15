@@ -609,7 +609,7 @@ public sealed class ToolExecutionPipeline(
                     metricToolName,
                     ResolveInvocationOutcome(isRegisteredTool, wardedExecution.Denied, wardedExecution.Failed));
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(cancellationToken))
             {
                 // Only the caller's cancellation propagates. A cancellation the caller did not ask
                 // for — a tool's own timeout surfacing as TaskCanceledException — is a tool failure
@@ -1666,6 +1666,8 @@ public sealed class ToolExecutionPipeline(
                 liveWardEmit)
             .ConfigureAwait(false);
 
+        InferenceWorkAttempt.ThrowIfDispatchCancelled(cancellationToken);
+
         if ((turnContext.GuildTools ?? GuildToolInvocationAmbient.Current) is { } guildContext)
         {
             AIFunction? function = ResolveRegisteredFunction(chatOptions, fcc.Name);
@@ -2034,7 +2036,7 @@ public sealed class ToolExecutionPipeline(
 
         if (recovery is not null)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            InferenceWorkAttempt.ThrowIfDispatchCancelled(cancellationToken);
 
             var admitted = await recovery.AdmitOrRecoverAsync(cancellationToken).ConfigureAwait(false);
 
@@ -2112,6 +2114,17 @@ public sealed class ToolExecutionPipeline(
         using IDisposable? workspaceScope = workspaceCall is not null
             ? PersistedToolInvocationAmbient.Begin(persisted! with { WorkspaceMutation = workspaceCall })
             : null;
+
+        try
+        {
+            InferenceWorkAttempt.ThrowIfDispatchCancelled(cancellationToken);
+        }
+        catch (OperationCanceledException) when (recovery is { AdmittedForDispatch: true })
+        {
+            await recovery.ReleaseUndispatchedAsync(CancellationToken.None).ConfigureAwait(false);
+
+            throw;
+        }
 
         object? rawResult;
 

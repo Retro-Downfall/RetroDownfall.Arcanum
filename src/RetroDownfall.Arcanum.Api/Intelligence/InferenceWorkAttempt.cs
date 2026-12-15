@@ -8,6 +8,8 @@ internal sealed class InferenceWorkAttempt : IAsyncDisposable
 {
     private static readonly AsyncLocal<InferenceWorkAttempt?> Ambient = new();
 
+    private readonly CancellationToken _operatorStopToken;
+
     private readonly CancellationTokenSource _execution;
 
     private readonly CancellationTokenSource _promptRetirement = new();
@@ -38,6 +40,8 @@ internal sealed class InferenceWorkAttempt : IAsyncDisposable
     {
         Work = work;
 
+        _operatorStopToken = work.StopToken;
+
         Input = input;
 
         _hasExplicitContext = input?.Payload?.Input is
@@ -50,6 +54,19 @@ internal sealed class InferenceWorkAttempt : IAsyncDisposable
     }
 
     internal static InferenceWorkAttempt? Current => Ambient.Value;
+
+    internal static CancellationToken OperatorStopToken => Current?._operatorStopToken ?? CancellationToken.None;
+
+    internal static bool IsCancellationRequested(CancellationToken token) =>
+        token.IsCancellationRequested || OperatorStopToken.IsCancellationRequested;
+
+    internal static void ThrowIfDispatchCancelled(CancellationToken token)
+    {
+        // The work token is signalled when Stop is accepted. Its linked callbacks can run later.
+        OperatorStopToken.ThrowIfCancellationRequested();
+
+        token.ThrowIfCancellationRequested();
+    }
 
     internal InferenceWorkRegistry.Work Work { get; }
 
@@ -124,6 +141,8 @@ internal sealed class InferenceWorkAttempt : IAsyncDisposable
     {
         lock (_gate)
         {
+            _operatorStopToken.ThrowIfCancellationRequested();
+
             Token.ThrowIfCancellationRequested();
 
             _toolActive = true;
