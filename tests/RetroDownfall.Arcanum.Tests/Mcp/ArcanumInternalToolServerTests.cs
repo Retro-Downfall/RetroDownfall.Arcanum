@@ -5871,17 +5871,11 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
             return (id, ReadResponseAsync());
         }
 
-        public Task WriteRequestWithFixedIdAsync(int id, string method, JsonElement? parameters)
-        {
-            JsonRpcRequest request = new()
-            {
-                Method = method,
-                Params = parameters,
-                Id = JsonSerializer.SerializeToElement(id, McpJsonSerializerContext.Default.Int32),
-            };
+        public Task WriteRequestWithFixedIdAsync(int id, string method, JsonElement? parameters) =>
+            WriteRequestWithFixedIdAsync(JsonSerializer.SerializeToElement(id, McpJsonSerializerContext.Default.Int32), method, parameters);
 
-            return transport.WriteRequestAsync(request);
-        }
+        public Task WriteRequestWithFixedIdAsync(JsonElement id, string method, JsonElement? parameters) =>
+            transport.WriteRequestAsync(new JsonRpcRequest { Method = method, Params = parameters, Id = id });
 
         // Deliberately bypass sender reservations to exercise a malicious duplicate wire frame.
         public Task WriteUnboundRequestWithFixedIdAsync(int id, string method, JsonElement? parameters)
@@ -5899,29 +5893,27 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
 
         public Task<JsonRpcResponse> ReadNextResponseAsync() => ReadResponseAsync();
 
-        // Observe the exact server-owned token without cancelling it. The file-open barrier keeps
-        // this request registered, and only the real wire notification may signal this observation.
-        public CancellationTokenRegistration ObserveToolCancellation(
-            int requestId,
-            TaskCompletionSource cancellationObserved)
+        private ConcurrentDictionary<string, ArcanumInternalToolServer.InFlightToolCall> GetActiveToolCalls()
         {
             FieldInfo? field = typeof(ArcanumInternalToolServer).GetField(
-                "_inFlightToolCalls",
-                BindingFlags.Instance | BindingFlags.NonPublic);
+                "_inFlightToolCalls", BindingFlags.Instance | BindingFlags.NonPublic);
 
-            ConcurrentDictionary<string, ArcanumInternalToolServer.InFlightToolCall> inFlight =
-                Assert.IsType<ConcurrentDictionary<string, ArcanumInternalToolServer.InFlightToolCall>>(field?.GetValue(server));
-
-            Assert.True(inFlight.TryGetValue(
-                requestId.ToString(CultureInfo.InvariantCulture),
-                out ArcanumInternalToolServer.InFlightToolCall? toolScope));
-
-            Assert.NotNull(toolScope);
-
-            return toolScope.Token.Register(
-                static state => ((TaskCompletionSource)state!).TrySetResult(),
-                cancellationObserved);
+            return Assert.IsType<ConcurrentDictionary<string, ArcanumInternalToolServer.InFlightToolCall>>(field?.GetValue(server));
         }
+
+        public int ActiveToolCallCount => GetActiveToolCalls().Count;
+
+        public CancellationToken GetToolCancellation(string requestKey)
+        {
+            Assert.True(GetActiveToolCalls().TryGetValue(requestKey, out ArcanumInternalToolServer.InFlightToolCall? call));
+
+            return Assert.IsType<ArcanumInternalToolServer.InFlightToolCall>(call).Token;
+        }
+
+        // Observe the exact server-owned token without signalling it.
+        public CancellationTokenRegistration ObserveToolCancellation(int requestId, TaskCompletionSource cancellationObserved) =>
+            GetToolCancellation(requestId.ToString(CultureInfo.InvariantCulture)).Register(
+                static state => ((TaskCompletionSource)state!).TrySetResult(), cancellationObserved);
 
         private async Task<JsonRpcResponse> ReadResponseAsync()
         {
@@ -5932,18 +5924,19 @@ public sealed partial class ArcanumInternalToolServerTests : IAsyncLifetime
             return envelope.Response!;
         }
 
-        public Task SendCancelNotificationAsync(int requestId)
+        public Task SendCancelNotificationAsync(int requestId) =>
+            SendCancelNotificationAsync(JsonSerializer.SerializeToElement(requestId, McpJsonSerializerContext.Default.Int32));
+
+        public Task SendCancelNotificationAsync(JsonElement requestId)
         {
             JsonElement cancelParams = JsonSerializer.SerializeToElement(new { requestId }, AdHocJson.Options);
 
-            JsonRpcRequest notification = new()
+            return transport.WriteRequestAsync(new JsonRpcRequest
             {
                 Method = "notifications/cancelled",
                 Params = cancelParams,
                 Id = null,
-            };
-
-            return transport.WriteRequestAsync(notification);
+            });
         }
 
         public async Task<JsonRpcResponse?> SendRequestWithTimeoutAsync(

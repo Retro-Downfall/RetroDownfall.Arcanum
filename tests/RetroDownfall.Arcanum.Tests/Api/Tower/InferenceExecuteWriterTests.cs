@@ -1060,16 +1060,23 @@ public sealed class InferenceExecuteWriterTests
 
             using CancellationTokenRegistration diagnostic = cancellationToken.Register(() => Cancelled.TrySetResult());
 
-            if (!heartbeat)
+            try
             {
-                yield return new IntelligenceEvent(IntelligenceEventType.Token, "partial-output");
+                if (!heartbeat)
+                {
+                    yield return new IntelligenceEvent(IntelligenceEventType.Token, "partial-output");
+                }
+
+                WaitingForFinish.TrySetResult();
+
+                await Finish.Task.WaitAsync(cancellationToken);
+
+                yield return new IntelligenceEvent(IntelligenceEventType.Result, "finished");
             }
-
-            WaitingForFinish.TrySetResult();
-
-            await Finish.Task.WaitAsync(cancellationToken);
-
-            yield return new IntelligenceEvent(IntelligenceEventType.Result, "finished");
+            finally
+            {
+                if (cancellationToken.IsCancellationRequested) Cancelled.TrySetResult();
+            }
         }
     }
 

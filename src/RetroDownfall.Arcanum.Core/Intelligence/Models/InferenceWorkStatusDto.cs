@@ -4,4 +4,5 @@ public sealed record InferenceWorkStatusDto(
     Guid WorkId,
     Guid? SessionId,
     DateTimeOffset StartedAt,
-    string State);
+    string State,
+    Guid? SubmissionId = null);

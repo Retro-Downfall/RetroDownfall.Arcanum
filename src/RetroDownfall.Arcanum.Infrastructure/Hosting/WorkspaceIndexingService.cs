@@ -31,11 +31,9 @@ namespace RetroDownfall.Arcanum.Infrastructure.Hosting;
 /// code-owned invariant. This is therefore a no-op on the hot path until an operator opts in, using
 /// the same idle-when-disabled pattern as <see cref="EntryWeavingService"/>.
 ///
-/// Change detection: a file is only re-chunked/re-embedded when its <c>LastWriteTimeUtc</c> differs from
-/// the <c>FileLastWriteTime</c> recorded on its existing <c>workspace_file_chunks</c> rows — unchanged
-/// files are skipped every tick, keeping steady-state re-index cost proportional to the number of edited
-/// files, not the size of the workspace. Existing RelativePath → FileLastWriteTime pairs are loaded in
-/// one query per workspace tick (not a per-file SELECT).
+/// Normal polling skips files whose entry timestamp and resolved target length agree with the
+/// signature shared by all indexed chunks. One query loads the recorded signatures for the workspace.
+/// Watcher changes and forced reconciliations reread files and reuse embeddings for matching chunks.
 /// </summary>
 [ExcludeFromCodeCoverage] // Reason: IHostedService workspace indexing scheduler; covered via WorkspaceIndexingServiceTests exercising the indexing logic directly.
 internal sealed partial class WorkspaceIndexingService(
@@ -179,7 +177,7 @@ internal sealed partial class WorkspaceIndexingService(
                     return WorkspaceUnitOutcome.Failed;
                 }
 
-                FileInfo info = new(normalizedPath);
+                WorkspaceFileSignature signature = ReadFileSignature(normalizedPath, identityPath);
 
                 if (filesIndexed >= maxFilesToIndex)
                 {
@@ -207,8 +205,8 @@ internal sealed partial class WorkspaceIndexingService(
                     relativePath,
                     normalizedPath,
                     expectedIdentity,
-                    info.LastWriteTimeUtc,
-                    info.Length,
+                    signature.LastWriteUtc,
+                    signature.FileLength,
                     cancellationToken).ConfigureAwait(false);
                 }
                 catch (RetroDownfall.Arcanum.Core.Intelligence.ProviderWorkDeferredException)
@@ -363,22 +361,15 @@ internal sealed partial class WorkspaceIndexingService(
                     continue;
                 }
 
-                FileInfo info = new(fullPath);
+                WorkspaceFileSignature signature = ReadFileSignature(fullPath, identityPath);
 
-                DateTime lastWriteUtc = info.LastWriteTimeUtc;
-
-                long fileLength = info.Length;
-
-                // Both signals have to agree before a file is called unchanged. The timestamp alone
-                // cannot say so: a rewrite landing on the recorded value - a coarse-granularity
-                // filesystem, a restored archive, a tool that puts the timestamp back - would be
-                // skipped by every later tick, permanently, because nothing else revisits it. A row
-                // that predates FileLength holds -1, which no file's length can be, so an inherited
-                // row re-indexes once and then carries a real value.
+                // The length catches edits that land on the recorded timestamp. A same-length edit
+                // can still escape this fast path if its watcher event is missed. Manual and overflow
+                // reconciliations force a read. Legacy rows with length -1 re-index once.
                 if (!demand.ShouldForceFile(fullPath)
                     && existingSignatureByRelativePath.TryGetValue(relativePath, out WorkspaceFileSignature existing)
-                    && existing.LastWriteUtc == lastWriteUtc
-                    && existing.FileLength == fileLength)
+                    && existing.LastWriteUtc == signature.LastWriteUtc
+                    && existing.FileLength == signature.FileLength)
                 {
                     // Unchanged since last index — skip without consuming the per-tick file budget.
                     continue;
@@ -408,8 +399,8 @@ internal sealed partial class WorkspaceIndexingService(
                     relativePath,
                     fullPath,
                     expectedIdentity,
-                    lastWriteUtc,
-                    fileLength,
+                    signature.LastWriteUtc,
+                    signature.FileLength,
                     cancellationToken).ConfigureAwait(false);
 
                 switch (indexed)
@@ -468,6 +459,19 @@ internal sealed partial class WorkspaceIndexingService(
         demand.ContinuationRequired = budgetStopped && filesIndexed > startingFilesIndexed;
 
         return failed ? WorkspaceUnitOutcome.Failed : WorkspaceUnitOutcome.Completed;
+    }
+
+    private static WorkspaceFileSignature ReadFileSignature(string fullPath, string identityPath)
+    {
+        FileInfo entry = new(fullPath);
+
+        // A symlink timestamp still detects a retarget. Its length describes the link itself,
+        // so take the length from the contained target whose opened identity is rechecked.
+        FileInfo target = string.Equals(fullPath, identityPath, StringComparison.Ordinal)
+            ? entry
+            : new FileInfo(identityPath);
+
+        return new WorkspaceFileSignature(entry.LastWriteTimeUtc, target.Length);
     }
 
     /// <summary>
@@ -1167,16 +1171,16 @@ internal sealed partial class WorkspaceIndexingService(
 
                 await using DbCommand cmd = connection.CreateCommand();
 
-                // All chunks for a given RelativePath share both signals - IndexFileAsync stamps them
-                // together in one pass - so MIN and MAX agree and either would do. MIN is the one that
-                // fails safe if they ever diverge: the smaller value is the one least likely to equal
-                // what the file now reports, so a divergent set re-indexes rather than being trusted.
+                // Only record a signature when all chunks agree. Independent minima could match
+                // the current file while concealing a partially updated group.
                 cmd.CommandText =
                     """
                     SELECT "RelativePath", MIN("FileLastWriteTime"), MIN("FileLength")
                     FROM "workspace_file_chunks"
                     WHERE "WorkspacePath" = @workspacePath
                     GROUP BY "RelativePath"
+                    HAVING MIN("FileLastWriteTime") = MAX("FileLastWriteTime")
+                        AND MIN("FileLength") = MAX("FileLength")
                     """;
 
                 AddParameter(cmd, "@workspacePath", workspacePath);

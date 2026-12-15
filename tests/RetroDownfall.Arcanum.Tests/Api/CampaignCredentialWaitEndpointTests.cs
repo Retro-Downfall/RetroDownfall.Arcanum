@@ -190,6 +190,8 @@ public sealed class CampaignCredentialWaitEndpointTests
 
         CancellationToken ct = testDeadline.Token;
 
+        Guid submission = Guid.NewGuid();
+
         using HttpRequestMessage start = NewRequest();
 
         Task<HttpResponseMessage> pending = sender.SendAsync(start, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -213,6 +215,8 @@ public sealed class CampaignCredentialWaitEndpointTests
             Assert.Equal(workId, work.GetProperty("workId").GetGuid());
 
             Assert.Equal("preparing", work.GetProperty("state").GetString());
+
+            Assert.Equal(submission, work.GetProperty("submissionId").GetGuid());
 
             using HttpResponseMessage stop = await operatorClient.PostAsync(
                 $"/api/intelligence/work/{workId:D}/stop", null, ct);
@@ -258,6 +262,8 @@ public sealed class CampaignCredentialWaitEndpointTests
             };
 
             request.Headers.Add(ArcanumApiHeaders.IdempotencyKey, "stop-preparation");
+
+            request.Headers.Add("X-Arcanum-Submission-Id", submission.ToString("D"));
 
             return request;
         }

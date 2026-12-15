@@ -192,6 +192,8 @@ The bottom row shows the hints for the focused region that fit, most important f
 
 During an active turn, Enter sends ordinary composer text and staged attachments to that exact turn. The composer clears after Arcanum acknowledges the same draft. A refused or unconfirmed send keeps the text and attachments. Press Enter again on an unconfirmed draft to retry the same message and attachment snapshot.
 
+Command Center targets the host work ID returned by native chat. Stop acknowledgement means cancellation was requested. The host owns the turn until its Session and message receipts settle. Automation clients can discover the same work while preparation is blocked through the authenticated native work API, using a submission UUID for correlation and the returned work UUID for control. See the API reference's native inference work control contract.
+
 ### The model drop-down
 
 `/model <name>` needs you to know the model id before you can type it. That is fine for models you wrote into `arcanum.json` yourself, but a Familiar's catalogue belongs to the vendor and changes without a configuration edit, so Command Center also carries a model control in the header.
@@ -1011,7 +1013,7 @@ Manages registered server-host filesystem and indexing boundaries. Optional work
 | `arcanum workspace info <path>` | Inspect a path through the server workspace API. | `--workspace <workspace>` — Workspace ID, name, or server path; defaults to saved context or current-path detection. |
 | `arcanum workspace read <path>` | Read a file through the bounded server workspace API. Text output is the file's bytes verbatim; `--output-format json` emits `{ "path", "content" }`, which preserves trailing newlines and any escape sequences the file contains. | `--workspace <workspace>` — Workspace ID, name, or server path; defaults to saved context or current-path detection. |
 | `arcanum workspace search <query>` | Semantically search the selected workspace's server-side index. | `--workspace <workspace>` — Workspace ID, name, or server path; defaults to saved context or current-path detection.<br>`--limit <limit>` — Optional bounded result count. |
-| `arcanum workspace index [<workspace>]` | Request a complete cancellable server-side workspace re-index. Internal file/checkpoint pages continue until eligible work is visited; repository size is not a total-work rejection. | None beyond global or inherited family options. |
+| `arcanum workspace index [<workspace>]` | Request a complete cancellable server-side workspace re-index. It rereads eligible files with matching timestamps and byte lengths and reuses embeddings for unchanged chunks. Internal file/checkpoint pages continue until eligible work is visited; repository size is not a total-work rejection. | None beyond global or inherited family options. |
 | `arcanum workspace index-status [<workspace>]` | Show server-side workspace indexing status. | None beyond global or inherited family options. |
 | `arcanum workspace chunks [<workspace>]` | Inspect bounded previews of server-side indexed chunks. | `--path <path>` — Optional relative-path filter.<br>`--limit <limit>` — Maximum indexed chunks to return.<br>`--offset <offset>` — Number of indexed chunks to skip. |
 | `arcanum workspace unregister [<workspace>]` | Remove a workspace registration without deleting files. | None beyond global or inherited family options. |

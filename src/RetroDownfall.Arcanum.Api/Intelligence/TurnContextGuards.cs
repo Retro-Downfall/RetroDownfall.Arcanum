@@ -58,20 +58,21 @@ internal static class TurnContextGuards
         }
     }
 
-    internal static void RegisterHistoricalToolExchange(MeAiChatMessage call, MeAiChatMessage result) =>
-        HistoricalExchanges.Add(call, new HistoricalToolExchange(result, call.Text, result.Text));
+    internal static void RegisterHistoricalToolExchange(MeAiChatMessage call, MeAiChatMessage result, bool canEvict) =>
+        HistoricalExchanges.Add(call, new HistoricalToolExchange(result, call.Text, result.Text, canEvict));
 
     internal static int HistoricalToolCallCount(MeAiChatMessage call) =>
         HistoricalExchanges.TryGetValue(call, out HistoricalToolExchange? exchange)
-            && exchange.Matches(call, exchange.Result) ? 1 : 0;
+            && exchange.CanEvict && exchange.Matches(call, exchange.Result) ? 1 : 0;
 
-    private static bool IsHistoricalToolExchange(MeAiChatMessage call, MeAiChatMessage result) =>
+    internal static bool IsHistoricalToolExchange(MeAiChatMessage call, MeAiChatMessage result, bool requireEvictable = false) =>
         HistoricalExchanges.TryGetValue(call, out HistoricalToolExchange? exchange)
+            && (!requireEvictable || exchange.CanEvict)
             && ReferenceEquals(exchange.Result, result) && exchange.Matches(call, result);
 
     // No provider property or executable function content carries this witness. Its lifetime is
     // tied to the mapped call instance; removed payloads are not held by a process-wide transcript.
-    private sealed record HistoricalToolExchange(MeAiChatMessage Result, string CallText, string ResultText)
+    private sealed record HistoricalToolExchange(MeAiChatMessage Result, string CallText, string ResultText, bool CanEvict)
     {
         internal bool Matches(MeAiChatMessage call, MeAiChatMessage result) =>
             call.Role == ChatRole.Assistant && result.Role == ChatRole.System
@@ -242,7 +243,7 @@ internal static class TurnContextGuards
                     continue;
                 }
 
-                if (IsHistoricalToolExchange(messages[i], messages[i + 1]))
+                if (IsHistoricalToolExchange(messages[i], messages[i + 1], requireEvictable: true))
                 {
                     removeAt = i;
 

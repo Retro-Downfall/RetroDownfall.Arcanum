@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Api.Intelligence.Tools;
@@ -35,7 +34,7 @@ internal static class IntelligenceEndpoints
 
         apiGroup.MapInferenceWorkEndpoints();
 
-        apiGroup.MapPost("/intelligence/ping", async (PingRequest? body, IArcanumIntelligenceProvider intelligence, ICampaignRepository campaignRepository, IOptionsSnapshot<ArcanumSettings> settings, HttpContext httpContext, CancellationToken cancellationToken) =>
+        apiGroup.MapPost("/intelligence/ping", async (PingRequest? body, IArcanumIntelligenceProvider intelligence, InferenceWorkRegistry workRegistry, HttpContext httpContext, CancellationToken cancellationToken) =>
         {
             if (body is null
                 || (string.IsNullOrWhiteSpace(body.Prompt) && body.StatelessMessages is not { Count: > 0 }))
@@ -64,52 +63,16 @@ internal static class IntelligenceEndpoints
                     statusCode: StatusCodes.Status400BadRequest);
             }
 
-            Result<CanonicalPingTurn> resolvedRequest = await CanonicalPingResolution
-                .ResolveTurnAsync(body, httpContext, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (resolvedRequest.IsFailure)
-            {
-                string badTraceId = Activity.Current?.Id ?? httpContext.TraceIdentifier;
-
-                // W3.5: map the error code to a status (Campaign.NotFound -> 404) instead of a flat
-                // 400, matching /prompts/{id}/execute.
-                return Results.Json(
-                    ApiResponse<PromptResponseDto>.FromResult(
-                        Result<PromptResponseDto>.Failure(resolvedRequest.Error),
-                        badTraceId),
-                    ArcanumJsonContext.Default.ApiResponsePromptResponseDto,
-                    statusCode: ArcanumErrorMapper.ResolveStatusCode(resolvedRequest.Error.Code));
-            }
-
-            InferenceAuditContext pingAuditContext = new()
+            InferenceAuditContext audit = new()
             {
                 RequestType = "ping",
                 ClientIp = httpContext.Connection.RemoteIpAddress?.ToString(),
             };
 
-            Result<PromptTurnResult> turn = await intelligence.ExecutePromptAsync(
-                resolvedRequest.Value.Request,
-                ArcanumInvocationContexts.ForTurn(
-                    httpContext,
-                    resolvedRequest.Value.Request,
-                    resolvedRequest.Value.Campaign),
-                cancellationToken,
-                pingAuditContext).ConfigureAwait(false);
-
-            string traceId = Activity.Current?.Id ?? httpContext.TraceIdentifier;
-
-            Result<PromptResponseDto> envelopeResult = turn.IsFailure
-                ? Result<PromptResponseDto>.Failure(turn.Error)
-                : Result<PromptResponseDto>.Success(PromptResponseDto.From(turn.Value));
-
-            ApiResponse<PromptResponseDto> response = ApiResponse<PromptResponseDto>.FromResult(envelopeResult, traceId);
-
-            // W3.5: route inference failures through the shared mapper (404/403/400/503/500) rather
-            // than a hardcoded 500, matching /prompts/{id}/execute.
-            return turn.IsSuccess
-                ? Results.Ok(response)
-                : Results.Json(response, ArcanumJsonContext.Default.ApiResponsePromptResponseDto, statusCode: ArcanumErrorMapper.ResolveStatusCode(turn.Error.Code));
+            return await InferenceWorkEndpoints.ExecuteBufferedAsync(
+                httpContext, workRegistry, body, intelligence, cancellationToken,
+                async ct => (await CanonicalPingResolution.ResolveTurnAsync(body, httpContext, ct).ConfigureAwait(false), null),
+                audit).ConfigureAwait(false);
         })
         .WithName("PostIntelligencePing")
         .AllowCovenantContext()
@@ -271,11 +234,7 @@ internal static class IntelligenceEndpoints
             CampaignRootIdentityReadProgress? progress = httpContext.RequestServices
                 .GetService<CampaignRootIdentityReadProgress>();
 
-            using (CancellationTokenSource preparation = CancellationTokenSource.CreateLinkedTokenSource(
-                ct,
-                work.StopToken,
-                TurnIdempotencyAmbient.OwnershipLostToken,
-                httpContext.RequestServices.GetService<IHostApplicationLifetime>()?.ApplicationStopping ?? CancellationToken.None))
+            using (CancellationTokenSource preparation = InferenceWorkEndpoints.LinkPreparation(httpContext, work, ct))
             {
                 if (progress is not null)
                 {

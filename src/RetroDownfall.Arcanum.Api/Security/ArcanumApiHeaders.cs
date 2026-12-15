@@ -4,6 +4,8 @@ public static class ArcanumApiHeaders
 {
     public const string InferenceWorkId = "X-Arcanum-Work-Id";
 
+    public const string InferenceSubmissionId = "X-Arcanum-Submission-Id";
+
     public const string ApiKey = "X-Arcanum-Key";
 
     /// <summary>Fresh 256-bit nonce for the anonymous local-host presence proof.</summary>

@@ -113,6 +113,7 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
         Dictionary<ContextTokenSource, MutableEstimate> estimates = [];
         List<int> messageTokenCounts = new(request.Messages.Count);
         int finalUserIndex = FindFinalUserIndex(request.Messages);
+        bool historicalToolResult = false;
 
         for (int index = 0; index < request.Messages.Count; index++)
         {
@@ -159,7 +160,16 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
                     forceEstimated: true);
             }
 
-            if (message.Role == ChatRole.System)
+            bool historicalToolCall = index + 1 < request.Messages.Count
+                && TurnContextGuards.IsHistoricalToolExchange(message, request.Messages[index + 1]);
+
+            if (historicalToolResult)
+            {
+                // A saved result is system-role text on the wire. Its headings belong to the tool
+                // output, so charge the original text together without classifying system sections.
+                AddText(estimates, ContextTokenSource.Tools, message.Text, profile, tokenizer);
+            }
+            else if (message.Role == ChatRole.System)
             {
                 EstimateSystemMessage(
                     estimates,
@@ -198,9 +208,12 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
                         content,
                         currentPrompt,
                         profile,
-                        tokenizer);
+                        tokenizer,
+                        historicalToolCall ? ContextTokenSource.Tools : null);
                 }
             }
+
+            historicalToolResult = historicalToolCall;
 
             messageTokenCounts.Add(ContextTokenBreakdown.SaturatingInt(
                 SumAll(estimates) - beforeMessage));
@@ -766,9 +779,10 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
         AIContent content,
         bool currentPrompt,
         ResolvedModelTokenizationProfile profile,
-        InferenceTextCounter tokenizer)
+        InferenceTextCounter tokenizer,
+        ContextTokenSource? attributedSource = null)
     {
-        ContextTokenSource metadataSource = ResolveContentSource(content, currentPrompt);
+        ContextTokenSource metadataSource = attributedSource ?? ResolveContentSource(content, currentPrompt);
 
         if (content.AdditionalProperties is { Count: > 0 } contentProperties)
         {

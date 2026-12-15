@@ -30,6 +30,12 @@ public sealed partial class ArcanumApiClient
             ArcanumJsonContext.Default.ApiResponseInferenceWorkMessageReceiptDto, cancellationToken,
             StreamingHttpClientName);
 
+    public Task<Result<InferenceWorkMessageDraftDto>> GetInferenceWorkMessageDraftAsync(
+        Guid workId, Guid messageId, CancellationToken cancellationToken = default) =>
+        SendRequestAsync(HttpMethod.Get, $"api/intelligence/work/{workId:D}/messages/{messageId:D}/draft", null, null,
+            ArcanumJsonContext.Default.ApiResponseInferenceWorkMessageDraftDto, cancellationToken,
+            StreamingHttpClientName);
+
     public Task<Result<InferenceWorkMessageReceiptDto[]>> ListInferenceWorkMessagesAsync(
         Guid workId, CancellationToken cancellationToken = default) =>
         SendRequestAsync(HttpMethod.Get, $"api/intelligence/work/{workId:D}/messages", null, null,

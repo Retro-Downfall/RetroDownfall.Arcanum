@@ -237,7 +237,7 @@ internal sealed partial class WorkspaceIndexingService
                 ? WorkspaceIndexQueueDisposition.Coalesced
                 : WorkspaceIndexQueueDisposition.Accepted;
 
-            entry.Pending.Full = true;
+            entry.Pending.RequestForcedReconciliation();
 
             start = ScheduleLocked(entry);
         }
@@ -869,7 +869,7 @@ internal sealed partial class WorkspaceIndexingService
         /// <summary>
         /// Queues the next full unit of a reconciliation that stopped on its file budget. Unlike
         /// <see cref="RestoreOlder"/> it starts a fresh budget, and it keeps a forced reconciliation
-        /// forced, with the files it already re-embedded recorded as done.
+        /// forced, with the files it already processed recorded as done.
         /// </summary>
         internal void ContinueFullReconciliation(WorkspaceDemand finished)
         {

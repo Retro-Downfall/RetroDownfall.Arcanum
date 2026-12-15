@@ -45,7 +45,14 @@ internal static class InferenceWorkMessages
 
         if (registry.Find(id) is not { } work)
         {
-            return MessageResult(context, ReadReplay(await store.ReplayAsync(id, body.MessageId, digest, ct).ConfigureAwait(false)));
+            Result<InferenceWorkMessageReceiptDto?> retained = await store.ReplayAsync(id, body.MessageId, digest, ct).ConfigureAwait(false);
+
+            if (retained.IsFailure || retained.Value is not null) return MessageResult(context, ReadReplay(retained));
+
+            Result<IReadOnlyList<InferenceWorkMessageReceiptDto>> known = await store.ListStatusAsync(id, ct).ConfigureAwait(false);
+
+            return MessageResult(context, known.IsFailure ? known.Error
+                : known.Value.Count == 0 ? InferenceWorkEndpoints.NotFound : Closed());
         }
 
         using IDisposable order = await work.EnterMessageOrderAsync(ct).ConfigureAwait(false);
@@ -71,10 +78,9 @@ internal static class InferenceWorkMessages
             return MessageResult(context, frozen.Error);
         }
 
+        // This check under the work gate orders admission against Stop. The message lease stays
+        // held through the durable disposition, including when the acknowledgement socket goes away.
         if (!work.CanAcceptInput) return MessageResult(context, Closed());
-
-        // Once admitted to this transaction, complete it even if the acknowledgement socket goes away.
-        // The recorded retry identity is the client's way to discover the commit.
         SessionInputTarget target = new(id, sessionId);
 
         if (sessionId is not null)
@@ -103,32 +109,48 @@ internal static class InferenceWorkMessages
                 : new Error(ErrorCodes.Hub.InferenceWorkNotFound, "No receipt matches that work and message ID."));
     }
 
-    private static async Task<IResult> ListAsync(Guid id, ISessionInputStore store, HttpContext context, CancellationToken ct)
+    private static async Task<IResult> ListAsync(
+        Guid id, InferenceWorkRegistry registry, ISessionInputStore store, HttpContext context, CancellationToken ct)
     {
         Result<IReadOnlyList<InferenceWorkMessageReceiptDto>> list = await store.ListStatusAsync(id, ct).ConfigureAwait(false);
 
-        Result<InferenceWorkMessageReceiptDto[]> result = list.IsFailure ? list.Error : list.Value.ToArray();
+        Result<InferenceWorkMessageReceiptDto[]> result = list.IsFailure ? list.Error
+            : list.Value.Count == 0 && registry.Find(id) is null ? InferenceWorkEndpoints.NotFound
+            : list.Value.ToArray();
 
         return Results.Json(ApiResponse<InferenceWorkMessageReceiptDto[]>.FromResult(result, TraceId(context)),
             ArcanumJsonContext.Default.ApiResponseInferenceWorkMessageReceiptDtoArray,
             statusCode: result.IsSuccess ? StatusCodes.Status200OK : ResolveStatus(result.Error));
     }
 
-    internal static async Task SettleInboxAsync(InferenceWorkRegistry.Work work, HttpContext context)
+    internal static async Task<bool> SettleInboxAsync(InferenceWorkRegistry.Work work, HttpContext context)
     {
-        if (context.RequestServices.GetService<ISessionInputStore>() is not { } store) return;
+        // Close admission first. A write already admitted under the work gate can report its
+        // durable outcome while finalization waits for the message-order lease.
+        work.CloseInputAdmission("interrupted");
 
         using IDisposable order = await work.EnterMessageOrderAsync(CancellationToken.None).ConfigureAwait(false);
 
-        work.CloseInputAdmission();
+        if (!work.HadInput) return true;
 
-        if (!work.HadInput) return;
+        try
+        {
+            if (context.RequestServices.GetService<ISessionInputStore>() is not { } store) return false;
 
-        Result<IReadOnlyList<InferenceWorkMessageReceiptDto>> result = work.StopToken.IsCancellationRequested
-            ? await store.HoldPendingAsync(work.Id, CancellationToken.None).ConfigureAwait(false)
-            : await store.InterruptPendingAsync(work.Id, CancellationToken.None).ConfigureAwait(false);
+            Result<IReadOnlyList<InferenceWorkMessageReceiptDto>> result = work.StopToken.IsCancellationRequested
+                ? await store.HoldPendingAsync(work.Id, CancellationToken.None).ConfigureAwait(false)
+                : await store.InterruptPendingAsync(work.Id, CancellationToken.None).ConfigureAwait(false);
 
-        LogCloseFailure(context, work.Id, result);
+            if (result.IsFailure) LogCloseFailure(context, work.Id, result.Error.Code);
+
+            return result.IsSuccess;
+        }
+        catch (Exception exception)
+        {
+            LogCloseFailure(context, work.Id, exception.GetType().Name);
+
+            return false;
+        }
     }
 
     internal static Error Closed() =>
@@ -152,13 +174,8 @@ internal static class InferenceWorkMessages
 
     private static string TraceId(HttpContext context) => Activity.Current?.Id ?? context.TraceIdentifier;
 
-    private static void LogCloseFailure(HttpContext context, Guid id, Result<IReadOnlyList<InferenceWorkMessageReceiptDto>> result)
-    {
-        if (result.IsFailure)
-        {
-            context.RequestServices.GetService<ILoggerFactory>()
-                ?.CreateLogger(typeof(InferenceWorkMessages).FullName!)
-                .LogWarning("Could not close the durable inbox for work {WorkId} ({ErrorCode}).", id, result.Error.Code);
-        }
-    }
+    private static void LogCloseFailure(HttpContext context, Guid id, string reason) =>
+        context.RequestServices.GetService<ILoggerFactory>()
+            ?.CreateLogger(typeof(InferenceWorkMessages).FullName!)
+            .LogWarning("Could not close the durable inbox for work {WorkId} ({Reason}).", id, reason);
 }

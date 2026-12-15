@@ -329,6 +329,191 @@ public sealed partial class WorkspaceIndexingServiceTests : IAsyncLifetime
         Assert.Contains("version two", string.Join(' ', await GetChunkContentsAsync("notes.md")));
     }
 
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IndexWorkspaceAsync_RechecksAFileWithMixedChunkSignatures(bool mixedTimestamp)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string original = string.Concat(Enumerable.Repeat("before edit\n", 512));
+
+        string updated = string.Concat(Enumerable.Repeat("after! edit\n", 512));
+
+        string path = _workspace.WriteFile("notes.txt", original);
+
+        await using WorkspaceIndexingService service = CreateService(new FakeWeaveService(), out EmbeddingSettings embeddings);
+
+        Assert.True(await service.IndexWorkspaceAsync(_workspace.Root, embeddings, CancellationToken.None));
+
+        Assert.True((await GetChunkContentsAsync("notes.txt")).Count > 1);
+
+        DateTime indexedTime = File.GetLastWriteTimeUtc(path);
+
+        long indexedLength = new FileInfo(path).Length;
+
+        DbConnection connection = _db!.Database.GetDbConnection();
+
+        if (connection.State != ConnectionState.Open) await connection.OpenAsync();
+
+        await using (DbCommand update = connection.CreateCommand())
+        {
+            update.CommandText = mixedTimestamp
+                ? """UPDATE "workspace_file_chunks" SET "FileLastWriteTime" = @observed WHERE "RelativePath" = 'notes.txt' AND "ChunkIndex" = 0;"""
+                : """UPDATE "workspace_file_chunks" SET "FileLength" = @observed WHERE "RelativePath" = 'notes.txt' AND "ChunkIndex" = 0;""";
+
+            DbParameter observed = update.CreateParameter();
+
+            observed.ParameterName = "@observed";
+
+            observed.Value = mixedTimestamp ? UtcInstantText.Format(indexedTime.AddDays(1)) : indexedLength + 1;
+
+            update.Parameters.Add(observed);
+
+            Assert.Equal(1, await update.ExecuteNonQueryAsync());
+        }
+
+        File.WriteAllText(path, updated);
+
+        File.SetLastWriteTimeUtc(path, indexedTime);
+
+        Assert.Equal(indexedTime, File.GetLastWriteTimeUtc(path));
+
+        Assert.Equal(indexedLength, new FileInfo(path).Length);
+
+        Assert.True(await service.IndexWorkspaceAsync(_workspace.Root, embeddings, CancellationToken.None));
+
+        List<string> chunks = await GetChunkContentsAsync("notes.txt");
+
+        Assert.Contains(chunks, chunk => chunk.Contains("after! edit", StringComparison.Ordinal));
+
+        Assert.DoesNotContain(chunks, chunk => chunk.Contains("before edit", StringComparison.Ordinal));
+    }
+
+    [SkippableFact]
+    public async Task IndexWorkspaceAsync_UsesTheTargetsByteLengthForAVisibleAlias()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        Skip.If(!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux(), "This fixture creates a POSIX file symlink.");
+
+        string target = _workspace.WriteFile("target.txt", "original target");
+
+        File.CreateSymbolicLink(Path.Combine(_workspace.Root, "alias.txt"), target);
+
+        await using WorkspaceIndexingService service = CreateService(new FakeWeaveService(), out EmbeddingSettings embeddings);
+
+        Assert.True(await service.IndexWorkspaceAsync(_workspace.Root, embeddings, CancellationToken.None));
+
+        Assert.Equal("original target", Assert.Single(await GetChunkContentsAsync("alias.txt")));
+
+        DateTime indexedTime = File.GetLastWriteTimeUtc(target);
+
+        File.WriteAllText(target, "rewritten target with a different length");
+
+        File.SetLastWriteTimeUtc(target, indexedTime);
+
+        Assert.Equal(indexedTime, File.GetLastWriteTimeUtc(target));
+
+        Assert.True(await service.IndexWorkspaceAsync(_workspace.Root, embeddings, CancellationToken.None));
+
+        Assert.Equal("rewritten target with a different length", Assert.Single(await GetChunkContentsAsync("alias.txt")));
+    }
+
+    [SkippableFact]
+    public async Task IndexWorkspaceAsync_RefreshesARetargetedAliasWithEqualTargetMetadata()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        Skip.If(!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux(), "This fixture creates POSIX file symlinks.");
+
+        string first = _workspace.WriteFile("first.txt", "first data");
+
+        string second = _workspace.WriteFile("second.txt", "other data");
+
+        string alias = Path.Combine(_workspace.Root, "alias.txt");
+
+        DateTime targetTime = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        File.CreateSymbolicLink(alias, first);
+
+        File.SetLastWriteTimeUtc(alias, targetTime.AddDays(1));
+
+        File.SetLastWriteTimeUtc(first, targetTime);
+
+        File.SetLastWriteTimeUtc(second, targetTime);
+
+        await using WorkspaceIndexingService service = CreateService(new FakeWeaveService(), out EmbeddingSettings embeddings);
+
+        Assert.True(await service.IndexWorkspaceAsync(_workspace.Root, embeddings, CancellationToken.None));
+
+        Assert.Equal("first data", Assert.Single(await GetChunkContentsAsync("alias.txt")));
+
+        DateTime indexedAliasTime = File.GetLastWriteTimeUtc(alias);
+
+        File.Delete(alias);
+
+        File.CreateSymbolicLink(alias, second);
+
+        File.SetLastWriteTimeUtc(alias, targetTime.AddDays(2));
+
+        File.SetLastWriteTimeUtc(second, targetTime);
+
+        Assert.NotEqual(indexedAliasTime, File.GetLastWriteTimeUtc(alias));
+
+        Assert.Equal(File.GetLastWriteTimeUtc(first), File.GetLastWriteTimeUtc(second));
+
+        Assert.Equal(new FileInfo(first).Length, new FileInfo(second).Length);
+
+        Assert.True(await service.IndexWorkspaceAsync(_workspace.Root, embeddings, CancellationToken.None));
+
+        Assert.Equal("other data", Assert.Single(await GetChunkContentsAsync("alias.txt")));
+    }
+
+    [SkippableFact]
+    public async Task QueueIndexNow_RefreshesAnEqualTimestampAndLengthAcrossCheckpoints()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string path = _workspace.WriteFile("notes.txt", "old bytes");
+
+        _workspace.WriteFile("untouched.txt", "unchanged control");
+
+        FakeWeaveService weave = new();
+
+        await using WorkspaceIndexingService service = CreateService(weave, out EmbeddingSettings embeddings);
+
+        Assert.True(await service.IndexWorkspaceAsync(_workspace.Root, embeddings, CancellationToken.None));
+
+        int initialEmbeddings = weave.EmbedBatchCallCount;
+
+        DateTime indexedTime = File.GetLastWriteTimeUtc(path);
+
+        long indexedLength = new FileInfo(path).Length;
+
+        File.WriteAllText(path, "new bytes");
+
+        File.SetLastWriteTimeUtc(path, indexedTime);
+
+        Assert.Equal(indexedTime, File.GetLastWriteTimeUtc(path));
+
+        Assert.Equal(indexedLength, new FileInfo(path).Length);
+
+        service.MaxFilesToIndexOverrideForTests = 1;
+
+        Assert.True(service.QueueIndexNow(_workspace.Root).IsSuccess);
+
+        await DrainWorkspaceSchedulerAsync(service);
+
+        Assert.Equal("new bytes", Assert.Single(await GetChunkContentsAsync("notes.txt")));
+
+        Assert.Equal("unchanged control", Assert.Single(await GetChunkContentsAsync("untouched.txt")));
+
+        Assert.Equal(initialEmbeddings + 1, weave.EmbedBatchCallCount);
+
+        Assert.False(service.GetRuntimeStatus(_workspace.Root).Degraded);
+    }
+
     [SkippableFact]
     public async Task IndexWorkspaceAsync_ChunksEmbedsAndPersistsFile()
     {
@@ -998,17 +1183,19 @@ public sealed partial class WorkspaceIndexingServiceTests : IAsyncLifetime
 
         await service.IndexWorkspaceAsync(_workspace.Root, embeddings, CancellationToken.None);
 
-        // Change detection compares LastWriteTimeUtc for exact equality, and Windows stamps file
-        // times from the coarse system-clock tick, so a rewrite this soon after the indexing run
-        // that recorded the old timestamp can land on that very value — the reconciliation would
-        // then skip the file for a reason that has nothing to do with the overflow under test.
-        // Capturing what was recorded and stamping a distinctly later time keeps "modified after
-        // indexing" unambiguous on every filesystem, including the 2-second-granular ones.
         DateTime indexedWriteTime = File.GetLastWriteTimeUtc(fullPath);
 
-        File.WriteAllText(fullPath, "after overflow");
+        long indexedLength = new FileInfo(fullPath).Length;
 
-        File.SetLastWriteTimeUtc(fullPath, indexedWriteTime.AddSeconds(2));
+        File.WriteAllText(fullPath, "latest overflow");
+
+        File.SetLastWriteTimeUtc(fullPath, indexedWriteTime);
+
+        // Overflow loses individual change events, so its forced scan must work even when
+        // polling would see an identical signature.
+        Assert.Equal(indexedWriteTime, File.GetLastWriteTimeUtc(fullPath));
+
+        Assert.Equal(indexedLength, new FileInfo(fullPath).Length);
 
         service.RegisterWorkspace(_workspace.Root);
 
@@ -1032,7 +1219,7 @@ public sealed partial class WorkspaceIndexingServiceTests : IAsyncLifetime
 
         Assert.NotNull(recovered.LastSuccessfulIndexAt);
 
-        Assert.Contains("after overflow", await GetChunkContentsAsync("overflow.txt"));
+        Assert.Contains("latest overflow", await GetChunkContentsAsync("overflow.txt"));
 
         await service.DisposeAsync();
     }
