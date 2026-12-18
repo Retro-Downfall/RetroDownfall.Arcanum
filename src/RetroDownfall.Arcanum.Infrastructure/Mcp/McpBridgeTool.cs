@@ -51,6 +51,11 @@ internal sealed class McpBridgeTool : AIFunction
     // This catalog hint can inform progress tracking. It conveys no tool authority or cache proof.
     internal bool ReportsReadOnly { get; }
 
+    internal bool OwnsNativeReadFile =>
+        string.Equals(_name, "read_file", StringComparison.Ordinal)
+        && IsHostResultTransport(_client)
+        && ReadOnlyToolProvenance.IsCurrent(this);
+
     internal bool OwnsWorkspaceCheckResult =>
         _trustedStructuredResultKind == TrustedStructuredToolResultKind.WorkspaceCheck
         && IsHostResultTransport(_client);
@@ -123,6 +128,16 @@ internal sealed class McpBridgeTool : AIFunction
 
     protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
+        NativeReadFileObservation? readObservation = PersistedToolInvocationAmbient.Current?.ReadFileObservation;
+
+        if (readObservation is not null && !OwnsNativeReadFile)
+        {
+            return new McpToolFailure(new ToolOutcome(ToolOutcomeCode.WorkspacePolicyDenied))
+            {
+                OwnerProvedNoDispatch = true,
+            };
+        }
+
         if (_guildClientChanged)
         {
             return GuildToolInvocationContext.Format(GuildToolInvocationContext.Unavailable);
@@ -174,7 +189,8 @@ internal sealed class McpBridgeTool : AIFunction
             // dispatched. Timeout, disposal, channel completion, and generic transport failures
             // after CallToolAsync begins are ambiguous: the tool may already have side effects,
             // so retrying on another server could double-execute a mutation.
-            if (_fallbackClient is null || PersistedToolInvocationAmbient.Current?.WorkspaceMutation is not null)
+            if (_fallbackClient is null || readObservation is not null
+                || PersistedToolInvocationAmbient.Current?.WorkspaceMutation is not null)
             {
                 throw;
             }
@@ -239,7 +255,10 @@ internal sealed class McpBridgeTool : AIFunction
 
             if (McpToolFailure.ReadReported(result, _toolOutputCapBytes) is { } reportedFailure)
             {
-                return reportedFailure;
+                return trustStructuredResult && OwnsNativeReadFile
+                    && PersistedToolInvocationAmbient.Current?.ReadFileObservation?.InputRejected == true
+                    ? reportedFailure with { OwnerProvedNoDispatch = true }
+                    : reportedFailure;
             }
 
             if (McpToolFailure.ReadNative(result.StructuredContent) is { } knownFailure)

@@ -3281,10 +3281,12 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/McpLifecycleAdmission.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/McpSecurityLimits.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/McpServerBootstrapHostedService.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/McpServerRegistrationComparer.cs
+R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/McpToolDispatchObserver.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/McpToolFailure.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/McpToolMerger.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/McpTrustPreviewText.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/McpWorkspaceTrustPreviewer.cs
+R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/NativeReadFileObservation.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/PersistedToolInvocationContext.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/Protocol/JsonRpcModels.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Mcp/Protocol/McpWireDtos.cs

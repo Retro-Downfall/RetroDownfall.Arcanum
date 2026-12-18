@@ -1845,7 +1845,7 @@ The operator can inspect, correct, retire, reinstate, pin, and unpin one exact G
 
 This section is the canonical ordered workflow for every Master inference turn. It describes the shared logical run, buffered/streaming differences, fallback and correction loops, persistence, cost/context admission, cancellation, and terminal event behavior.
 
-[Metamagic](Arcanum.METAMAGIC.md) describes the proposed extension for reusing a resolved tool decision at the continuation boundary and qualifying changes to the execution graph.
+[Metamagic](Arcanum.METAMAGIC.md) documents the isolated guarded-read qualification path and the proposed extension to editable execution graphs.
 
 #### 10.7.1 Ownership, projections, and entry points
 
@@ -2006,6 +2006,8 @@ Compatibility Warning coalescing belongs to one host singleton and a weak stable
 10. Persist the tool interaction for stateful turns and publish it to the live Session hub, subject to the mandatory `apply_patch` receipt path below. Reasoning is not persisted.
 11. After every call/result pair in the round is appended, add any queued `attach_session_file` or `refresh_session_file` `TextContent` / `DataContent` as one User message. Never interleave this content between tool exchanges. Reconcile the turn ledger first so a whole reattachment removes same-version semantic chunks and a refresh removes stale-version chunks before continuation.
 12. Return to step 2 with the augmented message list.
+
+**Metamagic qualification.** In an explicitly selected fixture Session, Wizard describes one optional deferred native read through a Microsoft.Extensions.AI function declaration. The provider-facing schema participates in context accounting. Wizard strips the proposal before native invocation and transcript append. The guard can admit one subsequent read after the prerequisite round completes and the native range observation, durable invocation receipt and current file bindings agree. The successor uses the same Work admission, Ward, Sanctum, invocation settlement and progress boundaries as an ordinary call. A safe miss resumes provider preparation. An uncertain handoff fences the turn for reconciliation. After both receipts are confirmed, the host records their IDs with the Work, attempt and decision IDs so the qualification driver can verify the skipped send. The next actual provider request includes both ordinary tool exchanges. See the [guarded-read experiment](Arcanum.METAMAGIC.md#the-guarded-read).
 
 **Provider thinking continuity.** Some OpenAI-compatible routes expect the `reasoning_content` returned by an assistant tool call to appear on the corresponding assistant message in the next request. Set `providers.replayReasoningContent` for those routes. The setting defaults to `false`. `ChatClientFactory` freezes it with the provider lease and uses `OpenAiReasoningReplayChatClient` to serialize the original text reasoning fragments in order on the assistant tool-call message. This applies to the ordinary tool loop in both buffered and streaming turns. The existing reasoning disclosure and persistence boundaries still apply.
 

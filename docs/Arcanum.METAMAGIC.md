@@ -1,6 +1,6 @@
 # Metamagic execution graphs
 
-**Proposed architecture.** Metamagic lets Arcanum use a decision the model already made when a native tool later proves its prerequisite. The first observable result is one fewer inference request between two ordered file reads, with the correct answer in the Session. The broader design optimizes context and control flow together. The runtime, authoring shape and operator controls below are design targets. Treat the existing reference documents as the source of shipped behavior.
+Metamagic lets Arcanum use a decision the model already made when a native tool later proves its prerequisite. The guarded read is an isolated qualification path. The editable graph, build-to-test workload, recursive search and activation sections describe the proposed broader architecture. The owning reference documents describe the public interfaces.
 
 Start with [the guarded read](#the-guarded-read). For changes to the runtime, read [authority and settlement](#authority-and-settlement) before modifying the loop. For optimizer work, start with [editable harness revisions](#editable-harness-revisions) and [paired evaluation](#paired-evaluation).
 
@@ -30,6 +30,17 @@ The distinction is causal. Two ordinary tool calls in a single response are an e
 5. Repeat the successful comparison on the same installed Native AOT build with an authorized tool-capable provider. Record every attempt, actual provider/model identity and settings, receipt order, final grade and physical request totals. Require one fewer request overall and zero intervening requests between the two reads. An ineligible model response, a batched control or incomplete observations leave the live comparison inconclusive. The deterministic counts describe the fixture. Only the live comparison establishes an actual omitted inference.
 
 Keep model choice in provider configuration. The experiment selects a host-owned test policy before the work starts. User text, a workspace file, an MCP server and a model response cannot turn the experiment on. Production selection is governed by [qualification and activation](#qualification-and-activation).
+
+The driver starts an independent apphost and disposable installation per arm. It sets `ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE` to the exact absolute fixture root and `ARCANUM_METAMAGIC_QUALIFICATION` to `retained` or `guarded`. The ordinary arm uses the default without a qualification mode. Use a controlled workspace with inputs held stable throughout each run. The experiment accepts a stateful native Session on a loopback OpenAI-compatible provider and the exact host-owned `read_file` function. It uses an isolated workspace outside a Campaign with Covenant and Guild disabled. Input identity checks use the opened native handle and repeated workspace and file observations.
+
+Run the driver against the exact shipping apphost, using a local Ollama model that is already available.
+
+```sh
+python3 scripts/qualify_metamagic.py --executable /absolute/path/to/arcanum \
+    --model gemma4:e4b --context 16384 --reasoning-effort none
+```
+
+The driver observes actual HTTP requests and checks Session Entries and the private marker. The guarded arm must record two completed native receipts in order and two physical inference requests, with zero sends between those reads. The host's omission observation identifies the Work, attempt, decision and both receipt IDs. The existing encrypted invocation records supply their exact slots and argument bindings. Keep raw traces within the isolated qualification run. A partial trace or a malformed proposal cannot establish an omission.
 
 ## Runtime ownership
 
