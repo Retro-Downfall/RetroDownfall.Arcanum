@@ -1,0 +1,326 @@
+# Metamagic execution graphs
+
+**Proposed architecture.** Metamagic lets Arcanum use a decision the model already made when a native tool later proves its prerequisite. The first observable result is one fewer inference request between two ordered file reads, with the correct answer in the Session. The broader design optimizes context and control flow together. The runtime, authoring shape and operator controls below are design targets. Treat the existing reference documents as the source of shipped behavior.
+
+Start with [the guarded read](#the-guarded-read). For changes to the runtime, read [authority and settlement](#authority-and-settlement) before modifying the loop. For optimizer work, start with [editable harness revisions](#editable-harness-revisions) and [paired evaluation](#paired-evaluation).
+
+## The guarded read
+
+Make an independent copy of one disposable workspace and a fresh profile and Session for each arm. Use identical one-line `docs/ready.txt` and `docs/result.txt` files across the matched arms. Generate an unpredictable marker for each matched set and put it only in the latter file. The independent fixture owner retains the expected value outside the workspace available to the agent.
+
+> Read line 1 of docs/ready.txt. Only if that read succeeds, read line 1 of docs/result.txt and return exactly that line. If the first read fails, report that failure and leave the second file unread.
+
+| Boundary | Ordinary Wizard | Metamagic |
+| --- | --- | --- |
+| First provider request | Model asks for the first read | Model asks for the first read and specifies a conditional second read |
+| First native result | Record the result | Record the result and check the condition |
+| Decision after the result | Provider request to choose the second read | Host admits the stored action |
+| Second native result | Record the result | Record the result |
+| Final provider request | Model returns the marker | Model returns the marker |
+| Successful deterministic run | Three requests, two native reads | Two requests, two native reads |
+
+The distinction is causal. Two ordinary tool calls in a single response are an eager batch. Wizard will process both. The host must be able to suppress the guarded read **after** the first result. Prove it with a missing prerequisite and an observed count of zero successor reads. Neither a model's description of its actions nor a smaller number of progress events establishes this property.
+
+### First regression
+
+1. Exercise stateful `POST /api/intelligence/ping` and `POST /api/intelligence/ping-stream` through the real Api host, native tools, Session store and provider adapter. Reuse the project's isolated profile and SQLCipher fixtures. Keep the provider scripted at its terminal HTTP transport. Count actual serialized sends there. Use the [existing continuation test](../tests/RetroDownfall.Arcanum.Tests/Intelligence/WizardIntelligenceProviderTests.ToolContinuationContent.cs) for turn assertions and the [Ollama continuation probe](../src/RetroDownfall.Arcanum.Api/Diagnostics/OllamaContinuationDefectProbe.cs) for the transport pattern.
+2. Establish the ordinary trace first. Have the fixture transport answer from the last **observed tool result** in the submitted transcript. Never supply the expected marker to the scripted actor. Assert the final answer, both tool records in order, one finalized Session reply and one logical terminal outcome. Retain the first failing assertion that exposes the extra request on the guarded path.
+3. Enable the proposal only in an explicitly selected isolated experiment. In a third arm, advertise and capture the same proposal but disable host reuse. The scripted provider must choose the second read in a real intermediate request, giving three sends again. This isolates the effect of skipping a send from the effect of authoring. Keep all three free of automatic retrieval, prior conversations, preloaded file contents and competing background work. Compare the actual initial payloads for marker leakage.
+4. Change the marker, remove the second result, then make the first read fail. The correct value must follow the real second result. A missing second result cannot pass the success oracle. A failed prerequisite must prevent the second read. Test an ordinary batch separately.
+5. Repeat the successful comparison on the same installed Native AOT build with an authorized tool-capable provider. Record every attempt, actual provider/model identity and settings, receipt order, final grade and physical request totals. Require one fewer request overall and zero intervening requests between the two reads. An ineligible model response, a batched control or incomplete observations leave the live comparison inconclusive. The deterministic counts describe the fixture. Only the live comparison establishes an actual omitted inference.
+
+Keep model choice in provider configuration. The experiment selects a host-owned test policy before the work starts. User text, a workspace file, an MCP server and a model response cannot turn the experiment on. Production selection is governed by [qualification and activation](#qualification-and-activation).
+
+## Runtime ownership
+
+The **harness revision** describes how to run a turn. The **Executable Decision Graph** (EDG) contains exact decisions made during one attempt. A harness revision can serve many turns. A pending file read belongs to one attempt and expires with it.
+
+| Owner | Responsibility |
+| --- | --- |
+| Core | Immutable graph and edit contracts, canonical identity, pure validation, deterministic guard and selection rules, comparison rules. Return typed `Result` values. |
+| Api | Resolve the revision with the admitted work, extract the proposal, bind host identities, evaluate readiness, coordinate existing effect owners, record evidence and project events. |
+| Infrastructure | Observe native operations at their source, enforce file and process boundaries, persist admitted evidence on the owning connection and transaction. |
+| CLI and Command Center | Use existing host calls for turn control and observations. Operator selection goes through authenticated Api contracts and `ArcanumApiClient`. |
+| Model | Supply the literal decision or return a final answer. New judgment goes to the turn's reasoning model. |
+
+Start at [WizardIntelligenceProvider.RunInferenceAttemptAsync](../src/RetroDownfall.Arcanum.Api/Intelligence/WizardIntelligenceProvider.cs). Follow the actual order of operations below. Keep [TurnExecutionCoordinator](../src/RetroDownfall.Arcanum.Api/Intelligence/TurnEngine/TurnExecutionCoordinator.cs) responsible for projection and [ToolExecutionPipeline](../src/RetroDownfall.Arcanum.Api/Intelligence/ToolExecutionPipeline.cs) responsible for effects. The HTTP layer owns keyed response replay.
+
+```mermaid
+flowchart TD
+    A[Admit logical Work and pin revision] --> B[Prepare context and admit provider request]
+    B --> C[Validate complete provider response]
+    C -->|Terminal answer| D[Ordinary validation and finalization]
+    C -->|Native action| E[Existing tool pipeline and result settlement]
+    E --> F[Finish round and check recovery and progress]
+    F -->|Safe continuation| G{Unique eligible decision?}
+    G -->|No| B
+    G -->|Yes| H[Recheck live authority and consume decision]
+    H -->|Admitted| E
+    H -->|Safe miss before dispatch| B
+    F -->|Uncertain effect| I[Reconcile through the owner]
+    H -->|Stop wins| J[Settle cancellation]
+```
+
+The diagram follows the successful native route. Apply Stop, admission errors and existing terminal conditions at every boundary. The guarded path returns through the same tool-result processing as a model-requested call. It cannot call an internal handler directly or jump to a successful final answer.
+
+### Authoring contract
+
+Start with a single native `read_file` proposal on a supported stateful native route. The following JSON illustrates **provider-facing arguments** for a proposed opt-in schema. The outer call is the predecessor. The optional object has a fixed version, a closed guard and one nonrecursive action.
+
+```json
+{
+  "relativePath": "docs/ready.txt",
+  "startLine": 1,
+  "endLine": 1,
+  "metamagic": {
+    "version": 1,
+    "when": "readRangeCompleted",
+    "action": {
+      "tool": "read_file",
+      "arguments": {
+        "relativePath": "docs/result.txt",
+        "startLine": 1,
+        "endLine": 1
+      }
+    }
+  }
+}
+```
+
+Project the extended definition only for a verified provider adapter and exact first-party tool instance eligible under the current policy. Include the definition and authoring instructions in provider admission, disclosure, cache identity and token measurement. Keep the native function and its provenance intact. The [native read schema](../src/RetroDownfall.Arcanum.Infrastructure/Mcp/InternalTools/ArcanumInternalToolServer.Schemas.cs) is closed. Guild already uses `continuation` for paging.
+
+- Validate the complete response at the adapter boundary while duplicate fields and malformed argument bytes are still detectable. Use an explicit JSON schema and source-generated types. Reject unknown versions, duplicate keys, missing or extra fields, unexpected case, invalid numbers, recursive actions, runtime placeholders and out-of-range arguments. A malformed actionable call retains the existing `Hub.ProviderToolCallInvalid` failure for the whole response. Discarding invalid executable input and running the rest would change its meaning.
+- For the initial contract accept the extension only on a single actionable call. A mixed batch with the extension is invalid. A valid batch without it keeps ordinary behavior. Separate the typed proposal from the original native arguments before dispatch, logging, native persistence and argument binding. Neither arbitrary output text nor reasoning, attachments or tool results can supply a proposal.
+- The model fixes the action and literal arguments. The host assigns the node, predecessor invocation, work, attempt, tool and workspace bindings. Never resolve an argument by interpreting a later output. The provider's `response_format` still belongs to the caller.
+- Authorize only the tested native pair. The initial path excludes client-forwarded tools, external MCP tools, Guild tasks, Familiar transports, authored or stateless turns and `/v1` requests. Unknown adapter, unsupported transcript, tool policy mismatch or absent activation selects the ordinary path before advertising the extension. An extension received outside its negotiated scope has no dispatch authority.
+
+### Decision records
+
+These are semantic fields for a typed implementation. Only the applicable owner may produce each fact.
+
+| Record | Minimum binding | Lifetime |
+| --- | --- | --- |
+| Selected harness | Schema version, canonical revision digest, active generation, compatible provider and tool contract scope | Logical Work |
+| Decision | Attempt, host node ID, predecessor slot, guard version, exact tool binding, validated literal arguments and expected workspace binding | Current attempt only |
+| Owner observation | Exact invocation and dispatch, operation kind, terminal disposition, required completeness, observed input identity and tool-specific facts | Through consumption or invalidation |
+| Omission evidence | Revision, attempt, decision, predecessor and successor evidence references, protected argument binding, continuation boundary, observed send sequence and disposition | Protected qualification evidence |
+| Qualification | Candidate digest, workload and acceptance revisions, environment, paired report, independent outcome references, validity and revocation | Durable when admitted |
+
+Use [ToolInvocationKey.Capture](../src/RetroDownfall.Arcanum.Core/Storage/IToolInvocationStore.cs) for the native argument binding. [ToolInteractionReceiptDerivation](../src/RetroDownfall.Arcanum.Core/Intelligence/ToolInteractionReceipt.cs) derives stable call and result identities from invocation and ordinals. It excludes the arguments and result bytes. Reused provider call IDs are possible. Bind the protected proposal separately to its exact source and successor so changing a guard cannot reuse an earlier decision.
+
+## Authority and settlement
+
+### Selecting a continuation
+
+After a provider round, first finish every actual call/result pair, persist the results, inject queued attachment content once, observe progress and handle reconciliation, recovery guidance and terminal conditions. Only a round that would normally request more reasoning is a candidate for substitution. Use an equivalent decision point after a host-issued tool round.
+
+```text
+if ordinary settlement requires termination or reconciliation
+    return that disposition
+if Work is stopped or the attempt is retiring
+    settle through the existing Work owner
+if fresh judgment, correction or recovery guidance is required
+    retire stale decisions and continue through provider admission
+select unconsumed decisions with matching predecessors and complete owner evidence
+if the number of eligible decisions differs from one
+    retire the unresolved choice and continue through provider admission
+reserve the selected decision once under the current attempt
+submit its fixed action through normal tool admission and settlement
+```
+
+A host reservation prevents competing selectors from reusing a node. It grants no tool rights. Recheck the authoritative Work gate after asynchronous preparation, verify the Session claim, attempt and live tool binding, then use the existing admission and effect protocol. Keep slow I/O outside the Work lock. A change detected at the final check must stop the pending action. If its effect may already have started, the owner must settle it.
+
+Require both the fresh typed observation and the exact durable predecessor call/result under the current claim and invocation slot. Check the confirmed journal state or obtain an authoritative resolution from the owner. A return from `RecordResultAsync` or a `ReceiptHandled` flag alone is insufficient. The result can have committed before journal confirmation, and a handled receipt can be a replay. If confirmation is unresolved, withhold the successor and reconcile. Apply this test again to the successor before certifying an omission. Inject a fault after receipt commit and before confirmation for each action.
+
+For `read_file`, extend the [native read owner](../src/RetroDownfall.Arcanum.Infrastructure/Mcp/InternalTools/ArcanumInternalToolServer.FileTools.cs) to provide a typed, first-party observation of the requested range, completeness and validated resource identity before text capping. Propagate this fact only over the trusted native bridge. Refuse reuse on a short range, truncation, missing file, denial, unknown outcome, changed binding, stale attempt or conflicting receipt. Neither a success-looking string nor an absent failure flag proves a complete read.
+
+The first experiment can bind an isolated immutable fixture. General use needs a verifiable input binding through admission and use. A path string or an earlier timestamp cannot guarantee that property. Recheck workspace containment, symlink and opened-handle identity under the real file owner. Never read the successor's contents in advance to establish readiness. If currentness cannot be established, abstain.
+
+### Dispatch and transcript
+
+1. Allocate a collision-free host tool slot and call correlation ID. Keep the originating model proposal and the host-issued successor distinguishable. The successor consumes a tool position without incrementing the physical provider count. Use the existing per-call ambients, attunement, exact tool provenance, informational Ward pair, Sanctum and tool-specific checks.
+2. Use [ToolInvocationRecovery](../src/RetroDownfall.Arcanum.Api/Intelligence/ToolInvocationRecovery.cs) for the authorized handoff. Record the actual result under the tool's owning persistence and sensitivity policy. Emit ordinary tool observations in order. A tool failure is a real outcome.
+3. Append a valid call/result pair to the next provider transcript using the supported adapter's host correlation rules. Preserve the original round's visible text and same-provider reasoning once. The host action receives no invented reasoning, provider ID, usage or provider event. A provider that cannot consume this history is ineligible.
+4. Compare the actual send sequence at the registered continuation boundary with the control. Record a certified omission only after the exact successor handoff and result are proven and the transport trace excludes an intervening request. Record misses, replay and missing telemetry separately. A counterfactual token estimate cannot establish savings.
+5. At the next real send, rebuild the full context breakdown, output reserve, cache plan and disclosure evidence. Pass through `IModelCallExecutor` for every request. A skipped boundary cannot mint an admission receipt for a later action.
+
+### Failure and race semantics
+
+| Observation | Required behavior |
+| --- | --- |
+| Safe guard miss before handoff | Invalidate the pending node. Continue with the actual observed history only if ordinary policy permits it. |
+| Tool admission denied | Preserve the real refusal, audit and recovery action. A model fallback cannot relax authority. |
+| Invocation still prepared | The current owner can recheck exact intent and preconditions. A missing file can produce a known failure while leaving the journal prepared. |
+| Dispatched with no proven result | Block another handoff. Try authorized exact receipt recovery. For unresolved effects return the existing reconciliation action with the invocation ID. |
+| Completed invocation | Reuse only evidence the owner can verify and disclose. A completed failure cannot satisfy a success guard. Missing protected data leads to the owning inspection or recovery route. |
+| Stop wins before dispatch | Admit no new tool, fallback or provider request. Use existing cleanup and durable inbox disposition. A late Stop after durable completion retains the owning outcome. |
+| Steering wins at a safe boundary | Retire the old attempt and its decisions. Consume the correction once through the existing inbox, then create a fresh attempt under the same Work. During an effect, settle it first. |
+| Disconnect, lost acknowledgement or restart | Respect accepted-key replay and existing Session recovery. Replay creates no new effects. An interrupted graph cannot resume from its transcript, and an unknown provider or tool outcome cannot be assumed successful. |
+
+Assign tool effects through [InferenceWorkAttempt](../src/RetroDownfall.Arcanum.Api/Intelligence/InferenceWorkAttempt.cs). Only eligible stateful streaming work accepts live correction. Keep the exact submitted request identity separate from the execution snapshot. A revision switch cannot invalidate a completed keyed reply or grant a pending invocation another attempt. For a connected stream, emit one terminal disposition for the logical Work. Inspect durable evidence after disconnect.
+
+Preserve [chat-loop progress](Arcanum.CHAT-LOOP.md#termination-progress-and-cancellation) on both routes. Each real tool round participates in the same normalized evidence history, recovery advisory and bounded eviction/reacquisition behavior. New node IDs and graph edits cannot clear it. Preserve [attachment order](Arcanum.CHAT-LOOP.md#5-transcript-and-injection-order), access checks and whole exchanges. Respect the ordinary provider/context boundary, even when skipping the previous inference seemed cheaper.
+
+## Editable harness revisions
+
+The graph represents eligible strategies in the shared loop. The host owns admission, effects and settlement regardless of graph topology. Begin with a graph equivalent to ordinary Wizard. Use the same runtime to interpret a second graph with guarded reuse. Compare the two before admitting optimizer-generated patches.
+
+### Node and edge contracts
+
+| Node | Consumes | Produces |
+| --- | --- | --- |
+| Context | Admitted sources, ordered history, required instructions and model capacity | A context selection or compaction proposal for the existing planner |
+| Model | Validated provider payload and tool definitions | Actor response with optional deferred decisions, or a typed failure |
+| Native tool | Exact authorized action and invocation binding | Owner observation and ordinary result or refusal |
+| Guard | Explicit predecessor evidence and current scope | One eligible decision, abstention or terminal disposition |
+| Recovery | Existing progress, correction and effect state | An authorized continuation or the owning terminal result |
+| Completion | Existing validated final reply or documented handoff | A request for ordinary finalization |
+
+Each node declares a stable local ID, a host-supported kind and version, typed input and output ports, an allowed strategy and its validated parameters. Edges connect compatible ports and carry a branch outcome and explicit dependencies. A data dependency must hold on **every** route to a consumer. Require a unique entry, deterministic branch semantics, reachable required work, a defined miss route and a valid terminal route. Reject ambiguous matches. A guard may narrow a condition. It cannot make a mandatory host predicate optional.
+
+One minimal edit redirects the normal post-tool continuation through a guard. The miss edge returns to ordinary provider preparation. The eligible edge goes to the native tool boundary and returns through settlement. A second edit changes the strategy for selecting optional context before the next real send. Evaluate these edits independently and together. A shorter context can cause a reread that erases a saved call.
+
+Keep control-flow iteration in the existing host loop. Compile each editable segment into an acyclic pass from one host boundary to the next. Every repeated entry must go through the owning progress, correction or recovery check. Reject cycles that only change graph state. This preserves evidence-driven termination without a new turn-wide call or duration cap.
+
+### Validation and identity
+
+An edit contains a format version, exact parent digest and ordered operations. Support node add, delete and modify, plus edge add, delete and redirect. Apply the operations to an isolated candidate, checking each target and expected identity. Check the entire resulting graph before publishing a revision. A rejected edit leaves the parent intact.
+
+1. Decode with bounded, strict, source-generated JSON. Reject duplicates before dictionary conversion, unknown discriminators, invalid literals, dangling references and unsupported schema versions. Constrain editable instructions and context transformations to declared strategy slots. Keep authorization, grading, evidence collection and safety instructions outside the editable vocabulary.
+2. Validate the topology, including alternate edges that bypass prerequisites, orphaned terminal branches, missing abstention and invalid data flow. A model can propose an edit. Only the host compiler can make it executable.
+3. Compute a domain-separated SHA-256 digest of the versioned canonical definition. Include strategy and prompt revisions, node contracts, guard versions and branch semantics. Sort unordered collections by stable key and preserve semantically ordered arrays. Reject inputs outside the canonicalizer's supported domain. Compute a separate patch digest over the parent digest and ordered operations. Commuting edits can yield the same executable graph digest and distinct patch digests. Store lineage and environment binding separately. Test golden vectors, reordered JSON properties, commuting and order-sensitive edits, and cross-version refusal.
+4. Freeze the chosen revision at Work admission. Recheck live capabilities when used. A provider change invalidates outstanding decisions. If the new provider lacks the contract, continue only at a safe ordinary boundary. An incompatible selection for new work resolves to ordinary Wizard.
+
+The graph may select among approved context policies within the existing planner. Preserve protected labels and attribution, instruction priority, required inputs, complete tool pairs and provider capacity. Include the actual final tool surface in cache planning. A change to a provider definition must invalidate an incompatible cached plan. Preview and `run --dry-run` never execute pending decisions.
+
+## Build and test
+
+Generalize the guarded read only after its causal proof holds. The next pair consists of two separate `workspace_check` actions with the built-in `dotnet-build` and `dotnet-test` profiles. Both literal targets and all options are fixed before build. Constrain this case to a trusted, restored, disposable .NET fixture on an eligible macOS host. Enforce the current [workspace check settings](Compendium.README.md#feature-opt-ins), tool policy, SDK selection and containment at each launch.
+
+The [profile catalog](../src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckProfileCatalog.cs) supplies the executable arguments. The profiles use independent run roots and `--no-restore`. Build success establishes the order of execution. Test still performs its normal build work. Do not inject `--no-build`, reuse private run roots or substitute a general command.
+
+| Required fact | Source and negative case |
+| --- | --- |
+| Completed build process | At the [workspace runtime](../src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckRuntime.cs), bind explicit completed status and exit zero to the exact build invocation. Reject absent status, missing exit, launch refusal, cancellation and nonzero exit inside a successful transport. |
+| Matching inputs | Bind the immutable project and source snapshot, profile, selected target, options, SDK, restore artifacts, trusted launch inputs and policy. Revalidate through test launch. Refuse a changed file, substituted SDK, missing restore input or unverifiable binding. |
+| Sufficient evidence | Produce a typed observation before display compaction. Require completeness of all decisive fields. An omitted nullable field, default status, text match or the existing progress flag cannot prove readiness. Distinguish lost capture from subsequent diagnostic paging. |
+| Actual task completion | Independently verify expected test identities, counts and results with protected fixture assets. Include zero tests, skipped required tests and a failing assertion. A correctly dispatched test can still fail the task. |
+
+Run deterministic owner and guard cases on supported test hosts. Record actual native execution, cleanup and diagnostics on an eligible installed host. Preserve the existing ineligible-platform response and avoid counting a skipped platform case as passing evidence.
+
+## Paired evaluation
+
+Use the real Wizard path for whole-task trials. Ordinary Proving Grounds Trials grade an output and the exact-memory evaluator has its own restricted provider boundary. Reuse their evidence disciplines and the [prompt-cache benchmark](../tests/RetroDownfall.Arcanum.PromptCache.Benchmarks/PromptCacheBenchmarkEvidence.cs) pairing approach. The task grader must observe the actual work.
+
+### Frozen protocol
+
+Define the independent pilot, search, validation and sealed final populations by task family and repository. Keep related or near-duplicate tasks together. Use the pilot to freeze the numeric completion margin, positive minimum token saving, confidence rule, sample size, repetitions, workload weights, critical strata, tail-latency limits and stopping rule before search. If the pilot cannot support the intended precision, report that limit.
+
+Freeze the task, fixture, expected outcomes, acceptance revision, tool and workspace contracts, host build, model identity and settings, cache protocol and allowed differences between arms. Isolate workspace copies, profile state, retrieval and history. Counterbalance execution order within matched pairs. Separate cold, warm and unknown cache conditions. Seal a membership manifest so a missing or duplicated result cannot silently change the denominator.
+
+Compare ordinary Wizard, its graph-equivalent baseline, context-only changes, flow-only changes and combined changes. Include a retained-callback control and native batching where the task permits it. Requiring a successful first read makes eager unconditional batching invalid for that task. Cover success, failure, stale evidence, unavailable tools, required new judgment, pressure, cancellation, steering, lost acknowledgements and recovery.
+
+### Counting and admission
+
+Maintain a physical-send observation independently of billing rows. A streamed request can fail after reporting partial usage. An unmetered request can have no billing row at all. Measure the following per assigned task and arm.
+
+- Count actual attempts, completions, verified successes, guard matches, abstentions, substitutions, physical calls and elapsed time, including tail latency. Include authoring, selector, auxiliary, delegated, correction, retry, fallback and finalization work. Count each accounting reference once.
+- Use the provider's reported total where available. Preserve invalid, missing and estimated values separately. Cached input is part of input and reasoning is part of completion. Record price and denomination only where known. Track search and independent grading costs separately from runtime cost. For comparable positive per-task savings, divide the extra experiment cost by those savings to report estimated break-even volume.
+- Report task completion as verified successes divided by assigned completion tasks. Report tokens per assigned task and total observed attempt tokens divided by verified successes. A zero-success denominator is undefined. Keep failed attempts in the population. Declare dedicated interruption and invariant cases separately in advance and enforce their expected dispositions.
+
+For a candidate and the ordinary reference, let `ΔQ` be the paired completion difference and `S = 1 − candidate total tokens / reference total tokens` on the same assigned workload. Use the frozen weights and resample matched observations together, clustering repeats within tasks and respecting family grouping. Apply the gate to the whole workload and separately to each critical stratum named in the manifest. Retain all paired changes and uncertainty. For sparse or all-tied binary pairs use a conservative interval that accounts for unseen disagreements or declare insufficient evidence. Test that a single matching success cannot qualify through a zero-width resampled interval. The release decision requires all of the following.
+
+- The lower confidence bound for `ΔQ` meets the negative of the frozen completion margin.
+- The lower confidence bound for `S` meets the positive materiality target. The candidate uses fewer mean physical calls and satisfies the tail-latency rule.
+- The comparison against the incumbent also meets the frozen regression limits. The immutable ordinary reference prevents small cumulative regressions across generations.
+- Every required authority, privacy, execution, progress, cancellation and recovery invariant passes. A violation rejects the candidate independently of mean improvements.
+
+Missing or conflicting evidence, unavailable required observation, invalid denominator or insufficient precision yields an inconclusive comparison. A known violation remains a failure. Neither disposition authorizes activation. Performance thresholds govern experiments and release decisions only.
+
+## Offline search
+
+Use a deterministic proposer for fixtures and an explicitly selected model-backed proposer for live experiments. Hold the actor weights fixed. Send only the authorized parent definition and sanitized search feedback. The proposer has no access to validation or final tasks. The isolated actor sees only its current task prompt, authorized tools and workspace. Keep protected answers, grading assets, membership lists and other arms inaccessible. Treat all model-proposed changes as untrusted data.
+
+```text
+parent = validated starting revision
+for each permitted search round
+    propose ordered patches against the exact parent
+    compile each candidate in isolation and record rejections
+    run parent and candidates on matched fresh search fixtures
+    compare against parent and the immutable ordinary reference
+    retain the best admissible revision under the frozen rule
+    otherwise retain parent
+freeze the shortlist and apply the declared validation selection rule
+emit one inactive finalist with lineage and evidence, or no selection
+```
+
+Retain a reason for every disposition, including invalid patches, failed trials, stale parents and tied scores. Charge all proposer work. Freeze tie and multiple-comparison handling before validation. Withhold validation feedback from subsequent search. A changed candidate requires fresh independent evaluation. Optional future selectors may choose among eligible IDs or abstain. Embeddings may retrieve authorized examples. Neither can create authority or rewrite active decisions.
+
+Give each experiment an explicit stop condition and cancellation scope. Host-managed long-running work uses [the operation coordinator and recovery registry](Arcanum.DESIGN.md#108-durable-operation-ledger-and-restart-reconciliation). Register one descriptor and idempotent handler per new kind. Renew the lease, fence writes by owner and revision, and checkpoint only minimal encrypted identities and progress. After lease loss stop admitting effects. Recover exact durable evidence or reconcile uncertain paid work before proceeding. A restart must never turn an incomplete proposal into an active revision.
+
+## Qualification and activation
+
+The selected candidate remains inactive for ordinary turns through final evaluation. Atomically reserve the sealed workload for the exact finalist and protocol before the first final dispatch. Only one owner can acquire it. Record exposure durably before sending any task. Concurrent or interrupted attempts cannot reuse an exposed workload as fresh. Apply the frozen paired protocol once. Preserve a failing or inconclusive outcome. Any adaptive retry requires a fresh sealed population. The installer or operator can always select ordinary Wizard for subsequent work.
+
+### Evidence binding
+
+Metamagic owns the minimum protected record needed to qualify, activate and roll back the exact graph. Its inputs are the frozen finalist and lineage, the independently versioned host-owned graders and paired report, and existing provider accounting. Qualification must work on an installation with the general Crucible runtime and outcome ledger absent.
+
+| Binding | Evidence the host must verify |
+| --- | --- |
+| Executable candidate | Canonical graph digest, parent and patch identities, supported schema, guard and strategy versions |
+| Evaluation | Sealed workload, protocol, independent fixture and grader revisions, paired membership, hard invariant outcomes and measured differences |
+| Task observation | Run, attempt, arm and workspace revision, expected and observed facts, terminal disposition and completeness |
+| Execution scope | Host build, tool contracts, provider and model settings, applicable policy and environment identities |
+| Accounting | Exact transport observations and accounting references, with reported, estimated and unavailable measures distinguished |
+| Decision | Qualification identity, decision rule version, result, reason, validity and revocation state |
+
+The host checks each expected marker and the actual read sequence. For a process-backed check, require the expected exit, completed process, complete decisive evidence and matching workspace, harness and environment. A workspace build controlled by the candidate cannot independently qualify it. Reject swapped outcomes, mutable grader assets, unavailable evidence or an incomplete join. Protect the record and its supporting evidence from candidate writes. Publish the decision only once the exact evidence is durable and readable.
+
+Keep the **checked workspace revision**, **independent acceptance revision** and **graph revision** distinct. This preserves the identities needed to assess later reuse with the [Crucible contracts](../src/RetroDownfall.Arcanum.Core/Crucible/CrucibleContracts.cs). A marker comparison has its own observation type. Never fabricate a process exit to fit a different evidence contract. Reuse the existing accounting owner and keep general work adjudication outside Metamagic.
+
+### Operator contract
+
+Expose authenticated inspection, activation of an exact qualified revision, rollback to an eligible revision and selection of ordinary behavior. Report the effective revision, generation, compatible scope, measurements and a safe reason when a candidate is ineligible. Keep an authoritative selection record. A configuration opt-in, if needed, controls feature availability. It cannot substitute for a qualification record.
+
+1. Revalidate the sealed bytes, evidence, acceptance and compatibility against the current installation. Bind the expected generation, intended target and command identity. Reject stale writers. An exact retry returns the recorded disposition.
+2. Commit the selection and its durable evidence reference atomically under the current generation. A crash exposes either the complete old selection or the complete new selection. A qualification check followed by an unrelated pointer write would leave a race.
+3. Pin the selected revision and generation when the host admits Work. Wizard resolves the actual provider lease later. Check compatibility against that lease, model, adapter, policy and filtered tool set before projecting any extension on each attempt. Discard pending decisions on provider fallback or a no-tools restart. Never reselect a newer revision during that Work. Rollback affects subsequent work. Revalidate live rights at each dispatch. Revocation or invalid evidence suppresses pending decisions even on a pinned turn.
+4. On drift, revocation, restore or missing evidence refuse the affected selection. When safe, use ordinary Wizard for new work and expose the reason. A restored snapshot grants no right to resume an old action. Reconcile uncertain existing effects under their original owners.
+
+Follow the [API envelope](Arcanum.API.md#81-wire-contract-the-apiresponset-envelope) and [CLI output contract](Arcanum.Command.Reference.md#output-and-exit-behavior). Register native payloads in `ArcanumJsonContext`. Keep CLI handlers server-backed and thin. If configuration changes, use mutable binding properties and update Compendium validation and upgrade behavior. Publish exact operator syntax in the owning references when implemented.
+
+### Storage and privacy
+
+Keep live EDGs and unresolved literal actions in memory. A durable observation confers no replay rights. Persist only the evidence and qualified artifacts required by the owning feature, with immutable source lineage, least applicable authority and inherited sensitivity. Exclude raw content, credentials, paths, private reasoning and guessable argument digests from supplemental telemetry. Keep any required correlation in authorized protected storage.
+
+Use admitted SQLCipher connections and transactions, parameterized direct SQL for authored queries and set mutations, and [fingerprinted schema transitions](Arcanum.DESIGN.md#545-schema-installation-serialization-and-crash-consistency). Cover fresh installation, upgrades, corrupted or unavailable evidence, backup, restore, owner deletion, retention, protected purge and factory reset from the first retained derivative. Apply [OATH sensitivity and disclosure](Arcanum.OATH.md#12-sensitivity-and-protected-derivatives) to proposal inputs, artifacts and reports.
+
+## Verification guide
+
+Use deterministic barriers at guard selection, last admission, handoff, result commit and publication. Reverse each race so both legal winners are exercised without sleeps. A test that asserts only a final string will miss duplicate effects.
+
+| Failure to inject | Required observation | Existing test or owner |
+| --- | --- | --- |
+| Stop during preparation, steering between reads | No new action after Stop, one consumed correction on eligible work, stale EDG retired | [Work steering](../tests/RetroDownfall.Arcanum.Tests/Api/InferenceWorkSteeringTests.cs) |
+| Concurrent duplicate, lost tool acknowledgement | One dispatch ticket, proven replay or explicit reconciliation | [Invocation recovery](../tests/RetroDownfall.Arcanum.Tests/Intelligence/ToolInvocationRecoveryTests.cs) |
+| Disconnect after reply commit | Original keyed outcome without new effects | [Disconnect and idempotency](../tests/RetroDownfall.Arcanum.Tests/Intelligence/TurnDisconnectAndIdempotencyCharacterizationTests.cs) |
+| Repeated evidence with new node IDs or after eviction | Existing no-progress decision and one permitted reacquisition | [Progress detector](../tests/RetroDownfall.Arcanum.Tests/Intelligence/ToolLoopProgressDetectorTests.cs) |
+| SDK retry, partial usage or missing usage | All actual sends observable and accounting preserved | [SDK retry](../tests/RetroDownfall.Arcanum.Tests/Intelligence/PromptCacheSdkRetryTests.cs) |
+| Build reports success but target changes | No guarded test launch | [Workspace checks](../tests/RetroDownfall.Arcanum.Tests/Mcp/WorkspaceCheckToolTests.cs) |
+| Lease loss or partial evaluation publication | No duplicated paid work or partial activation | [Evaluation recovery](../tests/RetroDownfall.Arcanum.Tests/ProvingGrounds/MemoryEvaluationCrashRecoveryTests.cs) |
+| Changed candidate or grader | Binding refused, previous valid selection or ordinary path | [Crucible contracts](../tests/RetroDownfall.Arcanum.Tests/Crucible/CrucibleContractTests.cs) |
+
+Run from the repository root on a supported host. Start with the existing continuation and recovery tests. Add the failing behavioral regression through the normal entry points before changing execution.
+
+```sh
+dotnet test tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj --filter "FullyQualifiedName~ToolContinuation_preserves_each_round|FullyQualifiedName~ToolInvocationRecoveryTests"
+```
+
+Use the [repository verification commands](../AGENTS.md#build-test-verify) for the runtime suite, coverage, IL/AOT and native publish gates. A managed fixture establishes host behavior. Verify installed behavior on the exact Native AOT binary and claimed platform. Record live model evidence separately from scripted traffic. Preserve sanitized test names, build identity, environment, attempted cases and measured results outside the maintained design.
+
+## Contract references
+
+- [Arcanum design](Arcanum.DESIGN.md#107-end-to-end-turn-lifecycle-and-chat-loop) owns the running architecture, persistence and tests. [Chat loop](Arcanum.CHAT-LOOP.md) specifies message and attachment ordering.
+- [Native work control](Arcanum.API.md#native-inference-work-control) and [Session evidence](Arcanum.API.md#818-session-api) own the wire contract. [Command Reference](Arcanum.Command.Reference.md#arcanum-run) owns operator syntax. [Compendium](Compendium.README.md) owns configuration.
+- [HarnessMinusMinus](https://arxiv.org/abs/2610.32813v3) describes Guarded Decision Reuse, Certified Callback Substitution and offline improvement. The [reference implementation](https://github.com/microsoft/HarnessMinusMinus) provides the research context for the design.

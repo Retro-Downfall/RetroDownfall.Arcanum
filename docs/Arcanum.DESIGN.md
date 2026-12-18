@@ -1845,6 +1845,8 @@ The operator can inspect, correct, retire, reinstate, pin, and unpin one exact G
 
 This section is the canonical ordered workflow for every Master inference turn. It describes the shared logical run, buffered/streaming differences, fallback and correction loops, persistence, cost/context admission, cancellation, and terminal event behavior.
 
+[Metamagic](Arcanum.METAMAGIC.md) describes the proposed extension for reusing a resolved tool decision at the continuation boundary and qualifying changes to the execution graph.
+
 #### 10.7.1 Ownership, projections, and entry points
 
 ```text
