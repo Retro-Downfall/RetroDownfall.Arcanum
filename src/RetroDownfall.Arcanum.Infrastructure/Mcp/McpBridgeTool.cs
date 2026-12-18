@@ -130,7 +130,9 @@ internal sealed class McpBridgeTool : AIFunction
     {
         NativeReadFileObservation? readObservation = PersistedToolInvocationAmbient.Current?.ReadFileObservation;
 
-        if (readObservation is not null && !OwnsNativeReadFile)
+        NativeCheckObservation? checkObservation = PersistedToolInvocationAmbient.Current?.CheckObservation;
+
+        if ((readObservation is not null && !OwnsNativeReadFile) || (checkObservation is not null && !OwnsWorkspaceCheckResult))
         {
             return new McpToolFailure(new ToolOutcome(ToolOutcomeCode.WorkspacePolicyDenied))
             {
@@ -189,7 +191,7 @@ internal sealed class McpBridgeTool : AIFunction
             // dispatched. Timeout, disposal, channel completion, and generic transport failures
             // after CallToolAsync begins are ambiguous: the tool may already have side effects,
             // so retrying on another server could double-execute a mutation.
-            if (_fallbackClient is null || readObservation is not null
+            if (_fallbackClient is null || readObservation is not null || checkObservation is not null
                 || PersistedToolInvocationAmbient.Current?.WorkspaceMutation is not null)
             {
                 throw;

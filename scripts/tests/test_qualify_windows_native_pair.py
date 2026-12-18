@@ -120,7 +120,7 @@ class GitBashResolverTests(unittest.TestCase):
             root = Path(temporary)
             output = root / "evidence"
             output.mkdir()
-            subject = pair.Pair(root, "a" * 40, "b" * 40, "win-x64", "10.0.403", output)
+            subject = pair.Pair(root, "a" * 40, "b" * 40, "win-x64", "11.0.101", output)
             subject.prepare_git_bash()
             self.assertTrue(Path(subject.shell_identity["nestedBash"]).is_file())
             self.assertTrue(Path(subject.shell_identity["cygpath"]).is_file())
@@ -185,7 +185,7 @@ class ToolchainTests(unittest.TestCase):
         properties = {key: "" for key in pair.PROPERTIES}
         properties.update(CppLinker=str(self.tools["link.exe"]), CppLibCreator=str(self.tools["lib.exe"]),
                           IlcToolsPath=str(self.root), IlcSdkPath=str(native),
-                          NETCoreSdkVersion="10.0.403", _VCVarsAllFound="0",
+                          NETCoreSdkVersion="11.0.101", _VCVarsAllFound="0",
                           _hostArchitecture="x64", _targetArchitecture="x64", _FindVCVarsallOutput="actual SDK libraries",
                           PublishAot="true", SelfContained="true", PublishSingleFile="false", _IsPublishing="true", PublishAotUsingRuntimePack="true")
         self.raw = {"Properties": properties, "Items": {key: [] for key in pair.PACK_ITEMS}}
@@ -203,7 +203,7 @@ class ToolchainTests(unittest.TestCase):
         return text
 
     def capture(self):
-        return pair.Pair(self.root, "a" * 40, "b" * 40, "win-x64", "10.0.403",
+        return pair.Pair(self.root, "a" * 40, "b" * 40, "win-x64", "11.0.101",
                          self.output, runner=self.runner, platform_name="Windows").capture_toolchain("fixture")
 
     def test_snapshot_uses_resolved_tools_pack_bytes_and_post_resolution_targets(self):
@@ -286,7 +286,7 @@ class PairTests(unittest.TestCase):
         if argv[0] == "git":
             output = subprocess.check_output(argv, cwd=cwd, stderr=subprocess.STDOUT).decode()
         elif argv[:2] == ["dotnet", "--version"]:
-            output = "10.0.403\n"
+            output = "11.0.101\n"
         elif argv[:2] == ["dotnet", "--info"]:
             output = " RID: " + ("win-arm64" if self.wrong_rid else "win-x64") + "\n"
         elif argv[0] == "bash" or Path(argv[0]).name == "bash.exe":
@@ -323,7 +323,7 @@ class PairTests(unittest.TestCase):
 
     def subject(self, **kwargs):
         options = dict(repo=self.repo, baseline=self.baseline, candidate=self.candidate,
-                       rid="win-x64", sdk="10.0.403", output=self.out,
+                       rid="win-x64", sdk="11.0.101", output=self.out,
                        runner=self.fake_run, platform_name="Windows")
         options.update(kwargs)
         return pair.Pair(**options)

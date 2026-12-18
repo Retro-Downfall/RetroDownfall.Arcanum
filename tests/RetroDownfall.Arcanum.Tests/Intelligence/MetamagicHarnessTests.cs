@@ -24,7 +24,7 @@ public sealed class MetamagicHarnessTests
 
         McpBridgeTool read = new("read_file", "read", schema.RootElement, client, 4096);
 
-        MetamagicReadExperiment attempt = new(read, Path.GetTempPath(), new(MetamagicHarness.Guarded, Path.GetTempPath()));
+        MetamagicAttempt attempt = new(read, Path.GetTempPath(), new(MetamagicHarness.Guarded, Path.GetTempPath()));
 
         ContextMaterializationLedger ledger = new(null, new(4, 4, 4096, 4096));
 
@@ -64,7 +64,7 @@ public sealed class MetamagicHarnessTests
 
             var selection = new MetamagicSelection(MetamagicHarness.Guarded, workspace.Root);
 
-            MetamagicReadExperiment attempt = new(read, workspace.Root, selection);
+            MetamagicAttempt attempt = new(read, workspace.Root, selection);
 
             ContextMaterializationLedger ledger = new(null, new(4, 4, 4096, 4096));
 
@@ -81,7 +81,7 @@ public sealed class MetamagicHarnessTests
                 RawRepresentation = OpenAI.Chat.ChatToolCall.CreateFunctionToolCall("source", "read_file", BinaryData.FromString(arguments)),
             };
 
-            var proposal = Assert.IsType<MetamagicReadExperiment.Decision>(attempt.Decode([call], [], 0).Value);
+            var proposal = Assert.IsType<MetamagicAttempt.ReadDecision>(attempt.Decode([call], [], 0).Value);
 
             var first = Assert.IsType<NativeReadFileInput>(NativeReadFileInput.TryCapture(workspace.Root, "first.txt"));
 
@@ -91,7 +91,7 @@ public sealed class MetamagicHarnessTests
 
             TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            async Task<MetamagicReadExperiment.Callback?> Settle()
+            async Task<MetamagicAttempt.Callback?> Settle()
             {
                 await release.Task;
 
@@ -102,13 +102,13 @@ public sealed class MetamagicHarnessTests
 
             release.SetResult();
 
-            var winner = Assert.Single((await Task.WhenAll(settlements)).OfType<MetamagicReadExperiment.Callback>());
+            var winner = Assert.Single((await Task.WhenAll(settlements)).OfType<MetamagicAttempt.Callback>());
 
             Assert.Same(proposal, winner.Decision);
 
-            Assert.Equal("second.txt", winner.Decision.Successor.RelativePath);
+            Assert.Equal("second.txt", proposal.Successor.RelativePath);
 
-            MetamagicReadExperiment retry = new(read, workspace.Root, selection);
+            MetamagicAttempt retry = new(read, workspace.Root, selection);
 
             Assert.Null(retry.Settle(0, receipt, true));
 

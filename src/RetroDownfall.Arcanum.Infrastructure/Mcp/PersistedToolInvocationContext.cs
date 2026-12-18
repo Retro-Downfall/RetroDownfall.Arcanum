@@ -13,6 +13,8 @@ internal sealed record PersistedToolInvocationContext(
 {
     internal GuildOperatorWorkspaceWrite.Call? WorkspaceMutation { get; init; }
 
+    internal NativeCheckObservation? CheckObservation { get; init; }
+
     internal NativeReadFileObservation? ReadFileObservation { get; init; }
 
     internal bool IsValid =>

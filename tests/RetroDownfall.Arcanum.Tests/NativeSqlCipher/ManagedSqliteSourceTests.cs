@@ -8,6 +8,22 @@ namespace RetroDownfall.Arcanum.Tests.NativeSqlCipher;
 public sealed class ManagedSqliteSourceTests
 {
     [Fact]
+    public void Self_built_provider_targets_the_application_framework()
+    {
+        string? Target(Assembly assembly) =>
+            assembly.GetCustomAttribute<global::System.Runtime.Versioning.TargetFrameworkAttribute>()?.FrameworkName;
+
+        var framework = Target(typeof(SqliteConnection).Assembly);
+
+        Assert.Equal(Target(typeof(ManagedSqliteSourceTests).Assembly), framework);
+
+        using var manifest = global::System.Text.Json.JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(VendorRoot, "source-manifest.json")));
+
+        Assert.Equal("net11.0", manifest.RootElement.GetProperty("target_framework").GetString());
+    }
+
+    [Fact]
     public void Self_built_provider_preserves_the_original_public_contract_and_assembly_identity()
     {
         Assembly assembly = typeof(SqliteConnection).Assembly;

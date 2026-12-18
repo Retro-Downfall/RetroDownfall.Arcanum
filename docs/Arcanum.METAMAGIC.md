@@ -1,6 +1,6 @@
 # Metamagic execution graphs
 
-Metamagic lets Arcanum use a decision the model already made when a native tool later proves its prerequisite. Wizard runs a typed, editable harness in an isolated qualification workspace. Version 1 supports one guarded native read and an optional workspace context policy. The build-to-test workload, recursive search and production activation are future work. The owning reference documents describe the public interfaces.
+Metamagic lets Arcanum use a decision the model already made when a native tool later proves its prerequisite. Wizard runs a typed, editable harness in an isolated qualification workspace. Version 1 supports a guarded native read, an optional workspace context policy and a [guarded build followed by a test](#build-and-test). Recursive search and production activation remain future work. The owning reference documents describe the public interfaces.
 
 Start with [the guarded read](#the-guarded-read). For changes to the runtime, read [authority and settlement](#authority-and-settlement) before modifying the loop. For optimizer work, start with [editable harness revisions](#editable-harness-revisions) and [paired evaluation](#paired-evaluation).
 
@@ -174,19 +174,21 @@ Preserve [chat-loop progress](Arcanum.CHAT-LOOP.md#termination-progress-and-canc
 
 ## Editable harness revisions
 
-[MetamagicHarness](../src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicHarness.cs) compiles an immutable program. [InferenceWorkRegistry](../src/RetroDownfall.Arcanum.Api/Intelligence/InferenceWorkRegistry.cs) captures the program and absolute fixture root once at logical Work admission. The [Wizard interpreter](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicReadExperiment.cs) creates a fresh decision graph for each eligible attempt after the Microsoft.Extensions.AI lease, adapter and filtered tools are known. A provider change, consumed correction or no-tools restart leaves no executable decision behind. No graph is recovered from Session Entries or restored receipts.
+[MetamagicHarness](../src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicHarness.cs) compiles an immutable program. [InferenceWorkRegistry](../src/RetroDownfall.Arcanum.Api/Intelligence/InferenceWorkRegistry.cs) captures the program and absolute fixture root once at logical Work admission. The [Wizard interpreter](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicAttempt.cs) creates a fresh decision graph for each eligible attempt after the Microsoft.Extensions.AI lease, adapter and filtered tools are known. A provider change, consumed correction or no-tools restart leaves no executable decision behind. No graph is recovered from Session Entries or restored receipts.
 
 For an isolated host set the fixture workspace described [above](#the-guarded-read) and choose one value of `ARCANUM_METAMAGIC_QUALIFICATION`. An absent or unknown mode leaves the ordinary path in place. The shipped selector accepts only compiled, named revisions. Arbitrary graph bytes have no path from a request, tool or model to execution.
 
-| Mode | Core revision | Optional workspace retrieval on continuation | Deferred read |
+| Mode | Core revision | Optional workspace retrieval on continuation | Deferred action |
 | --- | --- | --- | --- |
 | `baseline` | `Baseline` | Ordinary | No declaration |
 | `context` | `Context` | Keep the first ranked chunk | No declaration |
 | `retained` | `Retained` | Ordinary | Declare and validate, return to provider |
 | `guarded` | `Guarded` | Ordinary | Declare, validate and check the guard |
 | `combined` | `Combined` | Keep the first ranked chunk | Declare, validate and check the guard |
+| `build-serial` | `Baseline` | Ordinary | Observe the two checks chosen by separate provider calls |
+| `build-test` | `BuildTest` | Ordinary | Declare the Release test and check the build receipt |
 
-The live driver exercises the disabled, retained and guarded arms. The endpoint suite also exercises the baseline, context and combined revisions on both native routes. A fixture without workspace retrieval cannot measure a token saving from compaction.
+The live read driver exercises the disabled, retained and guarded arms. The endpoint suite also exercises the baseline, context and combined revisions on both native routes. A fixture without workspace retrieval cannot measure a token saving from compaction.
 
 ### Node and edge contracts
 
@@ -199,9 +201,9 @@ The live driver exercises the disabled, retained and guarded arms. The endpoint 
 | Recovery | Existing progress, correction and effect state | An authorized continuation or the owning terminal result |
 | Completion | Existing validated final reply or documented handoff | A request for ordinary finalization |
 
-The v1 compiler binds every strategy name to one immutable implementation contract. The pass starts at `ContextV1` or `CompactWorkspaceV1`. `Prepared` selects `WizardV1` or `WizardWithReadProposalV1`. An `Answer` selects `CompleteV1` for ordinary validation and finalization. `Calls` selects `NativeBatchV1`. Only a settled round reaches `RecoveryV1`, and only host-authorized continuation takes `Continue` to `FallbackV1` or `ConfirmedRangeV1`. The latter requires the proposal strategy. Its mutually exclusive outcomes are `Abstain` to fallback and `Eligible` to `LiteralReadV1`. Fallback ends this pass and prepares a new send. A literal read ends it at native admission. Host failures and stops take precedence over all ports.
+The v1 compiler binds every strategy name to one immutable implementation contract. The pass starts at `ContextV1` or `CompactWorkspaceV1`. `Prepared` selects `WizardV1`, `WizardWithReadProposalV1` or `WizardWithBuildProposalV1`. An `Answer` selects `CompleteV1` for ordinary validation and finalization. `Calls` selects `NativeBatchV1`. Only a settled round reaches `RecoveryV1`, and only host-authorized continuation takes `Continue` to `FallbackV1` or a matching guard. The read program pairs `ConfirmedRangeV1` with `LiteralReadV1`. The build program pairs `ConfirmedBuildV1` with `LiteralTestV1`. The compiler rejects mixed pairs. Each guard routes `Abstain` to fallback and `Eligible` to its literal action. Fallback ends this pass and prepares a new send. A literal action ends it at native admission. Host failures and stops take precedence over all ports.
 
-The attempt graph has at most one dependency, from the sole call in round R to its fully specified successor in R+1. The interpreter atomically consumes the batch for R once. A mismatched round cannot take the slot. A missing or incomplete observation consumes the opportunity and returns to Wizard. No callback can author another callback. The host rechecks both input identities before dispatch and the native owner checks them again at read time. A repeated call ID cannot authorize another operation in the same selected Work.
+The attempt graph has at most one dependency, from the sole call in round R to its fully specified successor in R+1. The interpreter atomically consumes the batch for R once. A mismatched round cannot take the slot. A missing or incomplete observation consumes the opportunity and returns to Wizard. No callback can author another callback. The host rechecks both input identities before dispatch and the native owner checks them again at read or process launch time. A repeated call ID cannot authorize another operation in the same selected Work.
 
 Each node declares a stable local ID, a host-supported kind and version, typed input and output ports, an allowed strategy and its validated parameters. Edges connect compatible ports and carry a branch outcome and explicit dependencies. A data dependency must hold on **every** route to a consumer. Require a unique entry, deterministic branch semantics, reachable required work, a defined miss route and a valid terminal route. Reject ambiguous matches. A guard may narrow a condition. It cannot make a mandatory host predicate optional.
 
@@ -236,7 +238,27 @@ The graph may select among approved context policies within the existing planner
 
 ## Build and test
 
-Generalize the guarded read only after its causal proof holds. The next pair consists of two separate `workspace_check` actions with the built-in `dotnet-build` and `dotnet-test` profiles. Both literal targets and all options are fixed before build. Constrain this case to a trusted, restored, disposable .NET fixture on an eligible macOS host. Enforce the current [workspace check settings](Compendium.README.md#feature-opt-ins), tool policy, SDK selection and containment at each launch.
+This qualification workload runs two real `workspace_check` actions in a trusted, restored, disposable .NET 11 project on macOS arm64. The first provider response chooses both profiles. The host observes the build, then admits the test only on a confirmed success. No inference or embedding call maintains the graph or evaluates the guard.
+
+The following object is the entire argument list of the sole build call in `build-test`. The optional `metamagic` field belongs to the provider declaration. The interpreter validates the original wire bytes, rejects extra fields, duplicates and eager batches, and strips the extension before journaling or invoking MCP. Each native call receives only its profile and options. The workspace resolver must independently select the exact project.
+
+```json
+{
+  "profile": "dotnet-build",
+  "options": { "configuration": "release" },
+  "metamagic": {
+    "version": 1,
+    "when": "buildSucceeded",
+    "target": "CheckedTests.csproj",
+    "action": {
+      "tool": "workspace_check",
+      "arguments": { "profile": "dotnet-test", "options": { "configuration": "release" } }
+    }
+  }
+}
+```
+
+[NativeCheckObservation](../src/RetroDownfall.Arcanum.Infrastructure/Mcp/NativeCheckObservation.cs) stays inside the persisted native invocation. Its single-use evidence binds the attempt decision, actual receipt, unique run and sealed input snapshot. The runtime checks [workspace check settings](Compendium.README.md#feature-opt-ins), tool authority, launch chain, SDK, restore manifest, package root and jail. A safe guard miss returns to Wizard. A changed binding during preflight prevents process start. A lost post-dispatch acknowledgement requires reconciliation. Replaying a receipt cannot release a pending action.
 
 The [profile catalog](../src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckProfileCatalog.cs) supplies the executable arguments. The profiles use independent run roots and `--no-restore`. Build success establishes the order of execution. Test still performs its normal build work. Do not inject `--no-build`, reuse private run roots or substitute a general command.
 
@@ -247,7 +269,18 @@ The [profile catalog](../src/RetroDownfall.Arcanum.Infrastructure/Workspaces/Cod
 | Sufficient evidence | Produce a typed observation before display compaction. Require completeness of all decisive fields. An omitted nullable field, default status, text match or the existing progress flag cannot prove readiness. Distinguish lost capture from subsequent diagnostic paging. |
 | Actual task completion | Independently verify expected test identities, counts and results with protected fixture assets. Include zero tests, skipped required tests and a failing assertion. A correctly dispatched test can still fail the task. |
 
-Run deterministic owner and guard cases on supported test hosts. Record actual native execution, cleanup and diagnostics on an eligible installed host. Preserve the existing ineligible-platform response and avoid counting a skipped platform case as passing evidence.
+### Reproduce the build workload
+
+Run `MetamagicBuildTests` for portable graph, owner and launch checks. Run the [native driver](../scripts/qualify_metamagic_checks.py) from the repository root against the retained shipping publish on an eligible Mac. It requires a trusted root-owned `/opt/dotnet/dotnet` with .NET 11, the normal macOS jail, a local volume supporting user immutable flags and the packages listed in the driver's project template in the local NuGet cache.
+
+```sh
+python3.14 -B -m unittest scripts.tests.test_metamagic_checks
+python3.14 -B scripts/qualify_metamagic_checks.py --executable /absolute/path/to/publish/RetroDownfall.Arcanum.Cli
+```
+
+Each arm has a private profile, Session, workspace and pinned SDK. The driver restores offline, seals the disposable input tree and clears the flags during teardown. It checks the apphost PID, Native AOT status and profile. The scripted loopback provider observes tool-result counts `[0, 1, 2]` in the serial arm and `[0, 2]` in the guarded arm. The report ties both native observations to the committed Session exchanges and the skipped send to the exact pair of receipts. Turn times include both processes and local provider traffic. Use repeated matched runs with a real model to estimate production latency and token savings.
+
+The grader lives outside the workspace. It requires exit zero, explicit success and exactly one passing TRX result with SHA-256 of the UTF-8 text `CheckedTest.Required|Passed`. A compiler error must return to the provider with one build result, no omission and no test invocation. A failed assertion, skipped method and zero discoveries are separate negative controls. Stop cases wait for a marker written inside the actual build or test, then require the stopped stream and removal of the run roots. An unavailable host or missing evidence leaves qualification inconclusive. Use the same fixtures and oracle for paired evaluation in #448.
 
 ## Paired evaluation
 

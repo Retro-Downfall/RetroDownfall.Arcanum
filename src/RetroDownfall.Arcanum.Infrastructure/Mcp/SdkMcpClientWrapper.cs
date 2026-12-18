@@ -387,21 +387,26 @@ internal sealed class SdkMcpClientWrapper : IMcpClient
 
         using CancellationTokenSource? timeoutCts = noPerRequestTimeout ? null : new CancellationTokenSource(timeout);
 
-        var check = IsHostOwned && toolName == ToolRiskClassifier.WorkspaceCheckToolName
-            ? PersistedToolInvocationAmbient.Current?.WorkspaceMutation
+        var invocation = IsHostOwned && toolName == ToolRiskClassifier.WorkspaceCheckToolName
+            ? PersistedToolInvocationAmbient.Current
             : null;
 
-        using CancellationTokenSource? checkTimeout = check is not null && timeoutCts is not null
+        bool joinCleanup = invocation?.WorkspaceMutation is not null || invocation?.CheckObservation is not null;
+
+        using CancellationTokenSource? checkTimeout = joinCleanup && timeoutCts is not null
             ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token)
             : null;
 
         CancellationToken checkCancellation = checkTimeout?.Token ?? cancellationToken;
 
-        if (check is not null)
+        if (joinCleanup)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!check.TryBindCheckCaller(checkCancellation))
+            bool bound = invocation!.WorkspaceMutation?.TryBindCheckCaller(checkCancellation)
+                ?? invocation.CheckObservation!.TryBindCaller(checkCancellation);
+
+            if (!bound)
             {
                 throw new InvalidOperationException("The owned workspace check has already been dispatched.");
             }
@@ -409,13 +414,13 @@ internal sealed class SdkMcpClientWrapper : IMcpClient
 
         // Only the exact host-owned check receives the caller and configured timeout signal
         // directly. Its SDK request stays open while the handler establishes a cleanup receipt.
-        using CancellationTokenSource linked = check is not null
+        using CancellationTokenSource linked = joinCleanup
             ? CancellationTokenSource.CreateLinkedTokenSource(_completionCts.Token)
             : timeoutCts is null
                 ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _completionCts.Token)
                 : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token, _completionCts.Token);
 
-        using CancellationTokenRegistration cleanupDeadline = check is not null
+        using CancellationTokenRegistration cleanupDeadline = joinCleanup
             ? checkCancellation.UnsafeRegister(
                 static state => ((CancellationTokenSource)state!).CancelAfter(
                     WorkspaceCheckAppleContainerRunner.MaximumCancellationSettlement), linked)

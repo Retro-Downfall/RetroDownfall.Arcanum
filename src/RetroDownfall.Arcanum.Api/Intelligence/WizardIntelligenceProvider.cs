@@ -3508,7 +3508,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                 ChatOptions streamChatOptions = CreateInferenceChatOptions(streamUsesTools, streamTurnContext.InferenceTools, request, lease);
 
-                MetamagicReadExperiment? metamagic = MetamagicReadExperiment.TryCreate(
+                MetamagicAttempt? metamagic = MetamagicAttempt.TryCreate(
                     workAttempt?.Work.Metamagic, lease, streamChatOptions, streamTurnContext,
                     workAttempt is not null && !request.ForwardClientTools && streamActiveSpell is null
                         && (covenantScope is null or { Protection: null, HistoryTainted: false, DerivedSensitivity: null })
@@ -3638,7 +3638,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                 int hostToolRoundCount = 0;
 
-                MetamagicReadExperiment.Callback? scheduledRead = null;
+                MetamagicAttempt.Callback? scheduledAction = null;
 
                 inferenceError = null;
 
@@ -3656,11 +3656,11 @@ public sealed partial class WizardIntelligenceProvider(
 
                 while (true)
                 {
-                    MetamagicReadExperiment.Callback? hostRead = scheduledRead;
+                    MetamagicAttempt.Callback? hostAction = scheduledAction;
 
-                    scheduledRead = null;
+                    scheduledAction = null;
 
-                    MetamagicReadExperiment.Decision? deferredRead = null;
+                    MetamagicAttempt.Decision? deferredAction = null;
 
                     string? roundText = null;
 
@@ -3668,19 +3668,19 @@ public sealed partial class WizardIntelligenceProvider(
 
                     List<FunctionCallContent> toolCalls;
 
-                    if (hostRead is not null) InferenceWorkAttempt.ThrowIfDispatchCancelled(inferenceToken);
+                    if (hostAction is not null) InferenceWorkAttempt.ThrowIfDispatchCancelled(inferenceToken);
 
-                    if (hostRead is not null && hostRead.Prerequisite.IsCurrent() && hostRead.Decision.Input.IsCurrent())
+                    if (hostAction is not null && metamagic!.IsCurrent(hostAction))
                     {
                         InferenceWorkAttempt.ThrowIfDispatchCancelled(inferenceToken);
 
                         hostToolRoundCount++;
 
-                        toolCalls = [hostRead.Decision.Successor.CreateCall(hostRead.Decision.CallId)];
+                        toolCalls = [hostAction.Decision.CreateCall()];
                     }
                     else
                     {
-                        hostRead = null;
+                        hostAction = null;
 
                         metamagic?.Prepare(streamMaterializationLedger, streamToolRoundCount);
 
@@ -4342,8 +4342,8 @@ public sealed partial class WizardIntelligenceProvider(
                             break;
                         }
 
-                        Result<MetamagicReadExperiment.Decision?> proposal = metamagic is null
-                            ? Result<MetamagicReadExperiment.Decision?>.Success(null)
+                        Result<MetamagicAttempt.Decision?> proposal = metamagic is null
+                            ? Result<MetamagicAttempt.Decision?>.Success(null)
                             : metamagic.Decode(toolCalls, roundUpdates, streamToolRoundCount);
 
                         if (proposal.IsFailure)
@@ -4357,7 +4357,7 @@ public sealed partial class WizardIntelligenceProvider(
                             break;
                         }
 
-                        deferredRead = proposal.Value;
+                        deferredAction = proposal.Value;
 
                         rawRoundReasoning = CollectRawReasoningContent(combinedRound);
 
@@ -4435,6 +4435,8 @@ public sealed partial class WizardIntelligenceProvider(
                     bool roundCompletedSuccessfully = true;
 
                     ToolExecutionPipeline.ConfirmedNativeRead? confirmedRead = null;
+
+                    NativeCheckEvidence? confirmedCheck = null;
 
                     streamToolRoundCount++;
 
@@ -4621,9 +4623,11 @@ public sealed partial class WizardIntelligenceProvider(
                                     // together because they bound each other.
                                     streamTurnAmbients.Apply();
 
-                                    streamTurnContext.ReadObservation = hostRead is not null
-                                        ? new NativeReadFileObservation(hostRead.Decision.Input, hostRead.Prerequisite)
-                                        : deferredRead is not null ? new NativeReadFileObservation() : null;
+                                    streamTurnContext.ReadObservation = hostAction?.Decision is MetamagicAttempt.ReadDecision read
+                                        ? new NativeReadFileObservation(read.Input, hostAction.Prerequisite!)
+                                        : deferredAction is MetamagicAttempt.ReadDecision ? new NativeReadFileObservation() : null;
+
+                                    streamTurnContext.CheckObservation = metamagic?.Observe(invokeFcc, deferredAction, hostAction);
 
                                     try
                                     {
@@ -4670,6 +4674,8 @@ public sealed partial class WizardIntelligenceProvider(
                                     {
                                         streamTurnContext.ReadObservation = null;
 
+                                        streamTurnContext.CheckObservation = null;
+
                                         liveWards.Writer.TryComplete();
                                     }
                                 }
@@ -4704,6 +4710,16 @@ public sealed partial class WizardIntelligenceProvider(
                                 ToolExecutionPipeline.ProcessedToolCall processed = await processTask.ConfigureAwait(false);
 
                                 confirmedRead = processed.NativeRead;
+
+                                confirmedCheck = processed.NativeCheck;
+
+                                if (confirmedCheck is { } check)
+                                {
+                                    logger.LogInformation(
+                                        "Metamagic check {Profile} receipt {Receipt} run {Run} sdk {Sdk} snapshot {Snapshot} status {Status} exit {Exit} tests {Total} passed {Passed} failed {Failed} skipped {Skipped} identity {Identity}",
+                                        check.Profile, check.Receipt, check.Run, check.Binding.Sdk.Version, check.Binding.Snapshot,
+                                        check.Status, check.Exit, check.Total, check.Passed, check.Failed, check.Skipped, check.Identity);
+                                }
 
                                 if (askHumanReservation is not null) liveRecoveryQuestion = null;
 
@@ -4937,12 +4953,12 @@ public sealed partial class WizardIntelligenceProvider(
                         repeatedRound,
                         covenantScope?.Protection is not null || covenantScope?.DerivedSensitivity?.Level is ContentSensitivity.CovenantDerived);
 
-                    if (hostRead is not null && confirmedRead is { } successor && workAttempt is not null)
+                    if (hostAction is not null && (confirmedRead?.ReceiptId ?? confirmedCheck?.Receipt) is { } successor && workAttempt is not null)
                     {
                         logger.LogInformation(
                             "Metamagic omitted a Wizard continuation for Work {WorkId}, attempt {AttemptId}, decision {DecisionId}, predecessor {PredecessorReceiptId}, successor {SuccessorReceiptId}. Revision {RevisionDigest}.",
-                            workAttempt.Work.Id, workAttempt.Id, hostRead.Decision.Id, hostRead.PredecessorReceipt,
-                            successor.ReceiptId, metamagic!.Revision);
+                            workAttempt.Work.Id, workAttempt.Id, hostAction.Decision.Id, hostAction.PredecessorReceipt,
+                            successor, metamagic!.Revision);
                     }
 
                     if (repeatedRound && !offeredGuidance)
@@ -4986,8 +5002,9 @@ public sealed partial class WizardIntelligenceProvider(
                         break;
                     }
 
-                    scheduledRead = metamagic?.Settle(streamToolRoundCount - 1, confirmedRead,
-                        !repeatedRound && !offeredGuidance && roundCompletedSuccessfully && workAttempt is { WasSteered: false });
+                    scheduledAction = metamagic?.Settle(streamToolRoundCount - 1, confirmedRead,
+                        !repeatedRound && !offeredGuidance && roundCompletedSuccessfully && workAttempt is { WasSteered: false },
+                        confirmedCheck);
                 }
 
                 if (streamOuterRestart)

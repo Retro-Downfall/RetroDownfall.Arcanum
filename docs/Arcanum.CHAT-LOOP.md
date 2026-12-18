@@ -67,6 +67,8 @@ A tool response cannot change the provider request that produced the tool call. 
 
 The [Metamagic guarded read](Arcanum.METAMAGIC.md#the-guarded-read) adds an opt-in qualification route for one deferred native read. Wizard considers the stored action after the prerequisite round settles. When its native observation, durable receipt and current input binding match, the host issues the successor through the same tool pipeline before the next provider request. The model receives both real call/result pairs in order. Stop and steering still use the Work admission gate, and an uncertain receipt still requires reconciliation.
 
+The [Metamagic build and test](Arcanum.METAMAGIC.md#build-and-test) program reuses that loop for one conditional Release test. Only the native workspace runtime can establish successful build completion on the same sealed .NET 11 inputs. The second call consumes a tool round and has its own progress, cancellation, output and receipt. Task grading still requires the intended passing test.
+
 ```mermaid
 sequenceDiagram
     participant Model

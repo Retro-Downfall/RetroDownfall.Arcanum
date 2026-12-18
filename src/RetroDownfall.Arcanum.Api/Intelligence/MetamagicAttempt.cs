@@ -18,13 +18,15 @@ using static RetroDownfall.Arcanum.Core.Intelligence.MetamagicStrategy;
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
 /// <summary>Work owns the immutable selection and duplicate fence. It never holds an executable proposal.</summary>
-internal sealed class MetamagicSelection(MetamagicHarness harness, string workspace)
+internal sealed class MetamagicSelection(MetamagicHarness harness, string workspace, bool observeChecks = false)
 {
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
 
     internal MetamagicHarness Harness { get; } = harness;
 
     internal string Workspace { get; } = workspace;
+
+    internal bool ObserveChecks { get; } = observeChecks;
 
     internal bool Reserve(string callId)
     {
@@ -42,9 +44,12 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
             || configuration?["ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE"] is not { } root
             || !Path.IsPathFullyQualified(root)) return null;
 
-        MetamagicHarness? harness = configuration["ARCANUM_METAMAGIC_QUALIFICATION"] switch
+        string? mode = configuration["ARCANUM_METAMAGIC_QUALIFICATION"];
+
+        MetamagicHarness? harness = mode switch
         {
-            "baseline" => MetamagicHarness.Baseline,
+            "baseline" or "build-serial" => MetamagicHarness.Baseline,
+            "build-test" => MetamagicHarness.BuildTest,
             "context" => MetamagicHarness.Context,
             "retained" => MetamagicHarness.Retained,
             "guarded" => MetamagicHarness.Guarded,
@@ -52,16 +57,34 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
             _ => null,
         };
 
-        return harness is null ? null : new(harness, root);
+        return harness is null ? null : new(harness, root, mode is "build-serial" or "build-test");
     }
 }
 
 /// <summary>One interpreter per eligible lease and tool negotiation, including compatibility restarts.</summary>
-internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string workspace, MetamagicSelection selection)
+internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspace, MetamagicSelection selection)
 {
     private const string Control = "metamagic";
 
     private const string Read = "read_file";
+
+    private const string Check = "workspace_check";
+
+    private const string BuildControl = """
+        {"version":1,"when":"buildSucceeded","target":"CheckedTests.csproj","action":{
+          "tool":"workspace_check","arguments":{"profile":"dotnet-test","options":{"configuration":"release"}}}}
+        """;
+
+    private static readonly JsonElement BuildProposal = JsonElement.Parse(BuildControl);
+
+    private static readonly JsonElement ReleaseOptions = JsonElement.Parse("""{"configuration":"release"}""");
+
+    private static FunctionCallContent CheckCall(string id, string profile) => new(id, Check, new Dictionary<string, object?>
+    {
+        ["profile"] = profile,
+        // Preserve an object through both the journal writer and MEAI payload fingerprint.
+        ["options"] = ReleaseOptions,
+    });
 
     private const int MaxProposalBytes = 16_384;
 
@@ -77,16 +100,49 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
 
     internal string Revision => _harness.Digest;
 
-    // The only executable dependency is from the single provider call at round R, slot zero
-    // to one literal read at R+1. Receipt selection can consume the edge but cannot edit it.
-    internal sealed record Decision(Guid Id, int Round, ReadArguments Predecessor, ReadArguments Successor, NativeReadFileInput Input)
+    // One literal edge from the sole provider call in R to a native action in R+1.
+    internal abstract record Decision(Guid Id, int Round)
     {
         internal string CallId => $"metamagic_{Id:N}";
+
+        internal abstract FunctionCallContent CreateCall();
     }
 
-    internal sealed record Callback(Decision Decision, Guid PredecessorReceipt, NativeReadFileInput Prerequisite);
+    internal sealed record ReadDecision(Guid Id, int Round, ReadArguments Predecessor, ReadArguments Successor,
+        NativeReadFileInput Input) : Decision(Id, Round)
+    {
+        internal override FunctionCallContent CreateCall() => Successor.CreateCall(CallId);
+    }
 
-    internal static MetamagicReadExperiment? TryCreate(
+    internal sealed record BuildDecision(Guid Id, int Round, string Snapshot) : Decision(Id, Round)
+    {
+        internal override FunctionCallContent CreateCall() => CheckCall(CallId, "dotnet-test");
+    }
+
+    internal sealed record Callback(Decision Decision, Guid PredecessorReceipt,
+        NativeReadFileInput? Prerequisite = null, NativeCheckBinding? Build = null);
+
+    internal bool IsCurrent(Callback callback) => callback.Decision switch
+    {
+        ReadDecision read => callback.Prerequisite?.IsCurrent() == true && read.Input.IsCurrent(),
+        BuildDecision build => callback.Build is not null && build.Snapshot == NativeCheckObservation.Snapshot(workspace),
+        _ => false,
+    };
+
+    internal NativeCheckObservation? Observe(FunctionCallContent call, Decision? proposal, Callback? callback)
+    {
+        if (!selection.ObserveChecks || call.Name != Check) return null;
+
+        string? source = (proposal as BuildDecision)?.Snapshot ?? callback?.Build?.Snapshot
+            ?? NativeCheckObservation.Snapshot(workspace);
+
+        return source is null ? null : new(source, callback?.Build)
+        {
+            DecisionId = (proposal as BuildDecision)?.Id ?? Guid.Empty,
+        };
+    }
+
+    internal static MetamagicAttempt? TryCreate(
         MetamagicSelection? selection, ChatClientLease lease, ChatOptions options,
         ToolExecutionPipeline.TurnContext context, bool ordinaryNativeWork)
     {
@@ -105,9 +161,9 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
             return null;
         }
 
-        McpBridgeTool? native = ToolExecutionPipeline.ResolveRegisteredFunction(options, Read) as McpBridgeTool;
+        McpBridgeTool? native = ToolExecutionPipeline.ResolveRegisteredFunction(options, selection.ObserveChecks ? Check : Read) as McpBridgeTool;
 
-        if (native is not { OwnsNativeReadFile: true }
+        if (native is null || !(selection.ObserveChecks ? native.OwnsWorkspaceCheckResult : native.OwnsNativeReadFile)
             || !WorkspacePathPolicy.TryCanonicalize(root, out string? canonicalRoot, out bool exists) || !exists
             || !WorkspacePathPolicy.TryCanonicalize(selection.Workspace, out string? canonicalFixture, out bool fixtureExists) || !fixtureExists
             || !string.Equals(canonicalRoot, canonicalFixture, StringComparison.Ordinal))
@@ -125,7 +181,8 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
         ChatOptions provider = nativeOptions.Clone();
 
         provider.Tools = nativeOptions.Tools!.Select(tool =>
-            ReferenceEquals(tool, readTool) ? new ReadDeclaration(readTool) : tool).ToList();
+            !ReferenceEquals(tool, nativeTool) ? tool
+                : selection.ObserveChecks ? new CheckDeclaration(nativeTool) : new ReadDeclaration(nativeTool)).ToList();
 
         return provider;
     }
@@ -139,7 +196,8 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
         _model = _harness.Next(_harness.Entry, Prepared);
     }
 
-    internal Callback? Settle(int round, ToolExecutionPipeline.ConfirmedNativeRead? receipt, bool mayReuse)
+    internal Callback? Settle(int round, ToolExecutionPipeline.ConfirmedNativeRead? receipt, bool mayReuse,
+        NativeCheckEvidence? check = null)
     {
         Batch? batch = Volatile.Read(ref _batch);
 
@@ -152,14 +210,21 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
 
         if (route.Strategy == FallbackV1) return null;
 
-        var action = batch.Proposal;
+        Callback? ready = mayReuse && batch.Proposal?.Round == round ? batch.Proposal switch
+        {
+            ReadDecision read when receipt is not null && receipt.ReceiptId != Guid.Empty
+                && read.Predecessor.Matches(receipt.Evidence) => new(read, receipt.ReceiptId, receipt.Evidence.Input),
+            BuildDecision build when check is not null && check.AllowsTest(build.Id, build.Snapshot)
+                => new(build, check.Receipt, Build: check.Binding),
+            _ => null,
+        } : null;
 
-        bool eligible = mayReuse && action is not null && action.Round == round && receipt is not null
-            && receipt.ReceiptId != Guid.Empty && action.Predecessor.Matches(receipt.Evidence);
-
-        return _harness.Next(route, eligible ? Eligible : Abstain).Strategy == LiteralReadV1
-            ? new(action!, receipt!.ReceiptId, receipt.Evidence.Input)
-            : null;
+        return _harness.Next(route, ready is null ? Abstain : Eligible).Strategy switch
+        {
+            LiteralReadV1 when ready?.Decision is ReadDecision => ready,
+            LiteralTestV1 when ready?.Decision is BuildDecision => ready,
+            _ => null,
+        };
     }
 
     internal Result<Decision?> Decode(List<FunctionCallContent> calls, IReadOnlyList<ChatResponseUpdate> updates, int round)
@@ -193,6 +258,9 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
         if (index < 0) return Result<Decision?>.Success(null);
 
         FunctionCallContent call = calls[index];
+
+        if (model.Strategy == WizardWithBuildProposalV1)
+            return DecodeBuild(calls, call, updates, index, round);
 
         if (model.Strategy != WizardWithReadProposalV1 || calls.Count != 1 || call.Name != Read || !TryReadWireArguments(call, updates, out var bytes))
             return Invalid(index);
@@ -240,7 +308,45 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
 
             _issued = true;
 
-            var decision = new Decision(Guid.NewGuid(), round, predecessor, successor, input);
+            var decision = new ReadDecision(Guid.NewGuid(), round, predecessor, successor, input);
+
+            if (!selection.Reserve(decision.CallId)) return Invalid(index);
+
+            return decision;
+        }
+        catch (JsonException)
+        {
+            return Invalid(index);
+        }
+    }
+
+    private Result<Decision?> DecodeBuild(List<FunctionCallContent> calls, FunctionCallContent call,
+        IReadOnlyList<ChatResponseUpdate> updates, int index, int round)
+    {
+        if (calls.Count != 1 || call.Name != Check || !TryReadWireArguments(call, updates, out var bytes))
+            return Invalid(index);
+
+        try
+        {
+            using var wire = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8, AllowDuplicateProperties = false });
+
+            var args = wire.RootElement;
+
+            if (!HasFields(args, 3, "profile", "options", Control)
+                || !IsString(args.GetProperty("profile"), "dotnet-build")
+                || !HasFields(args.GetProperty("options"), 1, "configuration")
+                || !IsString(args.GetProperty("options").GetProperty("configuration"), "release")
+                || !JsonElement.DeepEquals(BuildProposal, args.GetProperty(Control))
+                || !IsInteger(args.GetProperty(Control).GetProperty("version"), out _)) return Invalid(index);
+
+            calls[index] = CheckCall(call.CallId, "dotnet-build");
+
+            if (_issued || NativeCheckObservation.Snapshot(workspace) is not { } snapshot)
+                return Result<Decision?>.Success(null);
+
+            _issued = true;
+
+            BuildDecision decision = new(Guid.NewGuid(), round, snapshot);
 
             if (!selection.Reserve(decision.CallId)) return Invalid(index);
 
@@ -306,7 +412,7 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
         => item.ValueKind == JsonValueKind.String && item.ValueEquals(value);
 
     private static Result<Decision?> Invalid(int index)
-        => new Error(ErrorCodes.Hub.ProviderToolCallInvalid, "The provider's deferred read proposal was invalid.")
+        => new Error(ErrorCodes.Hub.ProviderToolCallInvalid, "The provider's deferred action proposal was invalid.")
         {
             FailureEvidence = new(TurnFailurePhase.ToolArguments, TurnEffectState.NotDispatched,
                 TurnRecoveryAction.CorrectArguments, index),
@@ -344,6 +450,31 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
             ["startLine"] = StartLine,
             ["endLine"] = EndLine,
         });
+    }
+
+    private sealed class CheckDeclaration(McpBridgeTool native) : AIFunctionDeclaration
+    {
+        public override string Name => native.Name;
+
+        public override string Description => native.Description +
+            " On the sole dotnet-build call for CheckedTests.csproj in release, optionally declare the exact conditional dotnet-test in metamagic.";
+
+        public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema);
+
+        private static JsonElement Extend(JsonElement schema)
+        {
+            var tree = System.Text.Json.Nodes.JsonNode.Parse(schema.GetRawText())!.AsObject();
+
+            tree["properties"]![Control] = new System.Text.Json.Nodes.JsonObject
+            {
+                ["type"] = "object",
+                ["const"] = System.Text.Json.Nodes.JsonNode.Parse(BuildControl),
+            };
+
+            using var extended = JsonDocument.Parse(tree.ToJsonString());
+
+            return extended.RootElement.Clone();
+        }
     }
 
     private sealed class ReadDeclaration(McpBridgeTool native) : AIFunctionDeclaration

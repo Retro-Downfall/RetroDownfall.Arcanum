@@ -659,13 +659,13 @@ public sealed class ContextMaterializationLedgerTests
 
         var root = Path.GetTempPath();
 
-        MetamagicReadExperiment baseline = new(read, root, new(MetamagicHarness.Baseline, root));
+        MetamagicAttempt baseline = new(read, root, new(MetamagicHarness.Baseline, root));
 
         baseline.Prepare(ledger, 1);
 
         Assert.Equal(4, ledger.Entries.Count);
 
-        MetamagicReadExperiment combined = new(read, root, new(MetamagicHarness.Combined, root));
+        MetamagicAttempt combined = new(read, root, new(MetamagicHarness.Combined, root));
 
         combined.Prepare(ledger, 0);
 

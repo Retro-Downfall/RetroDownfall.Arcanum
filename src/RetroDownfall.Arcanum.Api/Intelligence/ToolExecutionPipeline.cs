@@ -158,6 +158,8 @@ public sealed class ToolExecutionPipeline(
 
         public bool ProtectedContent { get; set; }
 
+        internal NativeCheckObservation? CheckObservation { get; set; }
+
         internal NativeReadFileObservation? ReadObservation { get; set; }
 
         public bool SanctumEnabled { get; init; }
@@ -216,6 +218,8 @@ public sealed class ToolExecutionPipeline(
         AttachmentRefreshEvent? AttachmentRefresh = null)
     {
         internal string? ModelResultText { get; init; }
+
+        internal NativeCheckEvidence? NativeCheck { get; init; }
 
         internal ConfirmedNativeRead? NativeRead { get; init; }
 
@@ -609,6 +613,31 @@ public sealed class ToolExecutionPipeline(
             readObservation = null;
         }
 
+        NativeCheckObservation? check = turnContext.CheckObservation;
+
+        if (check is not null)
+        {
+            if (persistedToolContext is null || recovery is null || !_liveSettings.CurrentValue.Features.WorkspaceChecks
+                || registeredFunction is not McpBridgeTool { OwnsWorkspaceCheckResult: true })
+            {
+                await RecordUngatedWardResolutionAsync(
+                    toolName, argsSnapshot, metricToolName, wardEvents, cancellationToken, liveWardEmit).ConfigureAwait(false);
+
+                RecordToolInvocationMetric(metricToolName, "denied");
+
+                return new ProcessedToolCall(callId, toolName, argsSnapshot,
+                    "The deferred check lost its native invocation binding.", BufferedWardEventsOrEmpty(wardEvents), Denied: true)
+                {
+                    FailureEvidence = new(TurnFailurePhase.ToolPrecondition, TurnEffectState.NotDispatched,
+                        TurnRecoveryAction.InspectWorkspace),
+                };
+            }
+
+            check.Receipt = recovery.ReceiptId;
+
+            persistedToolContext = persistedToolContext with { CheckObservation = check };
+        }
+
         using IDisposable? persistedToolScope =
             persistedToolContext is null
                 ? null
@@ -892,10 +921,10 @@ public sealed class ToolExecutionPipeline(
 
         // A proven pre-read refusal releases its dispatch before this check. After a real
         // handoff, a tool error alone cannot settle the invocation or advance the graph.
-        if (readObservation is not null && recovery is { AdmittedForDispatch: true, ResultConfirmed: false })
+        if ((readObservation is not null || check is not null) && recovery is { AdmittedForDispatch: true, ResultConfirmed: false })
         {
             return new ProcessedToolCall(
-                callId, toolName, argsSnapshot, "The native read receipt requires reconciliation.",
+                callId, toolName, argsSnapshot, "The native action receipt requires reconciliation.",
                 wardedExecution.WardEvents, Failed: true, ReceiptHandled: true)
             {
                 FailureEvidence = new(TurnFailurePhase.ToolExecution, TurnEffectState.Unknown, TurnRecoveryAction.ReconcileTool)
@@ -931,6 +960,10 @@ public sealed class ToolExecutionPipeline(
             wardedExecution.Denied,
             attachmentRefresh)
         {
+            NativeCheck = recovery is not null && executedSuccessfully
+                && !turnContext.ProtectedContent && wardedExecution.Sensitivity is null
+                    ? check?.Confirm(recovery.ReceiptId, recovery.ResultConfirmed, recovery.ReusedReceipt)
+                    : null,
             NativeRead = readObservation?.Completed is { } read
                 && recovery is { ResultConfirmed: true, ReusedReceipt: false }
                 && wardedExecution.FailureEvidence is null && executedSuccessfully

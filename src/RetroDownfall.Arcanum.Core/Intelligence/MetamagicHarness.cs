@@ -26,6 +26,9 @@ internal enum MetamagicStrategy
     LiteralReadV1,
     FallbackV1,
     CompleteV1,
+    WizardWithBuildProposalV1,
+    ConfirmedBuildV1,
+    LiteralTestV1,
 }
 
 [JsonConverter(typeof(StringOnlyJsonStringEnumConverter<MetamagicOutcome>))]
@@ -265,6 +268,10 @@ internal sealed class MetamagicHarness
         if (nodes.Values.Any(node => node.Strategy == ConfirmedRangeV1)
             && routes[(entry.Id, Prepared)].Strategy != WizardWithReadProposalV1) return Invalid;
 
+        bool buildGuard = nodes.Values.Any(node => node.Strategy == ConfirmedBuildV1);
+
+        if (buildGuard != (routes[(entry.Id, Prepared)].Strategy == WizardWithBuildProposalV1)) return Invalid;
+
         var canonical = definition with
         {
             Nodes = [.. definition.Nodes.OrderBy(node => node.Id, StringComparer.Ordinal)],
@@ -276,21 +283,22 @@ internal sealed class MetamagicHarness
 
     private static int PortCount(MetamagicStrategy strategy) => strategy switch
     {
-        WizardV1 or WizardWithReadProposalV1 or ConfirmedRangeV1 => 2,
-        CompleteV1 or FallbackV1 or LiteralReadV1 => 0,
+        WizardV1 or WizardWithReadProposalV1 or WizardWithBuildProposalV1 or ConfirmedRangeV1 or ConfirmedBuildV1 => 2,
+        CompleteV1 or FallbackV1 or LiteralReadV1 or LiteralTestV1 => 0,
         _ => 1,
     };
 
     private static bool Compatible(MetamagicStrategy source, MetamagicOutcome output, MetamagicStrategy target) =>
         (source, output, target) switch
         {
-            (ContextV1 or CompactWorkspaceV1, Prepared, WizardV1 or WizardWithReadProposalV1) => true,
-            (WizardV1 or WizardWithReadProposalV1, Answer, CompleteV1) => true,
-            (WizardV1 or WizardWithReadProposalV1, Calls, NativeBatchV1) => true,
+            (ContextV1 or CompactWorkspaceV1, Prepared, WizardV1 or WizardWithReadProposalV1 or WizardWithBuildProposalV1) => true,
+            (WizardV1 or WizardWithReadProposalV1 or WizardWithBuildProposalV1, Answer, CompleteV1) => true,
+            (WizardV1 or WizardWithReadProposalV1 or WizardWithBuildProposalV1, Calls, NativeBatchV1) => true,
             (NativeBatchV1, Settled, RecoveryV1) => true,
-            (RecoveryV1, Continue, FallbackV1 or ConfirmedRangeV1) => true,
+            (RecoveryV1, Continue, FallbackV1 or ConfirmedRangeV1 or ConfirmedBuildV1) => true,
             (ConfirmedRangeV1, Eligible, LiteralReadV1) => true,
-            (ConfirmedRangeV1, Abstain, FallbackV1) => true,
+            (ConfirmedBuildV1, Eligible, LiteralTestV1) => true,
+            (ConfirmedRangeV1 or ConfirmedBuildV1, Abstain, FallbackV1) => true,
             _ => false,
         };
 
@@ -338,6 +346,16 @@ internal sealed class MetamagicHarness
     internal static MetamagicHarness Guarded { get; } = FromBaseline(FlowEdits);
 
     internal static MetamagicHarness Combined { get; } = FromBaseline([ContextEdit, .. FlowEdits]);
+
+    internal static MetamagicHarness BuildTest { get; } = FromBaseline(
+    [
+        new(OrdinaryModel, new("model", WizardWithBuildProposalV1), null, null),
+        new(null, new("guard", ConfirmedBuildV1), null, null),
+        new(null, new("callback", LiteralTestV1), null, null),
+        new(null, null, ReturnToModel, ReturnToModel with { To = "guard" }),
+        new(null, null, null, new("reuse", "guard", Eligible, "callback")),
+        new(null, null, null, new("miss", "guard", Abstain, "fallback")),
+    ]);
 
     private static MetamagicHarness FromBaseline(ImmutableArray<MetamagicEdit> edits) =>
         Baseline.Apply(new MetamagicPatch(1, Baseline.Digest, edits)).Value;

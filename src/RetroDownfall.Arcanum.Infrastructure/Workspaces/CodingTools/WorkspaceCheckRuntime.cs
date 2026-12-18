@@ -229,8 +229,12 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        NativeCheckObservation? check = PersistedToolInvocationAmbient.Current?.CheckObservation;
+
         if (!WorkspaceProcessBoundary.TryBeginOpaqueEffect(out WorkspaceMutationFence.OpaqueEffect? effect))
         {
+            if (check is not null) return ChangedInputs(request.ProfileId);
+
             return await RunPortableAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
@@ -278,6 +282,8 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
 
         if (profile.Profile.Operator is { } declaration)
         {
+            if (check is not null) return ChangedInputs(request.ProfileId);
+
             return await RunOperatorCheckAsync(request, declaration, cancellationToken).ConfigureAwait(false);
         }
 
@@ -311,6 +317,9 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
 
             workspaceTarget = target.TargetPath;
         }
+
+        if (check is not null && !check.Matches(request, profile.Profile, workspaceTarget))
+            return ChangedInputs(request.ProfileId);
 
         if (profile.Profile.Kind == WorkspaceCheckKind.Lint
             && string.IsNullOrWhiteSpace(workspaceTarget))
@@ -539,6 +548,11 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
 
             preflightToken.ThrowIfCancellationRequested();
             cancellationToken.ThrowIfCancellationRequested();
+
+            NativeCheckBinding? binding = check is null ? null : new(
+                check.Source, seeded.InputManifest!.InputSetDigest, _settingsFingerprint, runLimits,
+                executable.Snapshot, sdk.Snapshot, packages.Snapshot, launchChain);
+
             CappedChildProcessRunResult run =
                 await CappedChildProcessRunner.RunAsync(
                     startInfo,
@@ -577,6 +591,13 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                             && WorkspaceCheckLaunchChainPolicy.Revalidate(
                                 launchChain);
 
+                        if (check is not null && (!identitiesValid || !restoreInputsNowValid
+                            || !check.IsCurrent(request.WorkspaceRoot)
+                            || !check.Admit(binding!, HasCurrentConfiguration(), _mandatoryJailAvailability(), cancellationToken)))
+                        {
+                            return new(false, "The qualified build inputs or execution policy changed.", "check_inputs_changed");
+                        }
+
                         return new CappedChildProcessPreStartValidationResult(
                             identitiesValid
                             && restoreInputsNowValid,
@@ -610,7 +631,13 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                 request.WorkspaceRoot,
                 directories.TestResultsSource!,
                 run,
-                runLimits);
+                runLimits,
+                check);
+
+            if (check is not null && check.IsCurrent(request.WorkspaceRoot))
+            {
+                check.Complete(binding!, directories.RunId, run, result, check.TestIdentity);
+            }
 
             // A false Process.Start result is positive evidence. Exceptions from the start
             // boundary alone cannot establish the child's effects.
@@ -632,6 +659,9 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         }
     }
 
+    private static WorkspaceCheckToolResultEnvelope ChangedInputs(string profile) =>
+        Outcome("unavailable", "check_inputs_changed", "The native check requires the same sealed .NET 11 fixture.", profile);
+
     private WorkspaceCheckToolResultEnvelope BuildRunResult(
         string profileId,
         string sdkVersion,
@@ -639,7 +669,8 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         string workspaceRoot,
         WorkspaceCheckTrxSource? testResultsSource,
         CappedChildProcessRunResult run,
-        ResourceLimits runLimits)
+        ResourceLimits runLimits,
+        NativeCheckObservation? check = null)
     {
         WorkspaceCheckDiagnosticParseResult parsed =
             ParseDiagnostics(
@@ -647,7 +678,8 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                 run.Stdout.Text,
                 run.Stderr.Text,
                 workspaceRoot,
-                testResultsSource);
+                testResultsSource,
+                check);
 
         switch (run.Outcome)
         {
@@ -870,7 +902,8 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         string standardOutput,
         string standardError,
         string workspaceRoot,
-        WorkspaceCheckTrxSource? testResultsSource)
+        WorkspaceCheckTrxSource? testResultsSource,
+        NativeCheckObservation? check)
     {
         int maxDiagnostics =
             ArcanumSettingClamps.WorkspaceCheckMaxDiagnostics(
@@ -896,7 +929,11 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                 testResultsSource,
                 maxDiagnostics,
                 ArcanumSettingClamps.WorkspaceCheckMaxOutputBytes(
-                    _settings.MaxOutputBytes));
+                    _settings.MaxOutputBytes),
+                captureIdentity: check is not null);
+
+        if (check is not null && trx is { ParsedAny: true, Truncated: false, TotalTestCount: 1, SingleResult: { } digest })
+            check.TestIdentity = digest;
 
         if (!trx.ParsedAny)
         {
