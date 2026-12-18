@@ -4727,6 +4727,8 @@ The background daemon is `arcanum serve` run by the operating system's service m
 
 ## 13. Testing strategy
 
+[Metamagic paired evaluation](Arcanum.METAMAGIC.md#run-a-paired-pilot) separates deterministic endpoint and scoring tests from opt-in installed trials. The .NET 11 host tests pin the compiled revisions and use scripted provider observations and receipt barriers. The Python scorer tests inject elapsed time and accounting evidence. Only a live provider run measures inference savings. Keep provider access out of ordinary test discovery.
+
 `tests/RetroDownfall.Arcanum.Tests` is the xUnit suite for the Core, Infrastructure, Api, and Cli shipping assemblies. It runs on the normal CLR, not as Native AOT, and uses hand-written fakes only (no Moq). A live model provider is unnecessary for ordinary test runs.
 
 `AiReflectionProductionClosureTests.Every_compiled_production_project_is_free_of_unsafe_ai_reflection_entry_points` applies the compiled AI reflection boundary described in §9.3 to the production outputs. `AiReflectionBoundaryTests` owns the detector fixtures and pinned metadata inventory. In-memory Roslyn fixtures compile against the actual pinned assemblies and independently enumerate every forbidden overload, explicit-schema/JSON-type-info safe paths, alias and static imports, wrappers, generic MethodSpec references, delegate method pointers, compiler-generated bodies and operand decoding before a forbidden call. Same-name members from another assembly, strings and comments remain negative controls. Metadata inventory/version drift, the safe response-schema overload, open and closed generic references, and method tokens have dedicated detector checks; `AiReflectionIlIntegrityTests` owns malformed/incomplete image controls, including missing bodies and tiny/fat headers declaring empty IL. Production coverage comes from the build-generated nine-project output manifest, not from loading or executing the fixture assemblies. Runtime-generated instance method accessors resolve only by exact assembly identity, receiver and member signature into the same captured first-party image closure, and the target method must have real IL that the scan also inspects. Only a valid init setter's required `IsExternalInit` return modifier is normalized. Uninventoried, mismatched, ambiguous, unsupported static-method and missing-body targets fail closed; no dependency is probed from disk. This guard establishes a first-party compiled reference constraint; the separate Native AOT publish and exact-apphost checks remain the runtime qualification evidence.
@@ -5805,6 +5807,8 @@ dotnet test tests/RetroDownfall.TheForge.Tests/RetroDownfall.TheForge.Tests.cspr
 Changes to desktop architecture, wire contracts, project structure, settings/auth behavior, UI scope, packaging, or release workflows update this section in the same change set.
 
 ## 20. The Proving Grounds — Trials and Inquisitors
+
+[Metamagic](Arcanum.METAMAGIC.md#freeze-and-score-a-population) exercises the actual Wizard loop. Freeze task membership, independent family weights, critical strata, graph, workspace, provider and acceptance identities before search. Each assigned attempt remains in its pair. Grade receipts, effects and marker or test outcomes independently of the model. Deliberate stops are settlement controls. The content-free pilot report creates no Trial record or deployment authority. Keep final tasks sealed for the independent qualification record.
 
 Ordinary Trials are ephemeral (no Grimoire persistence); the explicit exact-memory comparison extension below persists only protected content-free evidence. Terminology: **The Proving Grounds** / **Trial** / **Inquisitor** only.
 
@@ -6908,6 +6912,8 @@ These intelligence-pipeline capabilities share the same turn infrastructure.
 - **Wiring.** `StructuredOutputValidator` is a DI singleton; `WizardIntelligenceProvider.ExecutePromptAsync` invokes it for `response_format: json_schema` requests after the tool loop terminates.
 
 ### 22.2 Observed provider usage and cost
+
+For [Metamagic comparisons](Arcanum.METAMAGIC.md#counting-and-admission), correlate actual transport attempts with the host’s completed model call IDs within each run. Count retries and partial work even when no billing row exists. Reconcile reported totals once, without adding cached or reasoning subsets. Keep missing, invalid, estimated and observed zero distinct. Unknown USD stays null. Record experiment and grading USD separately. Break-even volume rounds their sum divided by mean observed USD saved per assigned task upward, assuming the same workload mix and prices and no recurring grading charge. Without positive measured savings and both known costs, leave it undefined.
 
 The coding loop admits work using the provider’s context capacity and the request’s tool and data permissions. It starts root turns and delegated calls without a dollar or token allocation. The same behavior applies to local and hosted providers. Operators can inspect observed usage and cancel active work.
 

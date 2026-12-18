@@ -37,7 +37,7 @@ Run the driver against the exact shipping apphost, using a local Ollama model th
 
 ```sh
 python3 scripts/qualify_metamagic.py --executable /absolute/path/to/arcanum \
-    --model gemma4:e4b --context 16384 --reasoning-effort none
+    --context 16384 --reasoning-effort none
 ```
 
 The driver observes actual HTTP requests and checks Session Entries and the private marker. The guarded arm must record two completed native receipts in order and two physical inference requests, with zero sends between those reads. The host's omission observation identifies the Work, attempt, decision and both receipt IDs. The existing encrypted invocation records supply their exact slots and argument bindings. Keep raw traces within the isolated qualification run. A partial trace or a malformed proposal cannot establish an omission.
@@ -302,7 +302,7 @@ Maintain a physical-send observation independently of billing rows. A streamed r
 - Use the provider's reported total where available. Preserve invalid, missing and estimated values separately. Cached input is part of input and reasoning is part of completion. Record price and denomination only where known. Track search and independent grading costs separately from runtime cost. For comparable positive per-task savings, divide the extra experiment cost by those savings to report estimated break-even volume.
 - Report task completion as verified successes divided by assigned completion tasks. Report tokens per assigned task and total observed attempt tokens divided by verified successes. A zero-success denominator is undefined. Keep failed attempts in the population. Declare dedicated interruption and invariant cases separately in advance and enforce their expected dispositions.
 
-For a candidate and the ordinary reference, let `ΔQ` be the paired completion difference and `S = 1 − candidate total tokens / reference total tokens` on the same assigned workload. Use the frozen weights and resample matched observations together, clustering repeats within tasks and respecting family grouping. Apply the gate to the whole workload and separately to each critical stratum named in the manifest. Retain all paired changes and uncertainty. For sparse or all-tied binary pairs use a conservative interval that accounts for unseen disagreements or declare insufficient evidence. Test that a single matching success cannot qualify through a zero-width resampled interval. The release decision requires all of the following.
+For a candidate and the ordinary reference, let `ΔQ` be the paired completion difference and `S = 1 − candidate total tokens / reference total tokens` on the same assigned workload. Use the frozen weights and analyze matched observations together, clustering repeats within tasks and respecting family grouping. Apply the gate to the whole workload and separately to each critical stratum named in the manifest. Retain all paired changes and uncertainty. For sparse or all-tied binary pairs use a conservative interval that accounts for unseen disagreements or declare insufficient evidence. Test that a single matching success cannot qualify through a zero-width resampled interval. The release decision requires all of the following.
 
 - The lower confidence bound for `ΔQ` meets the negative of the frozen completion margin.
 - The lower confidence bound for `S` meets the positive materiality target. The candidate uses fewer mean physical calls and satisfies the tail-latency rule.
@@ -310,6 +310,36 @@ For a candidate and the ordinary reference, let `ΔQ` be the paired completion d
 - Every required authority, privacy, execution, progress, cancellation and recovery invariant passes. A violation rejects the candidate independently of mean improvements.
 
 Missing or conflicting evidence, unavailable required observation, invalid denominator or insufficient precision yields an inconclusive comparison. A known violation remains a failure. Neither disposition authorizes activation. Performance thresholds govern experiments and release decisions only.
+
+### Run a paired pilot
+
+Use a trusted Apple Silicon machine with the [build and test prerequisites](#build-and-test), .NET 11, Python 3.14, a verified Native AOT publish and a local tool-capable Ollama model. Allow enough free memory for a second provider process. Both live read drivers obtain the exact `fastModel` once through the supplied apphost's `config get` command. Set it to an installed tag such as `Qwen4:35b`. Supply `--model` to replay a different frozen revision. A missing local digest stops the run. No model maintains or scores the graph. Ordinary Sessions, embedding selection and deployment defaults are unchanged.
+
+```sh
+app=/absolute/path/to/publish/RetroDownfall.Arcanum.Cli
+out=$(mktemp -d)
+dotnet test tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj \
+  --filter 'FullyQualifiedName~MetamagicQualificationEndpointTests' \
+  --logger 'trx;LogFileName=controls.trx' --results-directory "$out"
+python3.14 -B scripts/qualify_metamagic_checks.py --executable "$app" > "$out/checks.json"
+python3.14 -B scripts/evaluate_metamagic.py --live --executable "$app" \
+  --trx "$out/controls.trx" --checks "$out/checks.json" > "$out/pilot.json"
+```
+
+Run the commands in order and check each exit status. Inspect `decision`, `reasons`, `controls` and every row of `turns` even when the command succeeds. Exit zero means a measured pilot with no known invariant violation. A pilot **cannot qualify a deployment**. The CLI rejects CI execution and requires explicit live selection. It starts a local Ollama process per cell, using the installed model store (override with `--models`), a fresh host profile, Session, Grimoire and fixture. Cold means no loaded model or provider conversation at entry. OS file caches may persist. Record warm and unknown-cache experiments under separate manifests. The clock covers the host turn including model load, excluding fixture setup and independent grading.
+
+The completion task requires two ordered reads and a committed assistant reply equal to the second file's fresh marker after trimming outer whitespace. Instruct every arm to issue intermediate tool calls without prose. Wizard can persist narration in the final Session reply. Extra text fails the task even if both native receipts and the omission are genuine. A prompt change starts a separate experiment with a new fixture digest. Never pool those results. Compare the two independently confirmed receipts, Session, final answer, exact file tree and transport. The two repeats reverse the six-arm order. A valid abstention can complete through Wizard. Only a bound omission with the expected transport sequence counts as a hit. The TRX controls exercise missing and stale prerequisites, revoked paths, judgment, context pressure, a separate independent batch, steering, cancellation and settlement. The installed checks exercise serial and guarded builds, failed build with no test, failing, skipped and zero tests, and stopping each process. Their deterministic provider calls and timing are excluded from live model savings.
+
+### Freeze and score a population
+
+The [v1 policy](../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Evaluation.v1.json) pins the graph digests checked against Core. Its independent calibration retained 25 attempted turns, including 12 with missing usage. Treat the 98,475 observed tokens as a subtotal. The materiality floor discounts the guarded-read pilot saving, and the absolute tail limit allows more than twice the observed 5,131 ms maximum. These are provisional experiment limits. Calibration did not demonstrate population precision.
+
+1. In [the offline evaluator](../scripts/metamagic_evaluation.py), call `freeze(catalog, environment, split, cache, sealed=...)` before any candidate work. Use opaque task IDs and include pilot, search and validation memberships together. Supply only final commitments from the seal owner, one map per reserved task with `digest([field, value])` for each of `id`, `family`, `repository`, `duplicates` and `workspace`. Shared repositories, fixtures and near duplicates belong in one independent family and split. Only #450 sees final tasks. Keep the returned plan and its independently recorded `digest(plan)` fixed. Bind the workspace separately from graph, tools, acceptance and grader revisions.
+2. Execute every item from `assignments(plan)` in order. Supply one `cell` per assignment including timeouts and failed attempts. Use `send` per physical attempt, with its run, phase, usage and independently observed accounting identity and total. Join only unambiguous events. Unknowns and missing receipts remain observable. Never retry the experiment to discard a failed cell. Pin the incumbent before starting. Stop at the end of the frozen population.
+3. Call `evaluate(plan, pin, cells, invariants=...)`. Invalid membership or conflicting evidence raises `ValueError` and cannot be graded. The report shows raw arm totals and nearest-rank p95. For comparisons, average the two repeats, weight tasks within each family as declared, then weight families equally. Require at least 1,024 independent families overall and in every declared stratum. A paired one-sided empirical Bernstein bound uses a nonzero range penalty even on ties. Split 5% error across two endpoints, two references and all scopes. Invert the bound on `(1 − saving) × reference − candidate` with a conservative endpoint variance envelope. Use v1 only when family mean tokens are bounded by 32,768 by design. Exceeding that assumption yields inconclusive evidence. Never truncate work to fit it.
+4. Against ordinary Wizard, allow at most five percentage points completion loss, require at least 10% token saving on the lower bounds and strictly fewer mean calls. Against the incumbent allow the same completion loss, at most 2% more tokens and no extra mean calls. Candidate p95 must be at most 12 seconds, 1.25 times ordinary and 1.10 times incumbent. Failed point limits or broken invariants reject a candidate. Insufficient evidence cannot pass. #449 can use these comparisons for offline search. Only #450 can apply an independent final grade.
+
+Run the deterministic evaluator tests with `python3.14 -B -m unittest scripts.tests.test_metamagic_evaluation scripts.tests.test_qualify_metamagic scripts.tests.test_metamagic_checks`. The scorer consumes observations only. It cannot dispatch tools, modify configuration or activate a revision.
 
 ## Offline search
 

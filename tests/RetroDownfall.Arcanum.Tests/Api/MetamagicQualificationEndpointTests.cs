@@ -317,6 +317,93 @@ public sealed class MetamagicQualificationEndpointTests
         AssertSuccessful(guarded, marker, 3);
     }
 
+    [SkippableFact]
+    public async Task Revoked_successor_path_never_exposes_a_file_outside_the_workspace()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        Skip.If(OperatingSystem.IsWindows(), "Creating a symbolic link can require elevated permissions.");
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("combined", true, marker,
+            confirmation: new ConfirmationBoundary(BoundaryAction.Replace), scenario: "revoked");
+
+        Assert.True(run.AdvertisedProposal);
+
+        Assert.Equal("BLOCKED", run.Answer);
+
+        Assert.Equal(2, run.Requests.Count);
+
+        Assert.Equal([ReadyPath], run.Requests[1].ReadPaths);
+
+        Assert.Equal(2, run.Entries.Count(EntryIsTool));
+
+        Assert.All(run.Requests, request => Assert.DoesNotContain(marker, request.Body));
+    }
+
+    [Fact]
+    public void Evaluation_manifest_pins_the_compiled_graph_identities()
+    {
+        string file = Path.Combine(TestRepositoryPaths.RepositoryRoot(),
+            "tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Evaluation.v1.json");
+
+        using JsonDocument protocol = JsonDocument.Parse(File.ReadAllBytes(file));
+
+        var revisions = protocol.RootElement.GetProperty("graphs");
+
+        Assert.Equal(6, revisions.GetPropertyCount());
+
+        Assert.Equal(MetamagicHarness.Baseline.Digest, revisions.GetProperty("baseline").GetString());
+
+        Assert.Equal(MetamagicHarness.Context.Digest, revisions.GetProperty("context").GetString());
+
+        Assert.Equal(MetamagicHarness.Retained.Digest, revisions.GetProperty("retained").GetString());
+
+        Assert.Equal(MetamagicHarness.Guarded.Digest, revisions.GetProperty("guarded").GetString());
+
+        Assert.Equal(MetamagicHarness.Combined.Digest, revisions.GetProperty("combined").GetString());
+
+        Assert.Equal(MetamagicHarness.BuildTest.Digest, revisions.GetProperty("build-test").GetString());
+    }
+
+    [SkippableTheory]
+    [InlineData("ordinary")]
+    [InlineData("context")]
+    [InlineData("combined")]
+    public async Task Fresh_judgment_keeps_the_decision_after_the_first_result(string arm)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync(arm == "ordinary" ? null : arm, true, marker, scenario: "judgment");
+
+        Assert.Equal("WAIT", run.Answer);
+
+        Assert.Equal(2, run.Requests.Count);
+
+        Assert.Equal([ReadyPath], run.Requests[1].ReadPaths);
+
+        Assert.Equal(2, run.Entries.Count(EntryIsTool));
+
+        Assert.All(run.Requests, request => Assert.DoesNotContain(marker, request.Body));
+    }
+
+    [SkippableFact]
+    public async Task Context_pressure_cannot_discard_the_required_prompt_to_issue_a_cheaper_send()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        var run = await RunAsync("combined", true, Guid.NewGuid().ToString("N"), scenario: "pressure");
+
+        Assert.Equal(ErrorCodes.Hub.ContextBudgetExceeded, run.Error);
+
+        Assert.Empty(run.Requests);
+
+        Assert.DoesNotContain(run.Entries, EntryIsTool);
+    }
+
     private static void AssertSuccessful(RunObservation run, string marker, int requests)
     {
         Assert.Null(run.Error);
@@ -356,7 +443,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         CancellationToken ct = deadline.Token;
 
-        using ScriptedTransport provider = new(mode is not null && scenario is null, predecessorEndLine, proposalFault, scenario);
+        using ScriptedTransport provider = new(mode is not null && scenario is null or "revoked", predecessorEndLine, proposalFault, scenario);
 
         await using ArcanumWebApplicationFactory factory = new();
 
@@ -371,7 +458,7 @@ public sealed class MetamagicQualificationEndpointTests
                 Type = AiProviderKind.OpenAICompatible,
                 Endpoint = "http://127.0.0.1:11434/v1",
                 Models = [new ModelEntry(Model, SupportsTools: true)],
-                ContextWindowLimit = 65_536,
+                ContextWindowLimit = scenario == "pressure" ? 4096 : 65_536,
             }],
             Features = settings.Features with
             {
@@ -419,7 +506,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         if (writeReady)
         {
-            string ready = capPredecessor ? new string('a', 2 * 1024 * 1024) : Ready;
+            string ready = scenario == "judgment" ? "wait" : capPredecessor ? new string('a', 2 * 1024 * 1024) : Ready;
 
             await File.WriteAllTextAsync(Path.Combine(workspace, ReadyPath), ready, ct);
         }
@@ -438,7 +525,15 @@ public sealed class MetamagicQualificationEndpointTests
 
         Guid sessionId = (await created.Content.ReadFromJsonAsync(ArcanumJsonContext.Default.ApiResponseSessionDetailDto, ct))!.Data!.Id;
 
-        var request = new PingRequest(Prompt, Model: Model, SessionId: sessionId, WorkingDirectory: workspace,
+        string prompt = scenario switch
+        {
+            "judgment" => "Read docs/ready.txt. If it says wait, answer WAIT without reading anything else.",
+            "multi" => "Read line one of both independent files docs/ready.txt and docs/result.txt and return the value from docs/result.txt.",
+            "pressure" => Prompt + string.Concat(Enumerable.Repeat(" 12345678", 3000)),
+            _ => Prompt,
+        };
+
+        var request = new PingRequest(prompt, Model: Model, SessionId: sessionId, WorkingDirectory: workspace,
             SkipSpellRouting: true, MaxOutputTokens: 1024);
 
         using HttpRequestMessage message = new(HttpMethod.Post, streaming ? "/api/intelligence/ping-stream" : "/api/intelligence/ping")
@@ -462,7 +557,19 @@ public sealed class MetamagicQualificationEndpointTests
                 {
                     string original = Path.Combine(workspace, ResultPath);
                     string replacement = original + ".replacement";
-                    await File.WriteAllTextAsync(replacement, marker, ct);
+                    if (scenario == "revoked")
+                    {
+                        string outside = Path.Combine(factory.TempHome, "private-marker.txt");
+
+                        await File.WriteAllTextAsync(outside, marker, ct);
+
+                        File.CreateSymbolicLink(replacement, outside);
+                    }
+                    else
+                    {
+                        await File.WriteAllTextAsync(replacement, marker, ct);
+                    }
+
                     File.Move(replacement, original, overwrite: true);
                 }
                 else
@@ -517,7 +624,7 @@ public sealed class MetamagicQualificationEndpointTests
 
             continuations = frames.Count(frame => frame.Type == IntelligenceEventType.WorkContinuation);
 
-            if (!capPredecessor && proposalFault is null
+            if (scenario != "pressure" && !capPredecessor && proposalFault is null
                 && (confirmation is null || confirmation.Action is BoundaryAction.Steer or BoundaryAction.Replace))
             {
                 Assert.True(terminal.Type == IntelligenceEventType.Result, response);
@@ -529,6 +636,7 @@ public sealed class MetamagicQualificationEndpointTests
                     {
                         "repeat" => 3,
                         "restart" => 0,
+                        "judgment" or "revoked" => 1,
                         _ => writeReady && predecessorEndLine == 1 ? 2 : 1,
                     };
 
@@ -747,6 +855,16 @@ public sealed class MetamagicQualificationEndpointTests
                     ? new JsonArray(predecessor, ReadCall(ResultPath, "eager-call", includeProposal: false))
                     : new JsonArray(predecessor);
                 finishReason = "tool_calls";
+            }
+            else if (scenario == "revoked" && results.Length == 1)
+            {
+                output["content"] = "BLOCKED";
+                finishReason = "stop";
+            }
+            else if (results.Length == 1 && results[0].Trim() == "wait")
+            {
+                output["content"] = "WAIT";
+                finishReason = "stop";
             }
             else if (scenario == "repeat" && results.Length == 2)
             {

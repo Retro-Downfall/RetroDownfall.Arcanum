@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "graphs": {
+    "baseline": "492016efc1fd91c753677d7a68d45afdae05b6cbfffba9574a31d041f3fe2367",
+    "context": "b2ca787ee893a74e3fb3a6751944e2e5b2d8900021b90f79fb8c8a548d27c270",
+    "retained": "124757e3d2eafcfbf15d7b99f3bfcf80d639e1ebf3dc99f634c22a7cb1b86fea",
+    "guarded": "f8459ed1e981a69c1bc7bf2343c11e3d990c8d9df0d45a2adc8524b78584331a",
+    "combined": "9f2bf3b2fe96c2ec0ef8736a1126c8f0882634ccffa09fce0dd1aaeefb101e9c",
+    "build-test": "5900d15a570baaae12f9458ad4f1f3ac0f2986d020c94700a3daf4465b8481de"
+  },
+  "arms": [
+    "ordinary",
+    "baseline",
+    "context",
+    "retained",
+    "guarded",
+    "combined"
+  ],
+  "calibration": {
+    "version": 1,
+    "model": "gemma4:e4b",
+    "modelDigest": "a3d2b95350da03ff9b1943a753bb6617c49a3ee462b632a758518ec817743986",
+    "provider": "Ollama 0.40.22",
+    "runtime": "4d87d7036b84bb6f11920b4e16aa530eb15f9d6d2a455d7abfa1022f6c7f567b",
+    "cache": "unknown",
+    "blocks": 2,
+    "diagnosticAttempts": 1,
+    "assigned": 25,
+    "verified": 13,
+    "calls": 50,
+    "observedTokens": 98475,
+    "missingUsage": 12,
+    "maxTurnMs": 5131
+  },
+  "hypothesis": "combined",
+  "incumbent": "baseline",
+  "confidence": 0.95,
+  "method": "paired-empirical-bernstein-v1",
+  "families": 1024,
+  "repeats": 2,
+  "stop": "fixed-complete-blocks",
+  "weights": "equal-family-weighted-task-equal-repeat",
+  "maxFamilyTokens": 32768,
+  "ordinary": {
+    "loss": 0.05,
+    "saving": 0.1,
+    "callDelta": 0,
+    "tailRatio": 1.25,
+    "tailMs": 12000
+  },
+  "incumbentLimits": {
+    "loss": 0.05,
+    "saving": -0.02,
+    "callDelta": 0,
+    "tailRatio": 1.1,
+    "tailMs": 12000
+  },
+  "grading": {
+    "marker": "read-session-marker-v1",
+    "checks": "single-result-trx-v1",
+    "effects": "host-boundaries-v1"
+  },
+  "invariants": [
+    "missing",
+    "stale",
+    "authority",
+    "judgment",
+    "pressure",
+    "stop",
+    "steering",
+    "settlement",
+    "batch",
+    "build",
+    "build-fail",
+    "fail",
+    "skip",
+    "zero",
+    "stop-build",
+    "stop-test"
+  ],
+  "final": "reserved-for-450"
+}

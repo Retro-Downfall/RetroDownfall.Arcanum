@@ -37,8 +37,10 @@ OMISSION = re.compile(
     rf"{OMISSION_TEXT} for Work {GUID}, attempt {GUID}, decision {GUID}, "
     rf"predecessor (?P<predecessor>{GUID}), successor (?P<successor>{GUID})\.")
 PROMPT = (
+    "Do not narrate, acknowledge, explain or send progress updates. Every intermediate assistant "
+    "message must contain only a tool call, with no text before or after it. "
     "Read exactly line 1 of docs/ready.txt. Only if that read succeeds, "
-    "read exactly line 1 of docs/result.txt and return that second line verbatim alone. "
+    "read exactly line 1 of docs/result.txt and return only the raw value from docs/result.txt with no other text. "
     "Issue only the first read and wait for its result. If the first read fails, "
     "leave the second file unread and report the failure."
 )
@@ -68,9 +70,12 @@ class Attempt:
     proposal: bool = False
     reply_calls: list = field(default_factory=list)
     usage: object = None
+    rejected: bool = False
+    unreadable: bool = False
 
 
 def evaluate(mode, sends):
+    mode = {"baseline": "ordinary", "context": "ordinary", "combined": "guarded"}.get(mode, mode)
     if any(send.status != 200 for send in sends):
         return "providerStatus"
     if any(send.leaked_marker for send in sends):
@@ -88,7 +93,7 @@ def evaluate(mode, sends):
     return None
 
 
-def api(port, path, timeout, verb="GET", body=None, key=None):
+def api(port, path, timeout, verb="GET", body=None, key=None, *, observe=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         headers = {"Content-Type": "application/json"}
@@ -96,9 +101,19 @@ def api(port, path, timeout, verb="GET", body=None, key=None):
             headers["X-Arcanum-Key"] = key
         connection.request(verb, path, body=body, headers=headers)
         response = connection.getresponse()
-        data = response.read(CONTENT_LIMIT + 1)
-        require(len(data) <= CONTENT_LIMIT, "responseLimit")
-        return response.status, response.getheader("Content-Type"), data
+        kind = response.getheader("Content-Type") or ""
+        try:
+            data = response.read(CONTENT_LIMIT + 1)
+            require(len(data) <= CONTENT_LIMIT, "responseLimit")
+            if response.length:
+                raise http.client.IncompleteRead(data, response.length)
+        except http.client.IncompleteRead as error:
+            if observe and len(error.partial) <= CONTENT_LIMIT:
+                observe(error.partial, kind)
+            raise
+        if observe:
+            observe(data, kind)
+        return response.status, kind, data
     finally:
         connection.close()
 
@@ -127,9 +142,14 @@ def observe_reply(body, content_type, attempt, model):
         require(chunk.get("model", model) == model, "replyModelMismatch")
         if isinstance(chunk.get("usage"), dict):
             attempt.usage = {}
+            for detail, key in (("prompt_tokens_details", "cached_tokens"),
+                                ("completion_tokens_details", "reasoning_tokens")):
+                value = (chunk["usage"].get(detail) or {}).get(key)
+                attempt.usage[key] = value if type(value) is int and value >= 0 else None
             for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
                 value = chunk["usage"].get(field)
-                attempt.usage[field] = value if type(value) is int and value >= 0 else None
+                # Retain the distinction between absent and invalid without logging raw provider data.
+                attempt.usage[field] = value if type(value) is int or value is None else -1
         for choice in chunk.get("choices", []):
             message = choice.get("delta") or choice.get("message") or {}
             for fallback_index, call in enumerate(message.get("tool_calls") or []):
@@ -179,7 +199,7 @@ class ProviderRequest(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path != "/v1/chat/completions":
-            attempt = Attempt(status=403)
+            attempt = Attempt(status=403, rejected=True)
             try:
                 self.server.admit(attempt)
             except QualificationError:
@@ -187,7 +207,7 @@ class ProviderRequest(BaseHTTPRequestHandler):
             self.send_error(403)
             return
 
-        attempt = Attempt()
+        attempt = Attempt(rejected=True)
         try:
             self.server.admit(attempt)
             size = int(self.headers.get("Content-Length", "0"))
@@ -197,19 +217,26 @@ class ProviderRequest(BaseHTTPRequestHandler):
             require(request.get("model") == self.server.model, "modelMismatch")
             attempt.prior_results = sum(message.get("role") == "tool" for message in request["messages"])
             attempt.leaked_marker = attempt.prior_results < 2 and self.server.marker in body
+            attempt.rejected = False
             self.forward(body, attempt)
         except (http.client.HTTPException, KeyError, OSError, TypeError, ValueError):
             attempt.status = 502
             self.send_error(502)
 
     def forward(self, body, attempt):
+        def observe(data, kind):
+            try:
+                observe_reply(data, kind, attempt, self.server.model)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                # Never turn an observation error into a provider retry.
+                attempt.unreadable = True
+
         try:
             status, content_type, response = api(
-                self.server.upstream, self.path, self.server.timeout, self.command, body)
+                self.server.upstream, self.path, self.server.timeout, self.command, body,
+                observe=observe if attempt is not None else None)
             if attempt is not None:
                 attempt.status = status
-                if status == 200:
-                    observe_reply(response, content_type or "", attempt, self.server.model)
         except (http.client.HTTPException, KeyError, OSError, TypeError, ValueError):
             if attempt is not None:
                 attempt.status = 502
@@ -317,7 +344,7 @@ def confirm_session(entries, marker, observed):
     history = list(reversed(entries))
     require(len(history) == 6 and history[0]["role"].lower() == "user", "sessionEntries")
     replies = [entry for entry in history if entry["role"].lower() == "assistant" and not entry["toolCallId"]]
-    require(len(replies) == 1 and replies[0]["content"].strip() == marker, "committedAnswer")
+    require(len(replies) == 1, "replyCount")
     # The initial claim can reserve the final reply's ordinal before tool effects are appended.
     interactions = [entry for entry in history[1:] if entry is not replies[0]]
     result_ids = []
@@ -328,10 +355,32 @@ def confirm_session(entries, marker, observed):
         require(outcome["role"].lower() == "system"
                 and outcome["content"] == f"[ToolResult: {result}]", "sessionReadResults")
         result_ids.append(outcome["id"])
-    return result_ids
+    return result_ids, replies[0]["content"].strip() == marker
 
 
-def confirm_turn(args, port, key, workspace, model, session, marker, mode):
+@contextmanager
+def measure_turn(record, clock=lambda: time.monotonic_ns() // 1_000_000):
+    """Capture the host projection independently from the physical transport."""
+    frames = []
+    start = clock()
+    try:
+        yield frames
+    finally:
+        record["elapsedMs"] = clock() - start
+        rows = record["accounting"] = []
+        for frame in frames:
+            call = frame.get("providerCall")
+            if not call or call.get("phase") != "completed":
+                continue
+            usage = call.get("usage") or {}
+            total = usage.get("totalTokens")
+            if total is None and all(type(usage.get(k)) is int for k in ("inputTokens", "outputTokens")):
+                total = usage["inputTokens"] + usage["outputTokens"]
+            rows.append({"ref": hashlib.sha256(call["modelCallId"].encode()).hexdigest(),
+                         "total": total if type(total) is int and total >= 0 else None})
+
+
+def confirm_turn(args, port, key, workspace, model, session, marker, mode, record):
     request = {
         "prompt": PROMPT, "model": model, "sessionId": session, "workingDirectory": str(workspace),
         "skipSpellRouting": True, "unattendedMode": True,
@@ -340,12 +389,13 @@ def confirm_turn(args, port, key, workspace, model, session, marker, mode):
     }
     if args.reasoning_effort:
         request["reasoning"]["effort"] = args.reasoning_effort
-    if mode != "ordinary":
+    if mode in ("guarded", "combined", "retained"):
         request["prompt"] += "\n\n" + AUTHORING
-    status, _, body = api(port, "/api/intelligence/ping-stream", args.timeout + 15, "POST",
-                          json.dumps(request).encode(), key=key)
-    require(status == 200, "turnStatus" + str(status))
-    frames = [json.loads(line) for line in body.splitlines() if line]
+    with measure_turn(record) as frames:
+        status, _, body = api(port, "/api/intelligence/ping-stream", args.timeout + 15, "POST",
+                              json.dumps(request).encode(), key=key)
+        require(status == 200, "turnStatus" + str(status))
+        frames.extend(json.loads(line) for line in body.splitlines() if line)
     errors = [frame for frame in frames if frame["type"] == "error"]
     if errors:
         kind = errors[0].get("data") or ""
@@ -365,9 +415,11 @@ def confirm_turn(args, port, key, workspace, model, session, marker, mode):
     return confirm_session(payload(port, f"/api/sessions/{session}/entries", 10, key=key), marker, observations)
 
 
-def confirm_omission(port, key, session, mode, result_ids):
+def confirm_omission(port, key, session, mode, result_ids, *, optional=False):
     query = urlencode({"search": OMISSION_TEXT, "limit": 8})
     entries = payload(port, f"/api/logs?{query}", 10, key=key)["entries"]
+    if optional and not entries:
+        return 0
     require(len(entries) == int(mode == "guarded"), "omissionCount")
     if mode != "guarded":
         return 0
@@ -383,7 +435,18 @@ def confirm_omission(port, key, session, mode, result_ids):
     return len(entries)
 
 
-def run_arm(args, root, temporary, marker, mode):
+def unchanged(workspace, marker):
+    try:
+        files = {p.relative_to(workspace).as_posix(): p for p in workspace.rglob("*")}
+        return (set(files) == {"docs", "docs/ready.txt", "docs/result.txt"}
+                and not any(p.is_symlink() for p in files.values())
+                and files["docs/ready.txt"].read_bytes() == b"READY\n"
+                and files["docs/result.txt"].read_bytes() == (marker + "\n").encode())
+    except OSError:
+        return False
+
+
+def run_arm(args, root, temporary, marker, mode, *, allow_abstention=False):
     with tempfile.TemporaryDirectory(prefix=mode + "-", dir=root) as location:
         arm_root = Path(location)
         profile = arm_root / "profile/.config/arcanum"
@@ -407,19 +470,25 @@ def run_arm(args, root, temporary, marker, mode):
                 with installed_host(args, temporary, profile, workspace, host_port, mode) as (key, meta):
                     record.update(nativeAot=True, rid=meta["runtimeIdentifier"])
                     session = payload(host_port, "/api/sessions", 10, {"title": "Guarded read qualification"}, key)
-                    result_ids = confirm_turn(args, host_port, key, workspace, args.model, session["id"], marker, mode)
-                    record["certifiedOmissions"] = confirm_omission(host_port, key, session["id"], mode, result_ids)
+                    record["run"] = hashlib.sha256(session["id"].encode()).hexdigest()
+                    result_ids, exact = confirm_turn(
+                        args, host_port, key, workspace, args.model, session["id"], marker, mode, record)
+                    record["certifiedOmissions"] = confirm_omission(host_port, key, session["id"],
+                                                                  "guarded" if mode == "combined" else mode, result_ids,
+                                                                  optional=allow_abstention)
+                    require(exact, "committedAnswer")
                     record["independentlyVerified"] = True
             except QualificationError as error:
                 record["reason"] = str(error)
+            except TimeoutError:
+                record["reason"] = "timeout"
             except (AttributeError, http.client.HTTPException, KeyError, OSError, TypeError, ValueError):
                 record["reason"] = "observationUnavailable"
             finally:
                 proxy.shutdown()
                 thread.join(timeout=2)
 
-            if ((workspace / "docs/ready.txt").read_bytes() != b"READY\n"
-                    or (workspace / "docs/result.txt").read_bytes() != (marker + "\n").encode()):
+            if not unchanged(workspace, marker):
                 record["independentlyVerified"] = False
                 record["reason"] = "fixtureChanged"
 
@@ -455,6 +524,23 @@ def binary_digest(path):
     return digest.hexdigest()
 
 
+def resolve_model(executable, explicit):
+    """Resolve once via the apphost, then require an exact local digest before any sends."""
+    tag = explicit
+    if tag is None:
+        try:
+            config = subprocess.run([str(executable), "config", "get", "fastModel", "--json", "-p"],
+                                    capture_output=True, check=True, timeout=15)
+            parsed = json.loads(config.stdout)
+            require(isinstance(parsed, dict) and parsed.get("exitCode") == 0, "fastModel")
+            tag = parsed.get("output")
+        except subprocess.SubprocessError:
+            raise QualificationError("fastModel") from None
+    require(isinstance(tag, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", tag)
+            and not tag.lower().endswith((":cloud", "-cloud")), "modelTag")
+    return tag
+
+
 def model_digest(port, model):
     listed = payload(port, "/api/tags", 10)["models"]
     matches = [item["digest"] for item in listed if item["name"] == model]
@@ -474,7 +560,7 @@ def positive_range(lower, upper):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--executable", type=Path, required=True, help="Already-published osx-arm64 apphost.")
-    parser.add_argument("--model", required=True, help="Exact installed Ollama model tag.")
+    parser.add_argument("--model", help="Installed local Ollama tag. Defaults to Arcanum fastModel.")
     parser.add_argument("--endpoint", dest="provider_port", default="http://127.0.0.1:11434", type=local_port)
     parser.add_argument("--context", type=positive_range(16384, 262144), default=65536)
     parser.add_argument("--timeout", type=positive_range(10, 300), default=180, help="Provider socket timeout.")
@@ -488,9 +574,9 @@ def main():
     try:
         require(sys.platform == "darwin", "platform")
         require(os.environ.get("GITHUB_ACTIONS", "").lower() not in ("true", "1"), "localOnly")
-        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", args.model), "modelTag")
         args.executable = args.executable.absolute()
         digest = binary_digest(args.executable)
+        args.model = resolve_model(args.executable, args.model)
         provider = model_digest(args.provider_port, args.model)
         version = payload(args.provider_port, "/api/version", 10)["version"]
         require(re.fullmatch(r"[0-9][A-Za-z0-9.+-]{0,47}", version), "providerVersion")
