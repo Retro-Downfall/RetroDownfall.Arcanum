@@ -63,6 +63,8 @@ Registered recovery handlers are designed to be repeat-safe; that promise does n
 
 A tool response cannot change the provider request that produced the tool call. “Refresh in the current message” therefore means refresh during the same logical Arcanum turn and include the content in that turn's next provider request. Every call still passes through `IModelCallExecutor`; there is no second inference path.
 
+[Metamagic revisions](Arcanum.METAMAGIC.md#editable-harness-revisions) run inside the shared Wizard loop only for a selected qualification Work. The baseline follows ordinary payload construction. The compact policy keeps the top ranked optional semantic workspace chunk on continuation. It leaves explicit sources, attachments, safety labels, instructions and tool exchanges under their existing owners. Wizard reconciles the ledger and rebuilds the provider payload, cache layout and token budget before sending, including on ordinary cache fallback. The graph cannot reset progress, recover trimmed evidence by itself or grant a new retry. A no-tools restart retires the decision graph.
+
 The [Metamagic guarded read](Arcanum.METAMAGIC.md#the-guarded-read) adds an opt-in qualification route for one deferred native read. Wizard considers the stored action after the prerequisite round settles. When its native observation, durable receipt and current input binding match, the host issues the successor through the same tool pipeline before the next provider request. The model receives both real call/result pairs in order. Stop and steering still use the Work admission gate, and an uncertain receipt still requires reconciliation.
 
 ```mermaid

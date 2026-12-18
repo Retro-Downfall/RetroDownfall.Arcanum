@@ -340,6 +340,8 @@ public sealed class ChatClientFactory(
 
         return new ChatClientLease(meAi, provider, resolvedModel, ownedHttpClient: null, identity)
         {
+            UsesOpenAiChatAdapter = true,
+
             PendingOllamaTokenizerObservation = pendingTokenizerObservation,
         };
     }
@@ -538,6 +540,8 @@ public sealed class ChatClientLease : IDisposable
     }
 
     public PromptCacheClientIdentity? PromptCacheIdentity { get; }
+
+    internal bool UsesOpenAiChatAdapter { get; init; }
 
     public IChatClient ChatClient { get; }
 

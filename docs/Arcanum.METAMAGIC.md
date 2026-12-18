@@ -1,6 +1,6 @@
 # Metamagic execution graphs
 
-Metamagic lets Arcanum use a decision the model already made when a native tool later proves its prerequisite. The guarded read is an isolated qualification path. The editable graph, build-to-test workload, recursive search and activation sections describe the proposed broader architecture. The owning reference documents describe the public interfaces.
+Metamagic lets Arcanum use a decision the model already made when a native tool later proves its prerequisite. Wizard runs a typed, editable harness in an isolated qualification workspace. Version 1 supports one guarded native read and an optional workspace context policy. The build-to-test workload, recursive search and production activation are future work. The owning reference documents describe the public interfaces.
 
 Start with [the guarded read](#the-guarded-read). For changes to the runtime, read [authority and settlement](#authority-and-settlement) before modifying the loop. For optimizer work, start with [editable harness revisions](#editable-harness-revisions) and [paired evaluation](#paired-evaluation).
 
@@ -76,7 +76,7 @@ The diagram follows the successful native route. Apply Stop, admission errors an
 
 ### Authoring contract
 
-Start with a single native `read_file` proposal on a supported stateful native route. The following JSON illustrates **provider-facing arguments** for a proposed opt-in schema. The outer call is the predecessor. The optional object has a fixed version, a closed guard and one nonrecursive action.
+Start with a single native `read_file` proposal on a supported stateful native route. The following JSON illustrates **provider-facing arguments** for the opt-in schema. The outer call is the predecessor. The optional object has a fixed version, a closed guard and one nonrecursive action.
 
 ```json
 {
@@ -143,7 +143,7 @@ A host reservation prevents competing selectors from reusing a node. It grants n
 
 Require both the fresh typed observation and the exact durable predecessor call/result under the current claim and invocation slot. Check the confirmed journal state or obtain an authoritative resolution from the owner. A return from `RecordResultAsync` or a `ReceiptHandled` flag alone is insufficient. The result can have committed before journal confirmation, and a handled receipt can be a replay. If confirmation is unresolved, withhold the successor and reconcile. Apply this test again to the successor before certifying an omission. Inject a fault after receipt commit and before confirmation for each action.
 
-For `read_file`, extend the [native read owner](../src/RetroDownfall.Arcanum.Infrastructure/Mcp/InternalTools/ArcanumInternalToolServer.FileTools.cs) to provide a typed, first-party observation of the requested range, completeness and validated resource identity before text capping. Propagate this fact only over the trusted native bridge. Refuse reuse on a short range, truncation, missing file, denial, unknown outcome, changed binding, stale attempt or conflicting receipt. Neither a success-looking string nor an absent failure flag proves a complete read.
+For `read_file`, the [native read owner](../src/RetroDownfall.Arcanum.Infrastructure/Mcp/InternalTools/ArcanumInternalToolServer.FileTools.cs) provides a typed, first-party observation of the requested range, completeness and validated resource identity before text capping. Propagate this fact only over the trusted native bridge. Refuse reuse on a short range, truncation, missing file, denial, unknown outcome, changed binding, stale attempt or conflicting receipt. Neither a success-looking string nor an absent failure flag proves a complete read.
 
 The first experiment can bind an isolated immutable fixture. General use needs a verifiable input binding through admission and use. A path string or an earlier timestamp cannot guarantee that property. Recheck workspace containment, symlink and opened-handle identity under the real file owner. Never read the successor's contents in advance to establish readiness. If currentness cannot be established, abstain.
 
@@ -174,7 +174,19 @@ Preserve [chat-loop progress](Arcanum.CHAT-LOOP.md#termination-progress-and-canc
 
 ## Editable harness revisions
 
-The graph represents eligible strategies in the shared loop. The host owns admission, effects and settlement regardless of graph topology. Begin with a graph equivalent to ordinary Wizard. Use the same runtime to interpret a second graph with guarded reuse. Compare the two before admitting optimizer-generated patches.
+[MetamagicHarness](../src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicHarness.cs) compiles an immutable program. [InferenceWorkRegistry](../src/RetroDownfall.Arcanum.Api/Intelligence/InferenceWorkRegistry.cs) captures the program and absolute fixture root once at logical Work admission. The [Wizard interpreter](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicReadExperiment.cs) creates a fresh decision graph for each eligible attempt after the Microsoft.Extensions.AI lease, adapter and filtered tools are known. A provider change, consumed correction or no-tools restart leaves no executable decision behind. No graph is recovered from Session Entries or restored receipts.
+
+For an isolated host set the fixture workspace described [above](#the-guarded-read) and choose one value of `ARCANUM_METAMAGIC_QUALIFICATION`. An absent or unknown mode leaves the ordinary path in place. The shipped selector accepts only compiled, named revisions. Arbitrary graph bytes have no path from a request, tool or model to execution.
+
+| Mode | Core revision | Optional workspace retrieval on continuation | Deferred read |
+| --- | --- | --- | --- |
+| `baseline` | `Baseline` | Ordinary | No declaration |
+| `context` | `Context` | Keep the first ranked chunk | No declaration |
+| `retained` | `Retained` | Ordinary | Declare and validate, return to provider |
+| `guarded` | `Guarded` | Ordinary | Declare, validate and check the guard |
+| `combined` | `Combined` | Keep the first ranked chunk | Declare, validate and check the guard |
+
+The live driver exercises the disabled, retained and guarded arms. The endpoint suite also exercises the baseline, context and combined revisions on both native routes. A fixture without workspace retrieval cannot measure a token saving from compaction.
 
 ### Node and edge contracts
 
@@ -187,6 +199,10 @@ The graph represents eligible strategies in the shared loop. The host owns admis
 | Recovery | Existing progress, correction and effect state | An authorized continuation or the owning terminal result |
 | Completion | Existing validated final reply or documented handoff | A request for ordinary finalization |
 
+The v1 compiler binds every strategy name to one immutable implementation contract. The pass starts at `ContextV1` or `CompactWorkspaceV1`. `Prepared` selects `WizardV1` or `WizardWithReadProposalV1`. An `Answer` selects `CompleteV1` for ordinary validation and finalization. `Calls` selects `NativeBatchV1`. Only a settled round reaches `RecoveryV1`, and only host-authorized continuation takes `Continue` to `FallbackV1` or `ConfirmedRangeV1`. The latter requires the proposal strategy. Its mutually exclusive outcomes are `Abstain` to fallback and `Eligible` to `LiteralReadV1`. Fallback ends this pass and prepares a new send. A literal read ends it at native admission. Host failures and stops take precedence over all ports.
+
+The attempt graph has at most one dependency, from the sole call in round R to its fully specified successor in R+1. The interpreter atomically consumes the batch for R once. A mismatched round cannot take the slot. A missing or incomplete observation consumes the opportunity and returns to Wizard. No callback can author another callback. The host rechecks both input identities before dispatch and the native owner checks them again at read time. A repeated call ID cannot authorize another operation in the same selected Work.
+
 Each node declares a stable local ID, a host-supported kind and version, typed input and output ports, an allowed strategy and its validated parameters. Edges connect compatible ports and carry a branch outcome and explicit dependencies. A data dependency must hold on **every** route to a consumer. Require a unique entry, deterministic branch semantics, reachable required work, a defined miss route and a valid terminal route. Reject ambiguous matches. A guard may narrow a condition. It cannot make a mandatory host predicate optional.
 
 One minimal edit redirects the normal post-tool continuation through a guard. The miss edge returns to ordinary provider preparation. The eligible edge goes to the native tool boundary and returns through settlement. A second edit changes the strategy for selecting optional context before the next real send. Evaluate these edits independently and together. A shorter context can cause a reread that erases a saved call.
@@ -194,6 +210,20 @@ One minimal edit redirects the normal post-tool continuation through a guard. Th
 Keep control-flow iteration in the existing host loop. Compile each editable segment into an acyclic pass from one host boundary to the next. Every repeated entry must go through the owning progress, correction or recovery check. Reject cycles that only change graph state. This preserves evidence-driven termination without a new turn-wide call or duration cap.
 
 ### Validation and identity
+
+Use `MetamagicHarness.Decode` for a serialized revision or `Compile` for an in-memory definition. Use `MetamagicPatch.Decode` and then `parent.Apply` for edits. All three validation paths return a Core result and require no model, credentials, tool invocation or Session. An invalid edit cannot replace the parent.
+
+| Record | Required JSON fields in canonical order |
+| --- | --- |
+| Definition | `version` (1), `entry`, `nodes`, `edges` |
+| Node | `id`, `strategy` |
+| Edge | `id`, `from`, `outcome`, `to` |
+| Patch | `version` (1), `parentDigest`, `operations` |
+| Operation | `beforeNode`, `afterNode`, `beforeEdge`, `afterEdge` |
+
+Include all four operation fields, using null for the unused pair and the missing side of an addition or deletion. A replacement preserves its ID and matches the entire prior record. Intermediate graphs stay private until the final validation. For a combined candidate, apply `[MetamagicHarness.ContextEdit, .. MetamagicHarness.FlowEdits]` to `MetamagicHarness.Baseline` in one patch.
+
+The decoder accepts up to 65,536 UTF-8 bytes, depth eight, 32 nodes, 64 edges and 64 operations per patch. IDs share a namespace and contain 1–48 ASCII letters, digits, underscores or hyphens. Strategy and outcome strings are case-sensitive. Canonical JSON is compact UTF-8 in the field order above, sorted by ordinal ID within nodes and edges. Operations retain their order. Hash the ASCII domain `arcanum.metamagic.revision.v1` or `arcanum.metamagic.patch.v1`, one zero byte and the corresponding canonical JSON with SHA-256. Encode the result as lowercase hex. The baseline digest is `492016efc1fd91c753677d7a68d45afdae05b6cbfffba9574a31d041f3fe2367`. Changes to declaration text, action schema, context selection, guard semantics or branch contracts require a new strategy or format version.
 
 An edit contains a format version, exact parent digest and ordered operations. Support node add, delete and modify, plus edge add, delete and redirect. Apply the operations to an isolated candidate, checking each target and expected identity. Check the entire resulting graph before publishing a revision. A rejected edit leaves the parent intact.
 

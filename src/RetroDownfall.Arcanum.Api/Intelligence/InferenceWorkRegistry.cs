@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
@@ -6,7 +7,7 @@ using RetroDownfall.Arcanum.Core.Storage;
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
 /// <summary>Tracks and controls the exact native inference requests owned by this host.</summary>
-internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<InferenceWorkRegistry> logger)
+internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<InferenceWorkRegistry> logger, IConfiguration? configuration = null)
 {
     private readonly ILogger<InferenceWorkRegistry> _logger = logger;
 
@@ -20,11 +21,13 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
     internal Work Begin(PingRequest request, bool supportsMessages = true, Guid? submissionId = null)
     {
+        MetamagicSelection? selected = MetamagicSelection.Capture(configuration, request);
+
         lock (_gate)
         {
             Guid id = Guid.NewGuid();
 
-            Work work = new(this, new InferenceWorkStatusDto(id, null, clock.GetUtcNow(), "preparing", submissionId), request, supportsMessages);
+            Work work = new(this, new InferenceWorkStatusDto(id, null, clock.GetUtcNow(), "preparing", submissionId), request, supportsMessages, selected);
 
             _work.Add(id, work);
 
@@ -80,8 +83,11 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
         }
     }
 
-    internal sealed class Work(InferenceWorkRegistry owner, InferenceWorkStatusDto status, PingRequest request, bool supportsMessages)
+    internal sealed class Work(InferenceWorkRegistry owner, InferenceWorkStatusDto status, PingRequest request,
+        bool supportsMessages, MetamagicSelection? metamagic)
     {
+        internal MetamagicSelection? Metamagic { get; private set; } = metamagic;
+
         private string _terminalState = "interrupted";
 
         private readonly SemaphoreSlim _messageOrder = new(1);
@@ -438,6 +444,8 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
                 IsSettled = true;
 
                 Request = new PingRequest(string.Empty);
+
+                Metamagic = null;
 
                 StopCallbacks = null;
 

@@ -47,6 +47,17 @@ public sealed class MetamagicQualificationEndpointTests
         AssertSuccessful(ordinary, marker, 3);
         Assert.False(ordinary.AdvertisedProposal);
 
+        foreach (string mode in new[] { "baseline", "context" })
+        {
+            RunObservation baseline = await RunAsync(mode, streaming, marker);
+
+            AssertSuccessful(baseline, marker, 3);
+
+            Assert.False(baseline.AdvertisedProposal);
+
+            AssertEquivalent(ordinary, baseline);
+        }
+
         RunObservation retained = await RunAsync("retained", streaming, marker);
 
         AssertSuccessful(retained, marker, 3);
@@ -56,6 +67,12 @@ public sealed class MetamagicQualificationEndpointTests
 
         AssertSuccessful(guarded, marker, 2);
         Assert.True(guarded.AdvertisedProposal);
+
+        RunObservation combined = await RunAsync("combined", streaming, marker);
+
+        AssertSuccessful(combined, marker, 2);
+
+        Assert.True(combined.AdvertisedProposal);
     }
 
     [SkippableTheory]
@@ -114,6 +131,113 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.Single(rejected.Requests);
         Assert.DoesNotContain(rejected.Entries, EntryIsTool);
         Assert.DoesNotContain(rejected.Entries, entry => entry.Role == "assistant");
+    }
+
+    [SkippableFact]
+    public async Task Reused_provider_id_cannot_dispatch_a_second_operation()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        RunObservation rejected = await RunAsync("guarded", streaming: true, Guid.NewGuid().ToString("N"), proposalFault: "reuse");
+
+        Assert.Equal(ErrorCodes.Hub.ProviderToolCallInvalid, rejected.Error);
+
+        Assert.Equal(2, rejected.Requests.Count);
+
+        Assert.Equal(2, rejected.Entries.Count(EntryIsTool));
+
+        Assert.DoesNotContain(rejected.Entries, entry => EntryIsTool(entry) && entry.Content.Contains(ResultPath, StringComparison.Ordinal));
+    }
+
+    private static void AssertEquivalent(RunObservation ordinary, RunObservation baseline)
+    {
+        Assert.Equal(ordinary.Requests.Select(request => request.Body), baseline.Requests.Select(request => request.Body));
+
+        Assert.Equal(ordinary.Entries.Select(e => (e.Role, e.Content, e.ToolCallId, e.ToolName)),
+            baseline.Entries.Select(e => (e.Role, e.Content, e.ToolCallId, e.ToolName)));
+
+        Assert.NotNull(ordinary.Usage);
+
+        Assert.Equal(ordinary.Usage, baseline.Usage);
+
+        Assert.Equal(ordinary.Answer, baseline.Answer);
+
+        Assert.Equal(ordinary.FinishReason, baseline.FinishReason);
+
+        Assert.Equal(ordinary.Error, baseline.Error);
+    }
+
+    [SkippableTheory]
+    [InlineData(false, "multi")]
+    [InlineData(true, "multi")]
+    [InlineData(false, "failed")]
+    [InlineData(true, "failed")]
+    [InlineData(false, "repeat")]
+    [InlineData(true, "repeat")]
+    [InlineData(false, "restart")]
+    [InlineData(true, "restart")]
+    public async Task Baseline_preserves_tool_rounds_and_provider_recovery(bool streaming, string scenario)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        Task<RunObservation> Run(string? mode) => RunAsync(mode, streaming, marker,
+            writeReady: scenario != "failed", scenario: scenario);
+
+        var ordinary = await Run(null);
+
+        AssertEquivalent(ordinary, await Run("baseline"));
+
+        var guarded = await Run("guarded");
+
+        Assert.True(guarded.AdvertisedProposal);
+
+        Assert.Equal(ordinary.Answer, guarded.Answer);
+
+        Assert.Equal(ordinary.Usage, guarded.Usage);
+
+        Assert.Equal(ordinary.Requests.Count, guarded.Requests.Count);
+
+        Assert.Equal(ordinary.Requests[^1].ReadPaths, guarded.Requests[^1].ReadPaths);
+
+        switch (scenario)
+        {
+            case "multi":
+                AssertSuccessful(guarded, marker, 2);
+                break;
+            case "failed":
+                Assert.Equal("predecessor failed", guarded.Answer);
+                Assert.Equal([ReadyPath], guarded.Requests[^1].ReadPaths);
+                break;
+            case "repeat":
+                Assert.Equal(4, guarded.Requests.Count);
+                Assert.Equal([ReadyPath, ResultPath, ReadyPath], guarded.Requests[^1].ReadPaths);
+                break;
+            case "restart":
+                Assert.Equal(2, guarded.Requests.Count);
+                Assert.Equal("no tools", guarded.Answer);
+                Assert.DoesNotContain(guarded.Entries, EntryIsTool);
+                break;
+        }
+    }
+
+    [SkippableFact]
+    public async Task Lost_successor_confirmation_fences_both_fallback_and_replay()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        ConfirmationBoundary boundary = new(BoundaryAction.LoseSuccessor);
+
+        var run = await RunAsync("guarded", true, Guid.NewGuid().ToString("N"), confirmation: boundary);
+
+        Assert.True(boundary.Reached.Task.IsCompletedSuccessfully);
+
+        Assert.Equal(ErrorCodes.Hub.ToolReconciliationRequired, run.Error);
+
+        Assert.Single(run.Requests);
+
+        Assert.Single(run.Entries, entry => EntryIsTool(entry) && entry.Content.Contains(ResultPath, StringComparison.Ordinal));
     }
 
     private static bool EntryIsTool(EntryDto entry) =>
@@ -226,13 +350,13 @@ public sealed class MetamagicQualificationEndpointTests
 
     private static async Task<RunObservation> RunAsync(string? mode, bool streaming, string marker,
         bool writeReady = true, int predecessorEndLine = 1, string? proposalFault = null,
-        ConfirmationBoundary? confirmation = null, bool capPredecessor = false, bool writeResult = true)
+        ConfirmationBoundary? confirmation = null, bool capPredecessor = false, bool writeResult = true, string? scenario = null)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(60));
 
         CancellationToken ct = deadline.Token;
 
-        using ScriptedTransport provider = new(mode is not null, predecessorEndLine, proposalFault);
+        using ScriptedTransport provider = new(mode is not null && scenario is null, predecessorEndLine, proposalFault, scenario);
 
         await using ArcanumWebApplicationFactory factory = new();
 
@@ -328,7 +452,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         using HttpResponseMessage reply = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
 
-        if (confirmation is { Action: not BoundaryAction.Lose })
+        if (confirmation is { Action: not (BoundaryAction.Lose or BoundaryAction.LoseSuccessor) })
         {
             try
             {
@@ -373,6 +497,10 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.True(reply.IsSuccessStatusCode, response);
 
         string answer;
+
+        ChatCompletionUsage? usage;
+
+        string? finishReason;
         string? error = null;
         int continuations = 0;
 
@@ -382,6 +510,10 @@ public sealed class MetamagicQualificationEndpointTests
                 .Select(line => JsonSerializer.Deserialize(line, ArcanumJsonContext.Default.IntelligenceEvent)!).ToArray();
 
             var terminal = Assert.Single(frames, frame => frame.Type is IntelligenceEventType.Result or IntelligenceEventType.Error);
+
+            usage = terminal.Usage;
+
+            finishReason = terminal.FinishReason;
 
             continuations = frames.Count(frame => frame.Type == IntelligenceEventType.WorkContinuation);
 
@@ -393,7 +525,12 @@ public sealed class MetamagicQualificationEndpointTests
                 if (confirmation?.Action != BoundaryAction.Steer)
                 {
                     var exchanges = frames.Where(frame => frame.Type is IntelligenceEventType.ToolCall or IntelligenceEventType.ToolResult).ToArray();
-                    int expectedTools = writeReady && predecessorEndLine == 1 ? 2 : 1;
+                    int expectedTools = scenario switch
+                    {
+                        "repeat" => 3,
+                        "restart" => 0,
+                        _ => writeReady && predecessorEndLine == 1 ? 2 : 1,
+                    };
 
                     Assert.Equal(2 * expectedTools, exchanges.Length);
 
@@ -410,7 +547,7 @@ public sealed class MetamagicQualificationEndpointTests
                 Assert.Equal(IntelligenceEventType.Error, terminal.Type);
                 error = terminal.Data;
 
-                if (proposalFault is not null)
+                if (proposalFault is not null and not "reuse")
                 {
                     Assert.DoesNotContain(frames, frame => frame.Type is IntelligenceEventType.ToolCall or IntelligenceEventType.ToolResult);
                 }
@@ -425,9 +562,13 @@ public sealed class MetamagicQualificationEndpointTests
             Assert.True(result!.IsSuccess, response);
 
             answer = result.Data!.Text;
+
+            usage = result.Data.Usage;
+
+            finishReason = result.Data.FinishReason;
         }
 
-        if (mode == "guarded" && writeReady && predecessorEndLine == 1 && proposalFault is null && confirmation is null)
+        if (mode == "guarded" && writeReady && predecessorEndLine == 1 && proposalFault is null && (confirmation is null || confirmation.Action == BoundaryAction.LoseSuccessor))
         {
             int requests = provider.Requests.Count;
 
@@ -442,7 +583,7 @@ public sealed class MetamagicQualificationEndpointTests
 
             string replayBody = await replay.Content.ReadAsStringAsync(ct);
 
-            if (capPredecessor)
+            if (capPredecessor || confirmation?.Action == BoundaryAction.LoseSuccessor)
             {
                 // There is no committed reply to replay. The original key must still fence work.
                 Assert.Contains("\"type\":\"error\"", replayBody, StringComparison.Ordinal);
@@ -462,15 +603,15 @@ public sealed class MetamagicQualificationEndpointTests
 
         Assert.True(entries!.IsSuccess);
 
-        return new(answer, entries.Data!, provider.Requests.ToArray(), provider.AdvertisedProposal, error, continuations);
+        return new(answer, entries.Data!, provider.Requests.ToArray(), provider.AdvertisedProposal, error, continuations, usage, finishReason);
     }
 
     private sealed record RunObservation(string Answer, EntryDto[] Entries, IReadOnlyList<RequestObservation> Requests,
-        bool AdvertisedProposal, string? Error, int Continuations);
+        bool AdvertisedProposal, string? Error, int Continuations, ChatCompletionUsage? Usage, string? FinishReason);
 
     private sealed record RequestObservation(string Body, string[] ReadPaths, string[] ToolResults);
 
-    private enum BoundaryAction { Lose, Stop, Steer, Replace }
+    private enum BoundaryAction { Lose, LoseSuccessor, Stop, Steer, Replace }
 
     private sealed class ConfirmationBoundary(BoundaryAction action)
     {
@@ -495,9 +636,12 @@ public sealed class MetamagicQualificationEndpointTests
 
         public async Task<Result> ConfirmAsync(ToolInvocationKey key, Guid resultEntryId, CancellationToken ct)
         {
+            if (boundary.Action == BoundaryAction.LoseSuccessor && key.Round == 0)
+                return await store.ConfirmAsync(key, resultEntryId, ct);
+
             boundary.Reached.TrySetResult();
 
-            if (boundary.Action == BoundaryAction.Lose)
+            if (boundary.Action is BoundaryAction.Lose or BoundaryAction.LoseSuccessor)
             {
                 return Result.Failure(new Error(ErrorCodes.Hub.ToolReconciliationRequired, "Fixture confirmation unavailable"));
             }
@@ -513,7 +657,7 @@ public sealed class MetamagicQualificationEndpointTests
             store.ReadTurnProgressAsync(sessionId, assistantEntryId, ct);
     }
 
-    private sealed class ScriptedTransport(bool propose, int predecessorEndLine, string? proposalFault) : HttpMessageHandler
+    private sealed class ScriptedTransport(bool propose, int predecessorEndLine, string? proposalFault, string? scenario) : HttpMessageHandler
     {
         public List<RequestObservation> Requests { get; } = [];
 
@@ -571,6 +715,14 @@ public sealed class MetamagicQualificationEndpointTests
                 output["content"] = "STEERED";
                 finishReason = "stop";
             }
+            else if (scenario == "restart" && Requests.Count == 2)
+            {
+                Assert.False(root.TryGetProperty("tools", out _));
+
+                output["content"] = "no tools";
+
+                finishReason = "stop";
+            }
             else if (results.Length == 0)
             {
                 var tool = Assert.Single(root.GetProperty("tools").EnumerateArray().Select(definition => definition.GetProperty("function")),
@@ -578,17 +730,33 @@ public sealed class MetamagicQualificationEndpointTests
 
                 AdvertisedProposal = tool.GetProperty("parameters").GetProperty("properties").TryGetProperty("metamagic", out _);
 
+                if (scenario == "restart")
+                {
+                    return new(HttpStatusCode.BadRequest)
+                    {
+                        Content = ProviderSdkTestTransport.Content(
+                            """{"error":{"message":"model does not support tools","type":"invalid_request_error"}}""",
+                            "application/json"),
+                    };
+                }
+
                 // The scripted actor uses the extension only when offered. The retained arm
                 // still chooses the second action in a real request through its ordinary loop.
-                JsonObject predecessor = ReadCall(ReadyPath, "ready-call", propose && AdvertisedProposal, predecessorEndLine, proposalFault);
-                output["tool_calls"] = proposalFault == "batch" && AdvertisedProposal
+                JsonObject predecessor = ReadCall(ReadyPath, "ready-call", propose && AdvertisedProposal && proposalFault != "reuse", predecessorEndLine, proposalFault);
+                output["tool_calls"] = scenario == "multi" || (proposalFault == "batch" && AdvertisedProposal)
                     ? new JsonArray(predecessor, ReadCall(ResultPath, "eager-call", includeProposal: false))
                     : new JsonArray(predecessor);
                 finishReason = "tool_calls";
             }
+            else if (scenario == "repeat" && results.Length == 2)
+            {
+                output["tool_calls"] = new JsonArray(ReadCall(ReadyPath, "again", false));
+
+                finishReason = "tool_calls";
+            }
             else if (results.Length == 1 && results[0].Trim() == Ready && predecessorEndLine == 1)
             {
-                output["tool_calls"] = new JsonArray(ReadCall(ResultPath, "result-call", false));
+                output["tool_calls"] = new JsonArray(ReadCall(ResultPath, proposalFault == "reuse" ? "ready-call" : "result-call", false));
                 finishReason = "tool_calls";
             }
             else
@@ -691,6 +859,12 @@ public sealed class MetamagicQualificationEndpointTests
             ["id"] = $"metamagic-reply-{Requests.Count}",
             ["object"] = streaming ? "chat.completion.chunk" : "chat.completion",
             ["created"] = 0,
+            ["usage"] = finish is null ? null : new JsonObject
+            {
+                ["prompt_tokens"] = 101,
+                ["completion_tokens"] = 7,
+                ["total_tokens"] = 108,
+            },
             ["model"] = Model,
             ["choices"] = new JsonArray(new JsonObject
             {

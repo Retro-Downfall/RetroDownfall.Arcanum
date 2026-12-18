@@ -1,5 +1,7 @@
 using System.Buffers;
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -10,11 +12,52 @@ using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Infrastructure.Mcp;
 using RetroDownfall.Arcanum.Infrastructure.Security;
+using static RetroDownfall.Arcanum.Core.Intelligence.MetamagicOutcome;
+using static RetroDownfall.Arcanum.Core.Intelligence.MetamagicStrategy;
 
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
-/// <summary>Opt-in qualification of one literal successor on the native stateful Wizard route.</summary>
-internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string workspace, bool guarded)
+/// <summary>Work owns the immutable selection and duplicate fence. It never holds an executable proposal.</summary>
+internal sealed class MetamagicSelection(MetamagicHarness harness, string workspace)
+{
+    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+
+    internal MetamagicHarness Harness { get; } = harness;
+
+    internal string Workspace { get; } = workspace;
+
+    internal bool Reserve(string callId)
+    {
+        string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(callId)));
+
+        lock (_seen)
+        {
+            return _seen.Add(digest);
+        }
+    }
+
+    internal static MetamagicSelection? Capture(IConfiguration? configuration, PingRequest request)
+    {
+        if (request.SessionId is null || request.ForwardClientTools || InferenceContextBuilder.HasStatelessMessages(request)
+            || configuration?["ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE"] is not { } root
+            || !Path.IsPathFullyQualified(root)) return null;
+
+        MetamagicHarness? harness = configuration["ARCANUM_METAMAGIC_QUALIFICATION"] switch
+        {
+            "baseline" => MetamagicHarness.Baseline,
+            "context" => MetamagicHarness.Context,
+            "retained" => MetamagicHarness.Retained,
+            "guarded" => MetamagicHarness.Guarded,
+            "combined" => MetamagicHarness.Combined,
+            _ => null,
+        };
+
+        return harness is null ? null : new(harness, root);
+    }
+}
+
+/// <summary>One interpreter per eligible lease and tool negotiation, including compatibility restarts.</summary>
+internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string workspace, MetamagicSelection selection)
 {
     private const string Control = "metamagic";
 
@@ -22,23 +65,36 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
 
     private const int MaxProposalBytes = 16_384;
 
-    internal sealed record Decision(Guid Id, FunctionCallContent Successor, NativeReadFileInput Input);
+    private readonly MetamagicHarness _harness = selection.Harness;
+
+    private sealed record Batch(int Round, MetamagicNode Tools, Decision? Proposal);
+
+    private MetamagicNode? _model;
+
+    private Batch? _batch;
+
+    private bool _issued;
+
+    internal string Revision => _harness.Digest;
+
+    // The only executable dependency is from the single provider call at round R, slot zero
+    // to one literal read at R+1. Receipt selection can consume the edge but cannot edit it.
+    internal sealed record Decision(Guid Id, int Round, ReadArguments Predecessor, ReadArguments Successor, NativeReadFileInput Input)
+    {
+        internal string CallId => $"metamagic_{Id:N}";
+    }
 
     internal sealed record Callback(Decision Decision, Guid PredecessorReceipt, NativeReadFileInput Prerequisite);
 
     internal static MetamagicReadExperiment? TryCreate(
-        IConfiguration? configuration, ChatClientLease lease, ChatOptions options,
+        MetamagicSelection? selection, ChatClientLease lease, ChatOptions options,
         ToolExecutionPipeline.TurnContext context, bool ordinaryNativeWork)
     {
-        string? mode = configuration?["ARCANUM_METAMAGIC_QUALIFICATION"];
-
-        if (mode is not ("guarded" or "retained")
+        if (selection is null || !lease.UsesOpenAiChatAdapter
             || !ordinaryNativeWork || context.ClaimLease is null
             || context.CampaignId is not null || context.SanctumEnabled || context.SanctumPolicyUnreadable
             || context.Invocation?.Surface is not ArcanumExecutionSurface.SessionBackedOperatorTurn
             || context.WorkspaceRoot is not { } root
-            || configuration?["ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE"] is not { } fixture
-            || !Path.IsPathFullyQualified(fixture)
             || lease.Provider.Type != AiProviderKind.OpenAICompatible
             || !Uri.TryCreate(lease.Provider.Endpoint, UriKind.Absolute, out Uri? endpoint)
             || endpoint.Scheme != Uri.UriSchemeHttp
@@ -53,17 +109,19 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
 
         if (native is not { OwnsNativeReadFile: true }
             || !WorkspacePathPolicy.TryCanonicalize(root, out string? canonicalRoot, out bool exists) || !exists
-            || !WorkspacePathPolicy.TryCanonicalize(fixture, out string? canonicalFixture, out bool fixtureExists) || !fixtureExists
+            || !WorkspacePathPolicy.TryCanonicalize(selection.Workspace, out string? canonicalFixture, out bool fixtureExists) || !fixtureExists
             || !string.Equals(canonicalRoot, canonicalFixture, StringComparison.Ordinal))
         {
             return null;
         }
 
-        return new(native, canonicalRoot!, mode == "guarded");
+        return new(native, canonicalRoot!, selection);
     }
 
     internal ChatOptions DescribeToProvider(ChatOptions nativeOptions)
     {
+        if (_harness.Next(_harness.Entry, Prepared).Strategy == WizardV1) return nativeOptions;
+
         ChatOptions provider = nativeOptions.Clone();
 
         provider.Tools = nativeOptions.Tools!.Select(tool =>
@@ -72,8 +130,63 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
         return provider;
     }
 
-    internal Result<Decision?> Decode(List<FunctionCallContent> calls, IReadOnlyList<ChatResponseUpdate> updates)
+    internal void Prepare(ContextMaterializationLedger ledger, int toolRounds)
     {
+        // Even a pre-response cache retry needs a new pass. A scheduled callback is
+        // already detached from its batch and can never author a proposal of its own.
+        if (toolRounds > 0 && _harness.Entry.Strategy == CompactWorkspaceV1) ledger.CompactOptionalWorkspace();
+
+        _model = _harness.Next(_harness.Entry, Prepared);
+    }
+
+    internal Callback? Settle(int round, ToolExecutionPipeline.ConfirmedNativeRead? receipt, bool mayReuse)
+    {
+        Batch? batch = Volatile.Read(ref _batch);
+
+        if (batch is null || batch.Round != round
+            || !ReferenceEquals(Interlocked.CompareExchange(ref _batch, null, batch), batch)) return null;
+
+        var recovery = _harness.Next(batch.Tools, Settled);
+
+        var route = _harness.Next(recovery, Continue);
+
+        if (route.Strategy == FallbackV1) return null;
+
+        var action = batch.Proposal;
+
+        bool eligible = mayReuse && action is not null && action.Round == round && receipt is not null
+            && receipt.ReceiptId != Guid.Empty && action.Predecessor.Matches(receipt.Evidence);
+
+        return _harness.Next(route, eligible ? Eligible : Abstain).Strategy == LiteralReadV1
+            ? new(action!, receipt!.ReceiptId, receipt.Evidence.Input)
+            : null;
+    }
+
+    internal Result<Decision?> Decode(List<FunctionCallContent> calls, IReadOnlyList<ChatResponseUpdate> updates, int round)
+    {
+        var model = Interlocked.Exchange(ref _model, null);
+
+        if (model is null || _batch is not null) return Invalid(0);
+
+        var next = _harness.Next(model, calls.Count == 0 ? Answer : Calls);
+
+        if (next.Strategy == CompleteV1) return Result<Decision?>.Success(null);
+
+        var proposal = DecodeBatch(model, next, calls, updates, round);
+
+        if (proposal.IsSuccess) Volatile.Write(ref _batch, new Batch(round, next, proposal.Value));
+
+        return proposal;
+    }
+
+    private Result<Decision?> DecodeBatch(MetamagicNode model, MetamagicNode tools,
+        List<FunctionCallContent> calls, IReadOnlyList<ChatResponseUpdate> updates, int round)
+    {
+        for (int i = 0; i < calls.Count; i++)
+        {
+            if (calls[i].CallId is { Length: > 0 } id && !selection.Reserve(id)) return Invalid(i);
+        }
+
         int index = calls.FindIndex(call => call.Arguments?.Keys.Any(key =>
             string.Equals(key, Control, StringComparison.OrdinalIgnoreCase)) == true);
 
@@ -81,7 +194,7 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
 
         FunctionCallContent call = calls[index];
 
-        if (calls.Count != 1 || call.Name != Read || !TryReadWireArguments(call, updates, out var bytes))
+        if (model.Strategy != WizardWithReadProposalV1 || calls.Count != 1 || call.Name != Read || !TryReadWireArguments(call, updates, out var bytes))
             return Invalid(index);
 
         try
@@ -119,12 +232,19 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
             // extension can survive into the native argument binding or a later provider request.
             calls[index] = predecessor.CreateCall(call.CallId);
 
-            if (!guarded || NativeReadFileInput.TryCapture(workspace, successor.RelativePath) is not { } input)
+            var recovery = _harness.Next(tools, Settled);
+
+            if (_issued || _harness.Next(recovery, Continue).Strategy != ConfirmedRangeV1
+                || NativeReadFileInput.TryCapture(workspace, successor.RelativePath) is not { } input)
                 return Result<Decision?>.Success(null);
 
-            Guid decisionId = Guid.NewGuid();
+            _issued = true;
 
-            return new Decision(decisionId, successor.CreateCall($"metamagic_{decisionId:N}"), input);
+            var decision = new Decision(Guid.NewGuid(), round, predecessor, successor, input);
+
+            if (!selection.Reserve(decision.CallId)) return Invalid(index);
+
+            return decision;
         }
         catch (JsonException)
         {
@@ -192,8 +312,11 @@ internal sealed class MetamagicReadExperiment(McpBridgeTool readTool, string wor
                 TurnRecoveryAction.CorrectArguments, index),
         };
 
-    private readonly record struct ReadArguments(string RelativePath, int StartLine, int EndLine)
+    internal readonly record struct ReadArguments(string RelativePath, int StartLine, int EndLine)
     {
+        internal bool Matches(NativeReadFileEvidence evidence) =>
+            evidence.Input.RelativePath == RelativePath && evidence.StartLine == StartLine && evidence.EndLine == EndLine;
+
         internal static bool TryRead(JsonElement args, out ReadArguments read)
         {
             read = default;

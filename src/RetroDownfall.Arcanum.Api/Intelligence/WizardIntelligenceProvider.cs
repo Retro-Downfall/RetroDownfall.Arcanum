@@ -58,7 +58,6 @@ using RetroDownfall.Arcanum.Infrastructure.Intelligence.Spells;
 using RetroDownfall.Arcanum.Infrastructure.Repositories;
 using RetroDownfall.Arcanum.Infrastructure.Workspaces;
 using RetroDownfall.Arcanum.Infrastructure.Workspaces.CodingTools;
-using Microsoft.Extensions.Configuration;
 using MeAiChatMessage = Microsoft.Extensions.AI.ChatMessage;
 
 namespace RetroDownfall.Arcanum.Api.Intelligence;
@@ -3510,7 +3509,7 @@ public sealed partial class WizardIntelligenceProvider(
                 ChatOptions streamChatOptions = CreateInferenceChatOptions(streamUsesTools, streamTurnContext.InferenceTools, request, lease);
 
                 MetamagicReadExperiment? metamagic = MetamagicReadExperiment.TryCreate(
-                    serviceProvider.GetService<IConfiguration>(), lease, streamChatOptions, streamTurnContext,
+                    workAttempt?.Work.Metamagic, lease, streamChatOptions, streamTurnContext,
                     workAttempt is not null && !request.ForwardClientTools && streamActiveSpell is null
                         && (covenantScope is null or { Protection: null, HistoryTainted: false, DerivedSensitivity: null })
                         && memoryDelegation is null
@@ -3641,8 +3640,6 @@ public sealed partial class WizardIntelligenceProvider(
 
                 MetamagicReadExperiment.Callback? scheduledRead = null;
 
-                bool consideredSubstitution = false;
-
                 inferenceError = null;
 
                 inferenceTypedError = null;
@@ -3679,11 +3676,13 @@ public sealed partial class WizardIntelligenceProvider(
 
                         hostToolRoundCount++;
 
-                        toolCalls = [hostRead.Decision.Successor];
+                        toolCalls = [hostRead.Decision.Successor.CreateCall(hostRead.Decision.CallId)];
                     }
                     else
                     {
                         hostRead = null;
+
+                        metamagic?.Prepare(streamMaterializationLedger, streamToolRoundCount);
 
                         List<ChatResponseUpdate> roundUpdates = [];
 
@@ -4345,7 +4344,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                         Result<MetamagicReadExperiment.Decision?> proposal = metamagic is null
                             ? Result<MetamagicReadExperiment.Decision?>.Success(null)
-                            : metamagic.Decode(toolCalls, roundUpdates);
+                            : metamagic.Decode(toolCalls, roundUpdates, streamToolRoundCount);
 
                         if (proposal.IsFailure)
                         {
@@ -4358,7 +4357,7 @@ public sealed partial class WizardIntelligenceProvider(
                             break;
                         }
 
-                        if (!consideredSubstitution) deferredRead = proposal.Value;
+                        deferredRead = proposal.Value;
 
                         rawRoundReasoning = CollectRawReasoningContent(combinedRound);
 
@@ -4941,19 +4940,9 @@ public sealed partial class WizardIntelligenceProvider(
                     if (hostRead is not null && confirmedRead is { } successor && workAttempt is not null)
                     {
                         logger.LogInformation(
-                            "Metamagic omitted a Wizard continuation for Work {WorkId}, attempt {AttemptId}, decision {DecisionId}, predecessor {PredecessorReceiptId}, successor {SuccessorReceiptId}.",
-                            workAttempt.Work.Id, workAttempt.Id, hostRead.Decision.Id, hostRead.PredecessorReceipt, successor.ReceiptId);
-                    }
-
-                    if (deferredRead is not null)
-                    {
-                        consideredSubstitution = true;
-
-                        if (confirmedRead is { } predecessor && !repeatedRound && !offeredGuidance
-                            && roundCompletedSuccessfully && workAttempt is { WasSteered: false })
-                        {
-                            scheduledRead = new(deferredRead, predecessor.ReceiptId, predecessor.Evidence.Input);
-                        }
+                            "Metamagic omitted a Wizard continuation for Work {WorkId}, attempt {AttemptId}, decision {DecisionId}, predecessor {PredecessorReceiptId}, successor {SuccessorReceiptId}. Revision {RevisionDigest}.",
+                            workAttempt.Work.Id, workAttempt.Id, hostRead.Decision.Id, hostRead.PredecessorReceipt,
+                            successor.ReceiptId, metamagic!.Revision);
                     }
 
                     if (repeatedRound && !offeredGuidance)
@@ -4996,6 +4985,9 @@ public sealed partial class WizardIntelligenceProvider(
 
                         break;
                     }
+
+                    scheduledRead = metamagic?.Settle(streamToolRoundCount - 1, confirmedRead,
+                        !repeatedRound && !offeredGuidance && roundCompletedSuccessfully && workAttempt is { WasSteered: false });
                 }
 
                 if (streamOuterRestart)
