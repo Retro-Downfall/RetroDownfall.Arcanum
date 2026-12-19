@@ -159,12 +159,12 @@ def file_hash(path):
 
 
 @contextmanager
-def isolated_provider(binary, models, root):
+def isolated_provider(binary, models, root, *, context=16384):
     """One process tree per cell. Never issue load/unload commands to the user's daemon."""
     port = read.reserve_host_port()
     env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=str(root), TMPDIR=str(root),
                OLLAMA_HOST=f"127.0.0.1:{port}", OLLAMA_MODELS=str(models), OLLAMA_NO_CLOUD="1",
-               OLLAMA_NOPRUNE="1", OLLAMA_NUM_PARALLEL="1", OLLAMA_CONTEXT_LENGTH="16384")
+               OLLAMA_NOPRUNE="1", OLLAMA_NUM_PARALLEL="1", OLLAMA_CONTEXT_LENGTH=str(context))
     with subprocess.Popen([binary, "serve"], env=env, cwd=root, start_new_session=True,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
         try:

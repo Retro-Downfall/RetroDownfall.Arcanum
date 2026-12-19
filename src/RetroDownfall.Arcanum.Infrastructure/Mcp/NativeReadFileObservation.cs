@@ -116,6 +116,8 @@ internal sealed class NativeReadFileObservation(
 
     internal NativeReadFileInput? PrerequisiteInput { get; } = prerequisiteInput;
 
+    internal IReadOnlyList<NativeReadFileInput> Ancestors { get; init; } = [];
+
     internal NativeReadFileEvidence? Completed => Volatile.Read(ref _completed);
 
     internal bool InputRejected => Volatile.Read(ref _inputRejected) != 0;

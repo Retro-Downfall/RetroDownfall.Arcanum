@@ -113,6 +113,7 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
             "retained" => MetamagicHarness.Retained,
             "guarded" => MetamagicHarness.Guarded,
             "plan-v2" => MetamagicHarness.ReadPlan,
+            "chain-v2" => MetamagicHarness.ReadChain,
             "combined" => MetamagicHarness.Combined,
             _ => null,
         };
@@ -161,6 +162,8 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
     private MetamagicNode? _model;
 
+    private readonly Lock _settlement = new();
+
     private Batch? _batch;
 
     private bool _issued;
@@ -202,22 +205,40 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     }
 
     internal sealed record Callback(Decision Decision, Guid PredecessorReceipt,
-        NativeReadFileInput? Prerequisite = null, NativeCheckBinding? Build = null);
+        NativeReadFileInput? Prerequisite = null, NativeCheckBinding? Build = null)
+    {
+        internal IReadOnlyList<NativeReadFileInput> Ancestors { get; init; } = [];
+    }
 
     internal bool TryConsume(Callback callback)
     {
         if (_harness.UsesReadPlans != (callback.Decision is ReadDecision { PlanFingerprint: not null })) return false;
 
-        if (_harness.UsesReadPlans
-            && (!ReferenceEquals(Interlocked.CompareExchange(ref _pending, null, callback), callback)
-                || bindingCurrent?.Invoke() == false)) return false;
+        if (!_harness.UsesReadPlans) return InputsCurrent(callback);
 
-        return InputsCurrent(callback);
+        // Never hold the transition lock across filesystem or live authority checks.
+        var reservation = Volatile.Read(ref _pending);
+
+        if (!ReferenceEquals(reservation?.Action, callback)) return false;
+
+        bool current = bindingCurrent?.Invoke() != false && InputsCurrent(callback);
+
+        lock (_settlement)
+        {
+            if (!ReferenceEquals(_pending, reservation)) return false;
+
+            _pending = null;
+
+            if (current) _batch = reservation.Next;
+
+            return current;
+        }
     }
 
     private bool InputsCurrent(Callback callback) => callback.Decision switch
     {
-        ReadDecision read => callback.Prerequisite?.IsCurrent() == true && read.Input.IsCurrent(),
+        ReadDecision read => callback.Prerequisite?.IsCurrent() == true && read.Input.IsCurrent()
+            && callback.Ancestors.All(static input => input.IsCurrent()),
         BuildDecision build => callback.Build is not null && build.Snapshot == NativeCheckObservation.Snapshot(workspace),
         _ => false,
     };
@@ -296,7 +317,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         provider.Tools = nativeOptions.Tools!.Select(tool =>
             !ReferenceEquals(tool, nativeTool) ? tool
                 : selection.ObserveChecks ? new CheckDeclaration(nativeTool)
-                : _harness.UsesReadPlans ? new PlanDeclaration(nativeTool)
+                : _harness.UsesReadPlans ? new PlanDeclaration(nativeTool, _harness.RepeatsReads)
                 : new ReadDeclaration(nativeTool)).ToList();
 
         return provider;
@@ -304,15 +325,19 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
     internal void Prepare(ContextMaterializationLedger ledger, int toolRounds)
     {
-        // Even a pre-response cache retry needs a new pass. A scheduled callback is
-        // already detached from its batch and can never author a proposal of its own.
+        // Any new provider pass, including a cache retry, retires the entire prior plan.
         if (toolRounds > 0 && _harness.Entry.Strategy == CompactWorkspaceV1) ledger.CompactOptionalWorkspace();
 
         if (_harness.UsesReadPlans)
         {
-            Interlocked.Exchange(ref _batch, null);
+            lock (_settlement)
+            {
+                _batch = null;
 
-            Interlocked.Exchange(ref _pending, null);
+                _pending = null;
+
+                PlanOutcome = null;
+            }
         }
 
         _model = _harness.Next(_harness.Entry, Prepared);
@@ -321,10 +346,20 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     internal Callback? Settle(int round, ToolExecutionPipeline.ConfirmedNativeRead? receipt, bool mayReuse,
         NativeCheckEvidence? check = null)
     {
-        Batch? batch = Volatile.Read(ref _batch);
+        lock (_settlement)
+        {
+            if (_batch is not { } batch || batch.Round != round) return null;
 
-        if (batch is null || batch.Round != round
-            || !ReferenceEquals(Interlocked.CompareExchange(ref _batch, null, batch), batch)) return null;
+            _batch = null;
+
+            return SettleBatch(batch, receipt, mayReuse, check);
+        }
+    }
+
+    private Callback? SettleBatch(Batch batch, ToolExecutionPipeline.ConfirmedNativeRead? receipt, bool mayReuse,
+        NativeCheckEvidence? check)
+    {
+        int round = batch.Round;
 
         var recovery = _harness.Next(batch.Tools, Settled);
 
@@ -332,9 +367,13 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         if (route.Strategy == FallbackV1) return null;
 
+        if (batch.Proposal is AuthoredPlan or PlanStep)
+            PlanOutcome = receipt is null ? "unconfirmed" : "ineligible";
+
         Callback? ready = mayReuse && batch.Proposal?.Round == round ? batch.Proposal switch
         {
-            AuthoredPlan plan when receipt is not null => Resolve(plan, receipt),
+            AuthoredPlan plan when receipt is not null => Resolve(batch, plan, MetamagicPlan.RootId, plan.Root, receipt),
+            PlanStep step when receipt is not null => Resolve(batch, step.Plan, step.NodeId, step.Expected, receipt),
             ReadDecision read when receipt is not null && receipt.ReceiptId != Guid.Empty
                 && read.Predecessor.Matches(receipt.Evidence) => new(read, receipt.ReceiptId, receipt.Evidence.Input),
             BuildDecision build when check is not null && check.AllowsTest(build.Id, build.Snapshot)
@@ -385,7 +424,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         if (model.Strategy == WizardWithBuildProposalV1)
             return DecodeBuild(calls, call, updates, index, round);
 
-        if (model.Strategy is not (WizardWithReadProposalV1 or WizardWithReadPlanV2)
+        if (model.Strategy is not (WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2)
             || calls.Count != 1 || call.Name != Read || !TryReadWireArguments(call, updates, out var bytes))
             return Invalid(index);
 
@@ -403,7 +442,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
             JsonElement proposal = args.GetProperty(Control);
 
-            if (model.Strategy == WizardWithReadPlanV2)
+            if (_harness.UsesReadPlans)
                 return DecodePlan(calls, index, round, predecessor, proposal);
 
             if (!HasFields(proposal, 3, "version", "when", "action")

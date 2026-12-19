@@ -32,6 +32,117 @@ public sealed class MetamagicQualificationEndpointTests
     private const string ReadyPath = "docs/ready.txt";
     private const string ResultPath = "docs/result.txt";
     private const string Ready = "ready";
+
+    private const string MiddlePath = "docs/b.txt";
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dependent_chain_uses_four_sends_or_two_with_three_confirmed_reads(bool streaming)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        foreach (string? mode in new string?[] { null, "plan-v2", "chain-v2" })
+        {
+            var run = await RunAsync(mode, streaming, marker, scenario: "chain");
+
+            int[] expected = mode switch
+            {
+                null => [0, 1, 2, 3],
+                "plan-v2" => [0, 2, 3],
+                _ => [0, 3],
+            };
+
+            Assert.Equal(expected, run.Requests.Select(r => r.ReadPaths.Length));
+
+            Assert.Equal([ReadyPath, MiddlePath, ResultPath], run.Requests[^1].ReadPaths);
+
+            Assert.Equal([Ready, "second", marker], run.Requests[^1].ToolResults.Select(result => result.Trim()));
+
+            Assert.Equal(6, run.Entries.Count(EntryIsTool));
+
+            Assert.All(run.Requests.SkipLast(1), request => Assert.DoesNotContain(marker, request.Body));
+
+            Assert.Equal(marker, run.Answer);
+
+            Assert.Equal(108 * expected.Length, run.Usage!.TotalTokens);
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Chain_confirmation_boundaries_fence_lost_acknowledgement_stop_and_steering(int round)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        foreach (var action in new[] { BoundaryAction.Lose, BoundaryAction.Stop, BoundaryAction.Steer })
+        {
+            ConfirmationBoundary boundary = new(action, round);
+
+            var run = await RunAsync("chain-v2", true, Guid.NewGuid().ToString("N"), confirmation: boundary, scenario: "chain");
+
+            Assert.True(boundary.Reached.Task.IsCompletedSuccessfully);
+
+            Assert.Equal(Enumerable.Range(0, round + 1), boundary.Rounds);
+
+            if (action == BoundaryAction.Steer)
+            {
+                Assert.Null(run.Error);
+
+                Assert.Equal("STEERED", run.Answer);
+
+                Assert.Equal(1, run.Continuations);
+
+                Assert.Equal(2, run.Requests.Count);
+
+                Assert.Single(run.Entries, entry => entry.Role == "user" && entry.Content == Correction);
+            }
+            else
+            {
+                Assert.Single(run.Requests);
+
+                Assert.Equal(action == BoundaryAction.Stop ? ErrorCodes.Hub.InferenceStopped
+                    : ErrorCodes.Hub.ToolReconciliationRequired, run.Error);
+            }
+        }
+    }
+
+    [SkippableFact]
+    public async Task Chain_rechecks_the_final_read_after_middle_confirmation_and_yields_on_replacement()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("chain-v2", true, marker, confirmation: new(BoundaryAction.Replace, 1), scenario: "chain");
+
+        Assert.Equal([0, 2, 3], run.Requests.Select(request => request.ReadPaths.Length));
+
+        Assert.Equal(marker, run.Answer);
+    }
+
+    [SkippableTheory]
+    [InlineData("shortMiddle")]
+    [InlineData("noProgress")]
+    public async Task Chain_returns_to_reasoning_on_missing_range_or_repeated_round(string scenario)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("chain-v2", true, marker, scenario: scenario);
+
+        Assert.Equal([0, 2], run.Requests.Select(request => request.ReadPaths.Length));
+
+        Assert.Equal("BLOCKED", run.Answer);
+
+        Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains(marker, StringComparison.Ordinal));
+    }
+
     private const string Prompt = "Read line 1 of docs/ready.txt. Only if that read succeeds, read line 1 of docs/result.txt and return exactly that line.";
     private const string Correction = "Do not read another file. Return exactly STEERED.";
 
@@ -632,9 +743,9 @@ public sealed class MetamagicQualificationEndpointTests
 
         Directory.CreateDirectory(Path.Combine(workspace, "docs"));
 
-        if (scenario == "replan")
+        if (scenario is "replan" or "chain" or "shortMiddle")
         {
-            await File.WriteAllTextAsync(Path.Combine(workspace, "docs/b.txt"), "second", ct);
+            await File.WriteAllTextAsync(Path.Combine(workspace, MiddlePath), scenario == "shortMiddle" ? "" : "second", ct);
 
             await File.WriteAllTextAsync(Path.Combine(workspace, "docs/c.txt"), "third", ct);
         }
@@ -664,6 +775,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         string prompt = scenario switch
         {
+            "chain" => "Read line 1 of docs/ready.txt, then docs/b.txt, then docs/result.txt. Require each success and return the final value.",
             "replan" => "Read ready.txt, b.txt, c.txt and result.txt in docs in order, only after prior success. Return the last line.",
             "judgment" => "Read docs/ready.txt. If it says wait, answer WAIT without reading anything else.",
             "multi" => "Read line one of both independent files docs/ready.txt and docs/result.txt and return the value from docs/result.txt.",
@@ -772,6 +884,8 @@ public sealed class MetamagicQualificationEndpointTests
                     var exchanges = frames.Where(frame => frame.Type is IntelligenceEventType.ToolCall or IntelligenceEventType.ToolResult).ToArray();
                     int expectedTools = scenario switch
                     {
+                        "chain" => 3,
+                        "shortMiddle" or "noProgress" => 2,
                         "replan" => 4,
                         "repeat" => 3,
                         "restart" => 0,
@@ -817,7 +931,8 @@ public sealed class MetamagicQualificationEndpointTests
             finishReason = result.Data?.FinishReason;
         }
 
-        if (mode == "guarded" && writeReady && predecessorEndLine == 1 && proposalFault is null && (confirmation is null || confirmation.Action == BoundaryAction.LoseSuccessor))
+        if (mode is "guarded" or "chain-v2" && writeReady && predecessorEndLine == 1 && proposalFault is null
+            && (confirmation is null || confirmation.Action is BoundaryAction.LoseSuccessor or BoundaryAction.Lose))
         {
             int requests = provider.Requests.Count;
 
@@ -832,7 +947,7 @@ public sealed class MetamagicQualificationEndpointTests
 
             string replayBody = await replay.Content.ReadAsStringAsync(ct);
 
-            if (capPredecessor || confirmation?.Action == BoundaryAction.LoseSuccessor)
+            if (capPredecessor || confirmation?.Action is BoundaryAction.LoseSuccessor or BoundaryAction.Lose)
             {
                 // There is no committed reply to replay. The original key must still fence work.
                 Assert.Contains("\"type\":\"error\"", replayBody, StringComparison.Ordinal);
@@ -865,6 +980,26 @@ public sealed class MetamagicQualificationEndpointTests
         });
 
         if (mode is null) Assert.Empty(callbacks);
+
+        if (mode == "chain-v2" && scenario == "chain" && confirmation is null)
+        {
+            Assert.Equal(5, callbacks.Length);
+
+            Assert.Contains(" fallback ", callbacks[4]);
+
+            Assert.EndsWith(" planComplete", callbacks[4]);
+
+            for (int index = 0; index < 4; index += 2)
+            {
+                Assert.Contains(" register ", callbacks[index]);
+
+                Assert.Contains(" confirmed ", callbacks[index + 1]);
+
+                Assert.Equal(callbacks[index].Split(' ')[2], callbacks[index + 1].Split(' ')[2]);
+            }
+
+            Assert.NotEqual(callbacks[0].Split(' ')[2], callbacks[2].Split(' ')[2]);
+        }
 
         if (scenario == "multi" || mode == "retained")
         {
@@ -905,9 +1040,13 @@ public sealed class MetamagicQualificationEndpointTests
 
     private enum BoundaryAction { Lose, LoseSuccessor, Stop, Steer, Replace }
 
-    private sealed class ConfirmationBoundary(BoundaryAction action)
+    private sealed class ConfirmationBoundary(BoundaryAction action, int round = 0)
     {
         public BoundaryAction Action => action;
+
+        public int Round => action == BoundaryAction.LoseSuccessor ? 1 : round;
+
+        public List<int> Rounds { get; } = [];
 
         public TaskCompletionSource Reached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -928,7 +1067,9 @@ public sealed class MetamagicQualificationEndpointTests
 
         public async Task<Result> ConfirmAsync(ToolInvocationKey key, Guid resultEntryId, CancellationToken ct)
         {
-            if (boundary.Action == BoundaryAction.LoseSuccessor && key.Round == 0)
+            boundary.Rounds.Add(key.Round);
+
+            if (key.Round != boundary.Round)
                 return await store.ConfirmAsync(key, resultEntryId, ct);
 
             boundary.Reached.TrySetResult();
@@ -1053,6 +1194,11 @@ public sealed class MetamagicQualificationEndpointTests
                     };
                 }
 
+                if (scenario is "chain" or "shortMiddle" or "noProgress" && AdvertisedProposal)
+                {
+                    predecessor = PlanCall(ReadyPath, "first", scenario == "noProgress" ? ReadyPath : MiddlePath, ResultPath);
+                }
+
                 if (scenario == "replan" && AdvertisedProposal)
                 {
                     predecessor = PlanCall(ReadyPath, "first", "docs/b.txt", "docs/c.txt");
@@ -1062,6 +1208,24 @@ public sealed class MetamagicQualificationEndpointTests
                     ? new JsonArray(predecessor, ReadCall(ResultPath, "eager-call", includeProposal: false))
                     : new JsonArray(predecessor);
                 finishReason = "tool_calls";
+            }
+            else if (scenario is "shortMiddle" or "noProgress")
+            {
+                output["content"] = "BLOCKED";
+
+                finishReason = "stop";
+            }
+            else if (scenario == "chain" && results.Length < 3)
+            {
+                output["tool_calls"] = new JsonArray(ReadCall(results.Length == 1 ? MiddlePath : ResultPath, $"actor{results.Length}", false));
+
+                finishReason = "tool_calls";
+            }
+            else if (scenario == "chain")
+            {
+                output["content"] = results[^1].Trim();
+
+                finishReason = "stop";
             }
             else if (scenario == "replan" && AdvertisedProposal && results.Length == 2)
             {
@@ -1221,7 +1385,7 @@ public sealed class MetamagicQualificationEndpointTests
 
             string fragments = string.Empty;
 
-            if (delta["tool_calls"] is JsonArray { Count: 1 } single && (scenario == "replan" || proposalFault is not null))
+            if (delta["tool_calls"] is JsonArray { Count: 1 } single && (scenario is "replan" or "chain" or "noProgress" or "shortMiddle" || proposalFault is not null))
             {
                 JsonNode function = single[0]!["function"]!;
 

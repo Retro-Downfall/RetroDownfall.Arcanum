@@ -101,6 +101,47 @@ public sealed partial class ArcanumInternalToolServerTests
     }
 
     [Fact]
+    public async Task Metamagic_chain_rechecks_earlier_ancestors_after_async_authority_check()
+    {
+        _workspace.WriteFile("notes/proof.txt", "marker");
+
+        _workspace.WriteFile("b.txt", "second");
+
+        string first = _workspace.WriteFile("a.txt", "first");
+
+        NativeReadFileInput Bind(string path) => Assert.IsType<NativeReadFileInput>(
+            NativeReadFileInput.TryCapture(_workspace.Root, path));
+
+        await using TestMcpSession session = await CreateSessionAsync();
+
+        NativeReadFileObservation observation = new(Bind("notes/proof.txt"), Bind("b.txt"))
+        {
+            Ancestors = [Bind("a.txt")],
+            CheckAuthority = async token =>
+            {
+                await File.WriteAllTextAsync(first, "changed", token);
+
+                return true;
+            },
+        };
+
+        using IDisposable call = PersistedToolInvocationAmbient.Begin(new(Guid.NewGuid(), Guid.NewGuid())
+        {
+            ReadFileObservation = observation,
+        });
+
+        var result = await session.CallToolAsync("read_file", ReadFileArguments(1, 1));
+
+        Assert.True(result.IsError);
+
+        Assert.True(observation.InputRejected);
+
+        Assert.Null(observation.Completed);
+
+        Assert.DoesNotContain("marker", Assert.Single(result.Content).Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Native_read_produces_no_reuse_evidence_for_an_oversize_result()
     {
         _workspace.WriteFile("notes/proof.txt", new string('x', 16_384) + "\n");

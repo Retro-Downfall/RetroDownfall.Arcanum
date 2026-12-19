@@ -162,7 +162,8 @@ internal sealed partial class ArcanumInternalToolServer
                 : NativeReadFileInput.CaptureOpened(_workspaceRoot!, relativePath, absolutePath, stream);
 
             if ((observation?.ExpectedInput is { } expected && !expected.Equals(input))
-                || observation?.PrerequisiteInput is { } prerequisite && !prerequisite.IsCurrent())
+                || observation?.PrerequisiteInput is { } prerequisite && !prerequisite.IsCurrent()
+                || observation?.Ancestors.Any(static ancestor => !ancestor.IsCurrent()) == true)
             {
                 observation.RejectInput();
 

@@ -10,9 +10,8 @@ There are two graphs with different lifetimes. Core compiles the reusable **harn
 
 The [HarnessMM integration guide](https://github.com/microsoft/HarnessMinusMinus/blob/main/docs/INTEGRATION.md) describes repeated decisions at native tool boundaries. The [technical report, section 5.5](https://arxiv.org/pdf/2610.32813v3#page=8) compares single-use and persistent graphs on the same 257 programming tasks. Reuse across multiple observations reduced total tokens by 26.91% in that comparison. The full system solved four fewer tasks than the disabled-execution control. Independent grading and all-attempt accounting matter even when the omission certificates are correct.
 
-The [continuation witness](#verifying-skipped-continuations) verifies the original guarded action. The isolated [version 2 plan](#version-2-read-plans) adds bounded graphs and replanning. The following experiments remain open.
+The [continuation witness](#verifying-skipped-continuations) verifies the original guarded action. The isolated [version 2 plan](#version-2-read-plans) adds bounded graphs, replanning and [repeated guarded reads](#repeated-guarded-reads). The following experiments remain open.
 
-- Execute repeated guarded actions from one plan and prove 4 → 2.
 - Extend native decisions to realistic multi-step coding tasks.
 - Optimize repeated context and tool history across long turns.
 - Evaluate typed selection and abstention when several actions qualify.
@@ -20,13 +19,13 @@ The [continuation witness](#verifying-skipped-continuations) verifies the origin
 - Ground visual decisions in fresh observations on supported surfaces.
 - Qualify sustained savings across representative task families.
 
-For the next proof, require three dependent reads A, B and C. A successful receipt for A permits B. B's own receipt permits C. Ordinary Wizard makes four requests when it chooses one action per request and then answers. A persistent plan can specify all three literal reads in the initial request and answer in the second. Require two independently verified omissions from the same plan. Change the file before C, stop the Work, or make the next choice depend on the meaning of B. In each case withhold C and let the appropriate owner settle or resume reasoning. When all actions were independent, compare with ordinary native batching.
+The chain fixture requires three dependent reads A, B and C. A successful receipt for A permits B. B's own receipt permits C. Ordinary Wizard makes four requests when it chooses one action per request and then answers. A persistent plan can specify all three literal reads in the initial request and answer in the second. Require two independently verified omissions from the same plan. Change the file before C, stop the Work, or make the next choice depend on the meaning of B. In each case withhold C and let the appropriate owner settle or resume reasoning. When all actions were independent, compare with ordinary native batching.
 
 Freeze the test design before tuning. Compare the same model, tools and budgets across ordinary execution, retained callbacks, single-use and persistent plans, context policies, selector costs and combinations. Keep slow callbacks distinct from total sends. A fast selector still costs a request. Verify that authoring does not penalize work with little reuse. Only disjoint final evidence can support broader activation.
 
 ## Architecture decision for sustained reuse
 
-**Proposed design.** These rules describe sustained reuse. The [version 1 contract](#authoring-contract) admits a single literal successor. Version 2 can compile a longer chain and currently releases one successor per actor response. Keep one Wizard loop. A separate graph runner would have to reproduce provider admission, Session claims, cancellation, disclosure, persistence and recovery. Instead, change only how the existing loop chooses its next step.
+The [version 1 contract](#authoring-contract) admits a single literal successor. Version 2 supports both a single callback per actor response and repeated settlement in the same attempt. The selector and broader task families remain future work. Keep one Wizard loop. A separate graph runner would have to reproduce provider admission, Session claims, cancellation, disclosure, persistence and recovery. Instead, change only how the existing loop chooses its next step.
 
 ### Owners and lifetimes
 
@@ -215,7 +214,7 @@ Project the extended definition only for a verified provider adapter and exact f
 
 ### Version 2 read plans
 
-The isolated `plan-v2` mode uses `WizardWithReadPlanV2` in the existing harness format. It is unavailable to the operator qualification allowlist. Set `ASPNETCORE_ENVIRONMENT=Testing`, `ARCANUM_TEST_IN_MEMORY_CREDENTIALS=1`, `ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE` to the absolute disposable workspace and `ARCANUM_METAMAGIC_QUALIFICATION=plan-v2` on the fixture host only. Send a stateful native Wizard turn to a loopback OpenAI-compatible provider. Leave the normal host unchanged.
+The isolated `plan-v2` and `chain-v2` modes use distinct `WizardWithReadPlanV2` and `WizardWithReadChainV2` strategies. Neither revision is on the operator qualification allowlist. Set `ASPNETCORE_ENVIRONMENT=Testing`, `ARCANUM_TEST_IN_MEMORY_CREDENTIALS=1`, `ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE` to the absolute disposable workspace and `ARCANUM_METAMAGIC_QUALIFICATION=plan-v2` or `chain-v2` on the fixture host only. Send a stateful native Wizard turn to a loopback OpenAI-compatible provider. Leave the normal host unchanged.
 
 The actor can submit the following arguments to one `read_file` call. The outer read has the reserved ID `root`. Each item adds one literal read, and every edge in its `requires` list must be satisfied. IDs belong to this plan only.
 
@@ -253,11 +252,50 @@ For a reproducible plan identity, write compact UTF-8 JSON. The array begins wit
 | 4 authoring rounds and 16 planned reads | One interpreter, including proposals that fail input binding |
 | 1 uniquely ready action | Ambiguity returns control to Wizard |
 
-The exclusive guards are `readRangeCompleted` and `readRangeEmpty`. Only the first has a native witness today. A missing file, short read, empty output, failed invocation or absent receipt cannot satisfy the second. Invalid syntax, duplicate fields, conflicting dependencies and unsupported actions fail the entire response before dispatch. A valid plan with unavailable inputs or exhausted reuse budget keeps just the ordinary root. An exhausted budget also removes the optional declaration before the next request. Neither path can release a stale decision.
+The exclusive guards are `readRangeCompleted` and `readRangeEmpty`. Only the first has a native witness today. A missing file, short read, empty output, failed invocation or absent receipt cannot satisfy the second. Invalid syntax, duplicate fields, conflicting dependencies and unsupported actions fail the entire response before dispatch. An unavailable root binding or exhausted reuse budget leaves only the ordinary root. In `plan-v2` every input must bind. In `chain-v2` a missing alternative cannot prevent another valid branch from running, but the missing input stays unavailable for the life of that proposal. An exhausted budget also removes the optional declaration before the next request. Neither path can release a stale decision.
 
-[Wizard](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicAttempt.Plans.cs) binds input identities before dispatch, strips control data, then waits for ordinary settlement. A confirmed A can release B once. **This slice returns to the actor after B.** The actor sees A and B and may author a new plan rooted at C with another successor D. It can instead answer, change its decision or request an ordinary tool. No callback can author a plan. Repeated dispatch of C from the original plan remains a separate experiment.
+[Wizard](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicAttempt.Plans.cs) binds input identities before dispatch, strips control data, then waits for ordinary settlement. A confirmed A can release B once. In `plan-v2`, control returns to the actor after B. The actor sees A and B and may author a new plan rooted at C with another successor D. It can instead answer, change its decision or request an ordinary tool. No callback can author a plan. In `chain-v2`, B can release C from the original plan.
 
 The cache key, payload fingerprint and context estimate include the Microsoft.Extensions.AI declaration. Authoring consumes the same reserved output and measured completion as the rest of the actor response. There is no maintenance request. The [endpoint tests](../tests/RetroDownfall.Arcanum.Tests/Api/MetamagicQualificationEndpointTests.cs) check prior read counts of 0, 2 and 4 over three provider requests in one attempt. The [reference tests](../tests/RetroDownfall.Arcanum.Tests/Intelligence/MetamagicPlanTests.cs) compare eligibility, retirement and fallback after successive observations. Run both with `dotnet test tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj --filter FullyQualifiedName~Metamagic`. An installed mechanism trial cannot qualify a revision for deployment.
+
+### Repeated guarded reads
+
+`chain-v2` changes how Wizard selects the next round. The actor authors a graph once. No model or embedding call maintains it. The host has one live reservation at most.
+
+1. [MetamagicAttempt](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicAttempt.cs) accepts the original call and binds the file identities. A keyed continuation witness records an observation only. It grants no execution rights.
+2. After ordinary native settlement, match the expected path, line range, input identity and a fresh receipt ID. Recompute the unique next step from every confirmed outcome. A join must name each prerequisite. Ambiguity, missing evidence or a stale input yields control. An uncertain effect requires ordinary reconciliation.
+3. Reserve one callback. Only its single successful consumption arms settlement for that exact next round. A new actor pass clears any remaining reservation. A retry, restored Session or later Work cannot resume the plan. Rolling back selection affects new Work. Live revocation still blocks handoff.
+4. Wizard reuses its existing native dispatch path. It checks the live binding and every confirmed ancestor as well as the next input. The native reader checks again after the asynchronous authority check, before reading the validated handle. Identity includes file and workspace identity, length and last-write time. An in-place rewrite that preserves all metadata can evade this check.
+5. Keep each tool call and result paired in the ordinary transcript. Charge all later context and leave the final response to the model. Progress limits, steering, Stop, protection, disclosure, tool admission, Ward and Session settlement keep their ordinary owners. No extra round is granted for a host action.
+
+For the three-read fixture the ordinary, single-callback and repeated paths send requests with prior tool result counts `[0,1,2,3]`, `[0,2,3]` and `[0,3]` respectively. A completed chain yields two distinct confirmed callbacks under one Work, attempt, revision and author. The first successor receipt must be the second predecessor receipt. Count the confirmed links per author to measure reuse. Inspect fallback or retirement reasons such as `planComplete`, `guardMiss`, `unconfirmed`, `inputUnavailable`, `inputChanged` and `authorityChanged`. A registration alone earns no credit.
+
+Run the [independent observer](../scripts/qualify_metamagic_chain.py) on macOS with a retained Native AOT apphost, an installed Ollama tag and its full expected artifact digest. It starts separate loopback providers, fixture profiles and workspaces. The same prompt gives explicit literal arguments to both arms. Only the third read reveals the random marker. The observer checks actual HTTP sends, both keyed links against the model-authored plan, three native results, the journal and the committed answer. Retain failed attempts alongside successful reports. Missing usage remains unknown.
+
+```bash
+python3.14 -B -m unittest discover -s scripts/tests -p 'test_qualify_metamagic_chain.py'
+python3.14 -B scripts/qualify_metamagic_chain.py --live --executable "$APPHOST" \
+  --model "$MODEL" --model-digest "$MODEL_DIGEST"
+dotnet test tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj -c Release \
+  --filter FullyQualifiedName~Measure_guarded_hops --logger 'console;verbosity=detailed'
+```
+
+The [cost comparison](../tests/RetroDownfall.Arcanum.Tests/Intelligence/MetamagicChainTests.Cost.cs) holds the active path fixed while adding exclusive branches (4 or 8 nodes) and varying retained facts (1 to 3). It compares settlement and consumption against a fixed guarded sequence. Both use the same metadata checks, a counted in-memory runtime adapter, a local SQLite authority row, schema hashing and call-ID fencing. It reports per-hop elapsed time, thread allocations, probes, SQL reads and hash input bytes for the lease, tool schema and call ID. It excludes compilation, network traffic, witness logging, tool execution and Session persistence. These fixture costs and the prompted proof cannot predict production latency, general savings or activation eligibility.
+
+#### Installed fixture observations
+
+On the macOS arm64 Native AOT build, Ollama 0.40.24 served `qwen4:35b` with digest `a6ea9e374c39046922154cfe03772610b8b22ad245155809f066b0467efb9a65`. Both arms used seed 452, temperature zero, 32,768 context tokens and a 1,024-token output limit. Each pair shared a fresh marker. The table counts every attempt, including prompt development. Each cell gives ordinary → chain.
+
+| Fixture | Physical sends | Reported tokens | Result |
+| --- | --- | --- | --- |
+| Temporary directory alias | 0 → 0 | No requests | Profile identity check blocked both runs. Resolve the temporary root before binding. |
+| Conditional instructions | 4 → 4 | 13,653 → 15,517 | Separate reads in both arms. The ordinary response included extra text. |
+| Full vector with field omission | 5 → 2 | 17,286 → 7,849 | Only the chain passed. |
+| Two explicit alternatives | 4 → 4 | 13,681 → 15,529 | Only the ordinary control passed. |
+| Explicit ordinary arguments and required v2 call | 4 → 2 | 13,675 → 7,905 | Both passed. Turn time was 4,877 → 5,294 ms. |
+| Same instructions with a new marker | 4 → 2 | 13,679 → 7,909 | Both passed. Turn time was 4,784 → 5,274 ms. |
+
+The last two pairs each saved 5,770 tokens and took longer. The larger initial plan cost more generation tokens. Treat these as prompted examples. Use a frozen population for any performance claim or deployment decision.
 
 ### Decision records
 
@@ -338,7 +376,8 @@ For an isolated host set the fixture workspace described [above](#the-guarded-re
 | `context` | `Context` | Keep the first ranked chunk | No declaration |
 | `retained` | `Retained` | Ordinary | Declare and validate, return to provider |
 | `guarded` | `Guarded` | Ordinary | Declare, validate and check the guard |
-| `plan-v2` | `ReadPlan` | Ordinary | Compile a bounded plan and allow a fresh plan after settlement |
+| `plan-v2` | `ReadPlan` | Ordinary | Return to the actor after one callback |
+| `chain-v2` | `ReadChain` | Ordinary | Reevaluate a bounded plan after each confirmed read |
 | `combined` | `Combined` | Keep the first ranked chunk | Declare, validate and check the guard |
 | `build-serial` | `Baseline` | Ordinary | Observe the two checks chosen by separate provider calls |
 | `build-test` | `BuildTest` | Ordinary | Declare the Release test and check the build receipt |
@@ -356,9 +395,9 @@ The live read driver exercises the disabled, retained and guarded arms. The endp
 | Recovery | Existing progress, correction and effect state | An authorized continuation or the owning terminal result |
 | Completion | Existing validated final reply or documented handoff | A request for ordinary finalization |
 
-The v1 compiler binds every strategy name to one immutable implementation contract. The pass starts at `ContextV1` or `CompactWorkspaceV1`. `Prepared` selects `WizardV1`, `WizardWithReadProposalV1` or `WizardWithBuildProposalV1`. An `Answer` selects `CompleteV1` for ordinary validation and finalization. `Calls` selects `NativeBatchV1`. Only a settled round reaches `RecoveryV1`, and only host-authorized continuation takes `Continue` to `FallbackV1` or a matching guard. The read program pairs `ConfirmedRangeV1` with `LiteralReadV1`. The build program pairs `ConfirmedBuildV1` with `LiteralTestV1`. The compiler rejects mixed pairs. Each guard routes `Abstain` to fallback and `Eligible` to its literal action. Fallback ends this pass and prepares a new send. A literal action ends it at native admission. Host failures and stops take precedence over all ports.
+The v1 compiler binds every strategy name to one immutable implementation contract. The pass starts at `ContextV1` or `CompactWorkspaceV1`. `Prepared` selects `WizardV1`, `WizardWithReadProposalV1`, `WizardWithBuildProposalV1`, `WizardWithReadPlanV2` or `WizardWithReadChainV2`. An `Answer` selects `CompleteV1` for ordinary validation and finalization. `Calls` selects `NativeBatchV1`. Only a settled round reaches `RecoveryV1`, and only host-authorized continuation takes `Continue` to `FallbackV1` or a matching guard. The read program pairs `ConfirmedRangeV1` with `LiteralReadV1`. The build program pairs `ConfirmedBuildV1` with `LiteralTestV1`. The compiler rejects mixed pairs. Each guard routes `Abstain` to fallback and `Eligible` to its literal action. Fallback ends this pass and prepares a new send. A literal action ends it at native admission. Host failures and stops take precedence over all ports.
 
-The attempt graph has at most one dependency, from the sole call in round R to its fully specified successor in R+1. The interpreter atomically consumes the batch for R once. A mismatched round cannot take the slot. A missing or incomplete observation consumes the opportunity and returns to Wizard. No callback can author another callback. The host rechecks both input identities before dispatch and the native owner checks them again at read or process launch time. A repeated call ID cannot authorize another operation in the same selected Work.
+The version 1 attempt graph has at most one dependency, from the sole call in round R to its fully specified successor in R+1. The interpreter atomically consumes the batch for R once. A mismatched round cannot take the slot. A missing or incomplete observation consumes the opportunity and returns to Wizard. No callback can author another callback. The host rechecks both input identities before dispatch and the native owner checks them again at read or process launch time. A repeated call ID cannot authorize another operation in the same selected Work.
 
 Each node declares a stable local ID, a host-supported kind and version, typed input and output ports, an allowed strategy and its validated parameters. Edges connect compatible ports and carry a branch outcome and explicit dependencies. A data dependency must hold on **every** route to a consumer. Require a unique entry, deterministic branch semantics, reachable required work, a defined miss route and a valid terminal route. Reject ambiguous matches. A guard may narrow a condition. It cannot make a mandatory host predicate optional.
 

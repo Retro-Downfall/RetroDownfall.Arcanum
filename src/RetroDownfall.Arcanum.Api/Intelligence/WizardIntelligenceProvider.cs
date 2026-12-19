@@ -4672,6 +4672,7 @@ public sealed partial class WizardIntelligenceProvider(
                                         ? new NativeReadFileObservation(read.Input, hostAction.Prerequisite!)
                                         {
                                             CheckAuthority = metamagic!.CheckAuthority,
+                                            Ancestors = hostAction.Ancestors,
                                         }
                                         : deferredAction is MetamagicAttempt.ReadDecision or MetamagicAttempt.AuthoredPlan
                                             ? new NativeReadFileObservation() : null;
@@ -5055,7 +5056,8 @@ public sealed partial class WizardIntelligenceProvider(
                         !repeatedRound && !offeredGuidance && roundCompletedSuccessfully && workAttempt is { WasSteered: false },
                         confirmedCheck);
 
-                    metamagicMiss = deferredAction is not null && scheduledAction is null ? "guardMiss" : null;
+                    metamagicMiss = metamagic?.PlanOutcome
+                        ?? (deferredAction is not null && scheduledAction is null ? "guardMiss" : null);
                 }
 
                 if (streamOuterRestart)

@@ -17,12 +17,24 @@ internal sealed partial class MetamagicAttempt
 
     private int _plannedReads;
 
-    private Callback? _pending;
+    private sealed record Reservation(Callback Action, Batch? Next);
 
-    // Data from the actor is never itself callable. Only Resolve can turn a confirmed
-    // root into a reserved native decision. A new provider pass retires the remainder.
+    private sealed record PlanStep(int Round, AuthoredPlan Plan, string NodeId, ReadArguments Expected) : Proposal(Round);
+
+    private Reservation? _pending;
+
+    internal string? PlanOutcome { get; private set; }
+
+    // A single attempt owns the evidence. Only the winning settlement can extend it.
     internal sealed record AuthoredPlan(int Round, ReadArguments Root, MetamagicPlan Graph,
-        IReadOnlyDictionary<string, NativeReadFileInput> Inputs) : Proposal(Round);
+        IReadOnlyDictionary<string, NativeReadFileInput> Inputs) : Proposal(Round)
+    {
+        internal Dictionary<string, MetamagicReadOutcome> Facts { get; } = new(StringComparer.Ordinal);
+
+        internal HashSet<Guid> Receipts { get; } = [];
+
+        internal List<NativeReadFileInput> ConfirmedInputs { get; } = [];
+    }
 
     private Result<Proposal?> DecodePlan(List<FunctionCallContent> calls, int index, int round,
         ReadArguments root, JsonElement control)
@@ -51,7 +63,12 @@ internal sealed partial class MetamagicAttempt
             if (inputs.ContainsKey(path)) continue;
 
             if (NativeReadFileInput.TryCapture(workspace, path) is not { } input)
+            {
+                // An unavailable alternative cannot authorize a read, even if it appears later.
+                if (_harness.RepeatsReads && node.Id != MetamagicPlan.RootId) continue;
+
                 return Result<Proposal?>.Success(null);
+            }
 
             inputs.Add(path, input);
         }
@@ -59,40 +76,70 @@ internal sealed partial class MetamagicAttempt
         return new AuthoredPlan(round, root, graph, inputs);
     }
 
-    private Callback? Resolve(AuthoredPlan plan, ToolExecutionPipeline.ConfirmedNativeRead receipt)
+    private Callback? Resolve(Batch batch, AuthoredPlan plan, string nodeId, ReadArguments expected,
+        ToolExecutionPipeline.ConfirmedNativeRead receipt)
     {
-        if (receipt.ReceiptId == Guid.Empty || !plan.Root.Matches(receipt.Evidence)
-            || receipt.Evidence.Input != plan.Inputs[plan.Root.RelativePath]) return null;
+        PlanOutcome = "receiptMismatch";
 
-        // Native evidence currently certifies only a completed range. A short,
-        // missing or failed read never implies a confirmed empty range.
-        var result = plan.Graph.Evaluate(new Dictionary<string, MetamagicReadOutcome>(StringComparer.Ordinal)
-        {
-            [MetamagicPlan.RootId] = MetamagicReadOutcome.Completed,
-        });
+        if (receipt.ReceiptId == Guid.Empty || !expected.Matches(receipt.Evidence)
+            || receipt.Evidence.Input != plan.Inputs[expected.RelativePath]
+            || !plan.Receipts.Add(receipt.ReceiptId)
+            || !plan.Facts.TryAdd(nodeId, MetamagicReadOutcome.Completed)) return null;
+
+        // The native reader only certifies completed ranges. Silence, errors and
+        // short reads cannot satisfy an empty-range branch.
+        var result = plan.Graph.Evaluate(plan.Facts);
+
+        PlanOutcome = result.Fallback ? "guardMiss" : "planComplete";
 
         if (result.Retired || result.Fallback || result.Eligible is not [var id]) return null;
 
         var read = plan.Graph.Nodes.Single(node => node.Id == id).Read;
 
-        var decision = new ReadDecision(Guid.NewGuid(), plan.Round, plan.Root,
-            new(read.RelativePath, read.StartLine, read.EndLine), plan.Inputs[read.RelativePath],
-            plan.Graph.Fingerprint, id);
+        PlanOutcome = "inputUnavailable";
+
+        if (!plan.Inputs.TryGetValue(read.RelativePath, out var input)) return null;
+
+        var decision = new ReadDecision(Guid.NewGuid(), batch.Round, expected,
+            new(read.RelativePath, read.StartLine, read.EndLine), input, plan.Graph.Fingerprint, id);
+
+        PlanOutcome = "duplicate";
 
         if (!selection.Reserve(decision.CallId)) return null;
 
-        var callback = new Callback(decision, receipt.ReceiptId, receipt.Evidence.Input);
+        var callback = new Callback(decision, receipt.ReceiptId, receipt.Evidence.Input)
+        {
+            Ancestors = plan.ConfirmedInputs.ToArray(),
+        };
 
-        return Interlocked.CompareExchange(ref _pending, callback, null) is null ? callback : null;
+        // The next batch is dormant until this exact callback wins TryConsume.
+        // It carries only the expected read, never a queue of executable calls.
+        Batch? next = null;
+
+        if (_harness.RepeatsReads)
+        {
+            plan.ConfirmedInputs.Add(receipt.Evidence.Input);
+
+            int round = batch.Round + 1;
+
+            next = new(round, batch.Tools, new PlanStep(round, plan, id, decision.Successor));
+        }
+
+        PlanOutcome = null;
+
+        Volatile.Write(ref _pending, new Reservation(callback, next));
+
+        return callback;
     }
 
-    private sealed class PlanDeclaration(McpBridgeTool native) : AIFunctionDeclaration
+    private sealed class PlanDeclaration(McpBridgeTool native, bool chain) : AIFunctionDeclaration
     {
         public override string Name => native.Name;
 
         public override string Description => native.Description +
             " On one read_file call with an exact relativePath, startLine and endLine, optionally include metamagic version 2." +
             " The current read is root. Each additional read requires confirmed predecessor IDs. Use literal paths only." +
+            (chain ? " The host may run a unique sequence one confirmed read at a time." : "") +
             " After results, make a fresh decision for any remaining work. Never repeat a completed read.";
 
         public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema);
