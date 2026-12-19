@@ -42,7 +42,9 @@ internal sealed class MetamagicContinuation
             _ => throw new InvalidOperationException("Unknown Metamagic decision."),
         };
 
-        string plan = Seal("plan-v1", root, guard, successor);
+        string plan = action.Decision is MetamagicAttempt.ReadDecision { PlanFingerprint: { } fingerprint, NodeId: { } id }
+            ? Seal("plan-v2", fingerprint, id)
+            : Seal("plan-v1", root, guard, successor);
 
         string arguments = Seal("action-v1", successor);
 

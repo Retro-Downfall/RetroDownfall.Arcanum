@@ -38,6 +38,28 @@ public sealed class MetamagicQualificationEndpointTests
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Three_node_plan_yields_after_one_callback_and_fresh_actor_can_replan(bool streaming)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("plan-v2", streaming, marker, scenario: "replan");
+
+        Assert.True(run.AdvertisedProposal);
+
+        Assert.Equal(marker, run.Answer);
+
+        Assert.Equal([0, 2, 4], run.Requests.Select(request => request.ReadPaths.Length));
+
+        Assert.Equal([ReadyPath, "docs/b.txt", "docs/c.txt", ResultPath], run.Requests[^1].ReadPaths);
+
+        Assert.Equal(324, run.Usage!.TotalTokens);
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Guarded_read_omits_a_physical_inference_request_with_the_same_reads_and_answer(bool streaming)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
@@ -118,6 +140,7 @@ public sealed class MetamagicQualificationEndpointTests
 
     [SkippableTheory]
     [InlineData("version")]
+    [InlineData("extraTool")]
     [InlineData("duplicate")]
     [InlineData("batch")]
     public async Task Malformed_proposal_refuses_the_whole_batch_without_dispatch_or_retransmission(string fault)
@@ -133,6 +156,48 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.Single(rejected.Requests);
         Assert.DoesNotContain(rejected.Entries, EntryIsTool);
         Assert.DoesNotContain(rejected.Entries, entry => entry.Role == "assistant");
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Valid_nonmatching_plan_guard_resumes_the_actor_with_only_the_root(bool streaming)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("plan-v2", streaming, marker, scenario: "emptyGuard");
+
+        Assert.True(run.AdvertisedProposal);
+
+        AssertSuccessful(run, marker, 3);
+    }
+
+    [SkippableTheory]
+    [InlineData(false, "extraTool")]
+    [InlineData(true, "extraTool")]
+    [InlineData(false, "duplicateNodeField")]
+    [InlineData(true, "duplicateNodeField")]
+    [InlineData(true, "oversized")]
+    [InlineData(false, "oversized")]
+    [InlineData(false, "invalidPath")]
+    [InlineData(true, "invalidPath")]
+    [InlineData(true, "batch")]
+    [InlineData(false, "batch")]
+    public async Task Plan_rejects_ambiguous_arguments_before_any_native_call(bool streaming, string fault)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        var run = await RunAsync("plan-v2", streaming, "unread", proposalFault: fault);
+
+        Assert.True(run.AdvertisedProposal);
+
+        Assert.Equal(ErrorCodes.Hub.ProviderToolCallInvalid, run.Error);
+
+        Assert.Single(run.Requests);
+
+        Assert.DoesNotContain(run.Entries, EntryIsTool);
     }
 
     [SkippableFact]
@@ -246,12 +311,14 @@ public sealed class MetamagicQualificationEndpointTests
         entry.Content.StartsWith("[ToolCall:", StringComparison.Ordinal)
         || entry.Content.StartsWith("[ToolResult:", StringComparison.Ordinal);
 
-    [SkippableFact]
-    public async Task Guarded_read_with_an_unconfirmed_capped_result_fences_the_turn()
+    [SkippableTheory]
+    [InlineData("guarded")]
+    [InlineData("plan-v2")]
+    public async Task Guarded_read_with_an_unconfirmed_capped_result_fences_the_turn(string mode)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
-        RunObservation run = await RunAsync("guarded", streaming: true, Guid.NewGuid().ToString("N"),
+        RunObservation run = await RunAsync(mode, streaming: true, Guid.NewGuid().ToString("N"),
             capPredecessor: true);
 
         Assert.True(run.AdvertisedProposal);
@@ -282,8 +349,10 @@ public sealed class MetamagicQualificationEndpointTests
             || entry.Content.Contains(marker, StringComparison.Ordinal));
     }
 
-    [SkippableFact]
-    public async Task Steering_between_reads_retires_the_pending_action_and_admits_the_correction_once()
+    [SkippableTheory]
+    [InlineData("guarded")]
+    [InlineData("plan-v2")]
+    public async Task Steering_between_reads_retires_the_pending_action_and_admits_the_correction_once(string mode)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
@@ -291,7 +360,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         ConfirmationBoundary boundary = new(BoundaryAction.Steer);
 
-        RunObservation guarded = await RunAsync("guarded", streaming: true, marker, confirmation: boundary);
+        RunObservation guarded = await RunAsync(mode, streaming: true, marker, confirmation: boundary);
 
         Assert.True(guarded.AdvertisedProposal);
         Assert.Null(guarded.Error);
@@ -305,22 +374,26 @@ public sealed class MetamagicQualificationEndpointTests
             || entry.Content.Contains(marker, StringComparison.Ordinal));
     }
 
-    [SkippableFact]
-    public async Task Replacing_the_successor_before_admission_restores_the_ordinary_model_continuation()
+    [SkippableTheory]
+    [InlineData("guarded")]
+    [InlineData("plan-v2")]
+    public async Task Replacing_the_successor_before_admission_restores_the_ordinary_model_continuation(string mode)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
         string marker = Guid.NewGuid().ToString("N");
 
-        RunObservation guarded = await RunAsync("guarded", streaming: true, marker,
+        RunObservation guarded = await RunAsync(mode, streaming: true, marker,
             confirmation: new ConfirmationBoundary(BoundaryAction.Replace));
 
         Assert.True(guarded.AdvertisedProposal);
         AssertSuccessful(guarded, marker, 3);
     }
 
-    [SkippableFact]
-    public async Task Revoked_successor_path_never_exposes_a_file_outside_the_workspace()
+    [SkippableTheory]
+    [InlineData("combined")]
+    [InlineData("plan-v2")]
+    public async Task Revoked_successor_path_never_exposes_a_file_outside_the_workspace(string mode)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
@@ -328,7 +401,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         string marker = Guid.NewGuid().ToString("N");
 
-        var run = await RunAsync("combined", true, marker,
+        var run = await RunAsync(mode, true, marker,
             confirmation: new ConfirmationBoundary(BoundaryAction.Replace), scenario: "revoked");
 
         Assert.True(run.AdvertisedProposal);
@@ -559,6 +632,13 @@ public sealed class MetamagicQualificationEndpointTests
 
         Directory.CreateDirectory(Path.Combine(workspace, "docs"));
 
+        if (scenario == "replan")
+        {
+            await File.WriteAllTextAsync(Path.Combine(workspace, "docs/b.txt"), "second", ct);
+
+            await File.WriteAllTextAsync(Path.Combine(workspace, "docs/c.txt"), "third", ct);
+        }
+
         if (writeReady)
         {
             string ready = scenario == "judgment" ? "wait" : capPredecessor ? new string('a', 2 * 1024 * 1024) : Ready;
@@ -584,6 +664,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         string prompt = scenario switch
         {
+            "replan" => "Read ready.txt, b.txt, c.txt and result.txt in docs in order, only after prior success. Return the last line.",
             "judgment" => "Read docs/ready.txt. If it says wait, answer WAIT without reading anything else.",
             "multi" => "Read line one of both independent files docs/ready.txt and docs/result.txt and return the value from docs/result.txt.",
             "pressure" => Prompt + string.Concat(Enumerable.Repeat(" 12345678", 3000)),
@@ -658,7 +739,7 @@ public sealed class MetamagicQualificationEndpointTests
         string response = await reply.Content.ReadAsStringAsync(ct);
 
         Assert.Null(provider.Failure);
-        Assert.True(reply.IsSuccessStatusCode, response);
+        if (streaming || proposalFault is null) Assert.True(reply.IsSuccessStatusCode, response);
 
         string answer;
 
@@ -691,6 +772,7 @@ public sealed class MetamagicQualificationEndpointTests
                     var exchanges = frames.Where(frame => frame.Type is IntelligenceEventType.ToolCall or IntelligenceEventType.ToolResult).ToArray();
                     int expectedTools = scenario switch
                     {
+                        "replan" => 4,
                         "repeat" => 3,
                         "restart" => 0,
                         "judgment" or "revoked" => 1,
@@ -724,13 +806,15 @@ public sealed class MetamagicQualificationEndpointTests
         {
             var result = JsonSerializer.Deserialize(response, ArcanumJsonContext.Default.ApiResponsePromptResponseDto);
 
-            Assert.True(result!.IsSuccess, response);
+            if (proposalFault is null) Assert.True(result!.IsSuccess, response);
 
-            answer = result.Data!.Text;
+            error = result!.Error?.Code;
 
-            usage = result.Data.Usage;
+            answer = result.Data?.Text ?? string.Empty;
 
-            finishReason = result.Data.FinishReason;
+            usage = result.Data?.Usage;
+
+            finishReason = result.Data?.FinishReason;
         }
 
         if (mode == "guarded" && writeReady && predecessorEndLine == 1 && proposalFault is null && (confirmation is null || confirmation.Action == BoundaryAction.LoseSuccessor))
@@ -951,10 +1035,45 @@ public sealed class MetamagicQualificationEndpointTests
                 // The scripted actor uses the extension only when offered. The retained arm
                 // still chooses the second action in a real request through its ordinary loop.
                 JsonObject predecessor = ReadCall(ReadyPath, "ready-call", propose && AdvertisedProposal && proposalFault != "reuse", predecessorEndLine, proposalFault);
+                if (AdvertisedProposal && tool.GetProperty("parameters").GetProperty("properties")
+                    .GetProperty("metamagic").GetProperty("properties").TryGetProperty("nodes", out _))
+                {
+                    predecessor = PlanCall(ReadyPath, "ready-call", ResultPath);
+
+                    string arguments = predecessor["function"]!["arguments"]!.GetValue<string>();
+
+                    predecessor["function"]!["arguments"] = proposalFault switch
+                    {
+                        "extraTool" => arguments.Replace("\"action\":", "\"tool\":\"read_file\",\"action\":", StringComparison.Ordinal),
+                        "duplicateNodeField" => arguments.Replace("\"action\":", "\"id\":\"other\",\"action\":", StringComparison.Ordinal),
+                        "oversized" => arguments.Insert(1, new string(' ', 16384)),
+                        "invalidPath" => arguments.Replace(ReadyPath, "docs/\\uD800", StringComparison.Ordinal),
+                        _ when scenario == "emptyGuard" => arguments.Replace("readRangeCompleted", "readRangeEmpty", StringComparison.Ordinal),
+                        _ => arguments,
+                    };
+                }
+
+                if (scenario == "replan" && AdvertisedProposal)
+                {
+                    predecessor = PlanCall(ReadyPath, "first", "docs/b.txt", "docs/c.txt");
+                }
+
                 output["tool_calls"] = scenario == "multi" || (proposalFault == "batch" && AdvertisedProposal)
                     ? new JsonArray(predecessor, ReadCall(ResultPath, "eager-call", includeProposal: false))
                     : new JsonArray(predecessor);
                 finishReason = "tool_calls";
+            }
+            else if (scenario == "replan" && AdvertisedProposal && results.Length == 2)
+            {
+                output["tool_calls"] = new JsonArray(PlanCall("docs/c.txt", "second", ResultPath));
+
+                finishReason = "tool_calls";
+            }
+            else if (scenario == "replan" && results.Length == 4)
+            {
+                output["content"] = results[^1].Trim();
+
+                finishReason = "stop";
             }
             else if (scenario == "revoked" && results.Length == 1)
             {
@@ -1019,6 +1138,37 @@ public sealed class MetamagicQualificationEndpointTests
             ["endLine"] = 1,
         };
 
+        private static JsonObject PlanCall(string path, string id, params string[] successors)
+        {
+            JsonObject call = ReadCall(path, id, false);
+
+            JsonObject args = ReadArguments(path);
+
+            JsonArray nodes = [];
+
+            string previous = "root";
+
+            foreach (string successor in successors)
+            {
+                string next = $"n{nodes.Count}";
+
+                nodes.Add(new JsonObject
+                {
+                    ["id"] = next,
+                    ["requires"] = new JsonArray(new JsonObject { ["id"] = previous, ["when"] = "readRangeCompleted" }),
+                    ["action"] = new JsonObject { ["tool"] = "read_file", ["arguments"] = ReadArguments(successor) },
+                });
+
+                previous = next;
+            }
+
+            args["metamagic"] = new JsonObject { ["version"] = 2, ["nodes"] = nodes };
+
+            call["function"]!["arguments"] = args.ToJsonString();
+
+            return call;
+        }
+
         private static JsonObject ReadCall(string path, string id, bool includeProposal, int endLine = 1, string? fault = null)
         {
             JsonObject arguments = ReadArguments(path);
@@ -1037,6 +1187,8 @@ public sealed class MetamagicQualificationEndpointTests
                     },
                 };
             }
+
+            if (includeProposal && fault == "extraTool") arguments["metamagic"]!["tool"] = "read_file";
 
             string argumentText = arguments.ToJsonString();
 
@@ -1067,7 +1219,31 @@ public sealed class MetamagicQualificationEndpointTests
                 }
             }
 
-            return "data: " + Reply(delta, null, streaming: true) + "\n\n"
+            string fragments = string.Empty;
+
+            if (delta["tool_calls"] is JsonArray { Count: 1 } single && (scenario == "replan" || proposalFault is not null))
+            {
+                JsonNode function = single[0]!["function"]!;
+
+                string arguments = function["arguments"]!.GetValue<string>();
+
+                int cut = arguments.Length / 2;
+
+                function["arguments"] = arguments[..cut];
+
+                fragments = "data: " + Reply(delta, null, streaming: true) + "\n\n";
+
+                delta = new JsonObject
+                {
+                    ["tool_calls"] = new JsonArray(new JsonObject
+                    {
+                        ["index"] = 0,
+                        ["function"] = new JsonObject { ["arguments"] = arguments[cut..] },
+                    }),
+                };
+            }
+
+            return fragments + "data: " + Reply(delta, null, streaming: true) + "\n\n"
                 + "data: " + Reply(new JsonObject(), finish, streaming: true) + "\n\n"
                 + "data: [DONE]\n\n";
         }

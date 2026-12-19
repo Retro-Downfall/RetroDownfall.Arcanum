@@ -331,6 +331,7 @@ R	src/RetroDownfall.Arcanum.Core/Intelligence/MemoryDelegation/MemoryDelegationC
 R	src/RetroDownfall.Arcanum.Core/Intelligence/MemoryDelegation/MemoryDelegationDigests.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/MemoryDelegation/MemoryDelegationLimits.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicHarness.cs
+R	src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicPlan.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicPublication.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicQualification.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/ModelCallPurpose.cs

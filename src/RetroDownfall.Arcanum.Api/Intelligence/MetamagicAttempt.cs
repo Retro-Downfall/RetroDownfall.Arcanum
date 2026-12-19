@@ -112,6 +112,7 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
             "context" => MetamagicHarness.Context,
             "retained" => MetamagicHarness.Retained,
             "guarded" => MetamagicHarness.Guarded,
+            "plan-v2" => MetamagicHarness.ReadPlan,
             "combined" => MetamagicHarness.Combined,
             _ => null,
         };
@@ -125,7 +126,8 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
 }
 
 /// <summary>One interpreter per eligible lease and tool negotiation, including compatibility restarts.</summary>
-internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspace, MetamagicSelection selection)
+internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string workspace, MetamagicSelection selection,
+    Func<bool>? bindingCurrent = null)
 {
     private const string Control = "metamagic";
 
@@ -149,11 +151,13 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
         ["options"] = ReleaseOptions,
     });
 
-    private const int MaxProposalBytes = 16_384;
+    private const int MaxProposalBytes = MetamagicPlan.MaxControlBytes;
 
     private readonly MetamagicHarness _harness = selection.Harness;
 
-    private sealed record Batch(int Round, MetamagicNode Tools, Decision? Proposal);
+    private sealed record Batch(int Round, MetamagicNode Tools, Proposal? Proposal);
+
+    internal abstract record Proposal(int Round);
 
     private MetamagicNode? _model;
 
@@ -163,11 +167,23 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
 
     internal string Revision => _harness.Digest;
 
+    internal bool PlanBudgetSpent => _authors >= MaxAuthors || _plannedReads > MaxPlannedReads - 2;
+
+    internal Func<CancellationToken, Task<bool>>? CheckAuthority =>
+        bindingCurrent is null ? selection.CheckAuthority : CheckPlanAuthorityAsync;
+
+    private async Task<bool> CheckPlanAuthorityAsync(CancellationToken token)
+    {
+        if (selection.CheckAuthority is { } check && !await check(token).ConfigureAwait(false)) return false;
+
+        return bindingCurrent?.Invoke() == true;
+    }
+
     internal string FallbackReason => _harness.Next(_harness.Entry, Prepared).Strategy == WizardV1
         ? "notOffered" : _issued ? "consumed" : _harness == MetamagicHarness.Retained ? "retained" : "noPlan";
 
     // One literal edge from the sole provider call in R to a native action in R+1.
-    internal abstract record Decision(Guid Id, int Round)
+    internal abstract record Decision(Guid Id, int Round) : Proposal(Round)
     {
         internal string CallId => $"metamagic_{Id:N}";
 
@@ -175,7 +191,7 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
     }
 
     internal sealed record ReadDecision(Guid Id, int Round, ReadArguments Predecessor, ReadArguments Successor,
-        NativeReadFileInput Input) : Decision(Id, Round)
+        NativeReadFileInput Input, string? PlanFingerprint = null, string? NodeId = null) : Decision(Id, Round)
     {
         internal override FunctionCallContent CreateCall() => Successor.CreateCall(CallId);
     }
@@ -188,14 +204,25 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
     internal sealed record Callback(Decision Decision, Guid PredecessorReceipt,
         NativeReadFileInput? Prerequisite = null, NativeCheckBinding? Build = null);
 
-    internal bool IsCurrent(Callback callback) => callback.Decision switch
+    internal bool TryConsume(Callback callback)
+    {
+        if (_harness.UsesReadPlans != (callback.Decision is ReadDecision { PlanFingerprint: not null })) return false;
+
+        if (_harness.UsesReadPlans
+            && (!ReferenceEquals(Interlocked.CompareExchange(ref _pending, null, callback), callback)
+                || bindingCurrent?.Invoke() == false)) return false;
+
+        return InputsCurrent(callback);
+    }
+
+    private bool InputsCurrent(Callback callback) => callback.Decision switch
     {
         ReadDecision read => callback.Prerequisite?.IsCurrent() == true && read.Input.IsCurrent(),
         BuildDecision build => callback.Build is not null && build.Snapshot == NativeCheckObservation.Snapshot(workspace),
         _ => false,
     };
 
-    internal NativeCheckObservation? Observe(FunctionCallContent call, Decision? proposal, Callback? callback)
+    internal NativeCheckObservation? Observe(FunctionCallContent call, Proposal? proposal, Callback? callback)
     {
         if (!selection.ObserveChecks || call.Name != Check) return null;
 
@@ -238,18 +265,39 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
             return null;
         }
 
-        return new(native, canonicalRoot!, selection);
+        if (!selection.Harness.UsesReadPlans) return new(native, canonicalRoot!, selection);
+
+        var owner = InferenceWorkAttempt.Current;
+
+        if (owner is null || !ReferenceEquals(owner.Work.Metamagic, selection)) return null;
+
+        // One interpreter per actual lease. Do not transfer a proposal to a new Work,
+        // retry, tool negotiation or policy, even if the provider/model names coincide.
+        string endpointName = lease.Provider.Endpoint;
+
+        string tools = PromptCachePlanner.ComputeToolSchemaDigest(options.Tools);
+
+        bool Current() => ReferenceEquals(owner, InferenceWorkAttempt.Current)
+            && ReferenceEquals(owner.Work.Metamagic, selection) && !owner.WasSteered
+            && !owner.Work.StopToken.IsCancellationRequested && !owner.Token.IsCancellationRequested
+            && !context.ProtectedContent && lease.Provider.Endpoint == endpointName
+            && ReferenceEquals(native, ToolExecutionPipeline.ResolveRegisteredFunction(options, Read))
+            && tools == PromptCachePlanner.ComputeToolSchemaDigest(options.Tools);
+
+        return Current() ? new(native, canonicalRoot!, selection, Current) : null;
     }
 
     internal ChatOptions DescribeToProvider(ChatOptions nativeOptions)
     {
-        if (_harness.Next(_harness.Entry, Prepared).Strategy == WizardV1) return nativeOptions;
+        if (PlanBudgetSpent || _harness.Next(_harness.Entry, Prepared).Strategy == WizardV1) return nativeOptions;
 
         ChatOptions provider = nativeOptions.Clone();
 
         provider.Tools = nativeOptions.Tools!.Select(tool =>
             !ReferenceEquals(tool, nativeTool) ? tool
-                : selection.ObserveChecks ? new CheckDeclaration(nativeTool) : new ReadDeclaration(nativeTool)).ToList();
+                : selection.ObserveChecks ? new CheckDeclaration(nativeTool)
+                : _harness.UsesReadPlans ? new PlanDeclaration(nativeTool)
+                : new ReadDeclaration(nativeTool)).ToList();
 
         return provider;
     }
@@ -259,6 +307,13 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
         // Even a pre-response cache retry needs a new pass. A scheduled callback is
         // already detached from its batch and can never author a proposal of its own.
         if (toolRounds > 0 && _harness.Entry.Strategy == CompactWorkspaceV1) ledger.CompactOptionalWorkspace();
+
+        if (_harness.UsesReadPlans)
+        {
+            Interlocked.Exchange(ref _batch, null);
+
+            Interlocked.Exchange(ref _pending, null);
+        }
 
         _model = _harness.Next(_harness.Entry, Prepared);
     }
@@ -279,6 +334,7 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
 
         Callback? ready = mayReuse && batch.Proposal?.Round == round ? batch.Proposal switch
         {
+            AuthoredPlan plan when receipt is not null => Resolve(plan, receipt),
             ReadDecision read when receipt is not null && receipt.ReceiptId != Guid.Empty
                 && read.Predecessor.Matches(receipt.Evidence) => new(read, receipt.ReceiptId, receipt.Evidence.Input),
             BuildDecision build when check is not null && check.AllowsTest(build.Id, build.Snapshot)
@@ -294,7 +350,7 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
         };
     }
 
-    internal Result<Decision?> Decode(List<FunctionCallContent> calls, IReadOnlyList<ChatResponseUpdate> updates, int round)
+    internal Result<Proposal?> Decode(List<FunctionCallContent> calls, IReadOnlyList<ChatResponseUpdate> updates, int round)
     {
         var model = Interlocked.Exchange(ref _model, null);
 
@@ -302,7 +358,7 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
 
         var next = _harness.Next(model, calls.Count == 0 ? Answer : Calls);
 
-        if (next.Strategy == CompleteV1) return Result<Decision?>.Success(null);
+        if (next.Strategy == CompleteV1) return Result<Proposal?>.Success(null);
 
         var proposal = DecodeBatch(model, next, calls, updates, round);
 
@@ -311,7 +367,7 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
         return proposal;
     }
 
-    private Result<Decision?> DecodeBatch(MetamagicNode model, MetamagicNode tools,
+    private Result<Proposal?> DecodeBatch(MetamagicNode model, MetamagicNode tools,
         List<FunctionCallContent> calls, IReadOnlyList<ChatResponseUpdate> updates, int round)
     {
         for (int i = 0; i < calls.Count; i++)
@@ -322,32 +378,36 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
         int index = calls.FindIndex(call => call.Arguments?.Keys.Any(key =>
             string.Equals(key, Control, StringComparison.OrdinalIgnoreCase)) == true);
 
-        if (index < 0) return Result<Decision?>.Success(null);
+        if (index < 0) return Result<Proposal?>.Success(null);
 
         FunctionCallContent call = calls[index];
 
         if (model.Strategy == WizardWithBuildProposalV1)
             return DecodeBuild(calls, call, updates, index, round);
 
-        if (model.Strategy != WizardWithReadProposalV1 || calls.Count != 1 || call.Name != Read || !TryReadWireArguments(call, updates, out var bytes))
+        if (model.Strategy is not (WizardWithReadProposalV1 or WizardWithReadPlanV2)
+            || calls.Count != 1 || call.Name != Read || !TryReadWireArguments(call, updates, out var bytes))
             return Invalid(index);
 
         try
         {
-            using JsonDocument wire = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
+            using JsonDocument wire = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8, AllowDuplicateProperties = false });
 
             JsonElement args = wire.RootElement;
 
             if (!HasFields(args, 4, "relativePath", "startLine", "endLine", Control)
-                || !ReadArguments.TryRead(args, out var predecessor)
-                || !HasFields(args.GetProperty(Control), 3, "version", "when", "action"))
+                || !ReadArguments.TryRead(args, out var predecessor))
             {
                 return Invalid(index);
             }
 
             JsonElement proposal = args.GetProperty(Control);
 
-            if (!IsInteger(proposal.GetProperty("version"), out int version) || version != 1
+            if (model.Strategy == WizardWithReadPlanV2)
+                return DecodePlan(calls, index, round, predecessor, proposal);
+
+            if (!HasFields(proposal, 3, "version", "when", "action")
+                || !IsInteger(proposal.GetProperty("version"), out int version) || version != 1
                 || !IsString(proposal.GetProperty("when"), "readRangeCompleted")
                 || !HasFields(proposal.GetProperty("action"), 2, "tool", "arguments"))
             {
@@ -371,7 +431,7 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
 
             if (_issued || _harness.Next(recovery, Continue).Strategy != ConfirmedRangeV1
                 || NativeReadFileInput.TryCapture(workspace, successor.RelativePath) is not { } input)
-                return Result<Decision?>.Success(null);
+                return Result<Proposal?>.Success(null);
 
             _issued = true;
 
@@ -381,13 +441,14 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
 
             return decision;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
+            // Invalid UTF-16 escapes may surface only during property lookup or GetString.
             return Invalid(index);
         }
     }
 
-    private Result<Decision?> DecodeBuild(List<FunctionCallContent> calls, FunctionCallContent call,
+    private Result<Proposal?> DecodeBuild(List<FunctionCallContent> calls, FunctionCallContent call,
         IReadOnlyList<ChatResponseUpdate> updates, int index, int round)
     {
         if (calls.Count != 1 || call.Name != Check || !TryReadWireArguments(call, updates, out var bytes))
@@ -409,7 +470,7 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
             calls[index] = CheckCall(call.CallId, "dotnet-build");
 
             if (_issued || NativeCheckObservation.Snapshot(workspace) is not { } snapshot)
-                return Result<Decision?>.Success(null);
+                return Result<Proposal?>.Success(null);
 
             _issued = true;
 
@@ -432,6 +493,8 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
 
         if (call.RawRepresentation is ChatToolCall raw)
         {
+            if (raw.Id != call.CallId || raw.FunctionName != call.Name) return false;
+
             bytes = raw.FunctionArguments.ToMemory();
 
             return bytes.Length is > 0 and <= MaxProposalBytes;
@@ -447,7 +510,8 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
 
             foreach (StreamingChatToolCallUpdate fragment in chunk.ToolCallUpdates)
             {
-                if (fragment.ToolCallId is { Length: > 0 } id && id != call.CallId) return false;
+                if (fragment.Index != 0 || fragment.ToolCallId is { Length: > 0 } id && id != call.CallId
+                    || fragment.FunctionName is { Length: > 0 } name && name != call.Name) return false;
 
                 if (fragment.FunctionArgumentsUpdate is not { } arguments) continue;
 
@@ -478,7 +542,7 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
     private static bool IsString(JsonElement item, string value)
         => item.ValueKind == JsonValueKind.String && item.ValueEquals(value);
 
-    private static Result<Decision?> Invalid(int index)
+    private static Result<Proposal?> Invalid(int index)
         => new Error(ErrorCodes.Hub.ProviderToolCallInvalid, "The provider's deferred action proposal was invalid.")
         {
             FailureEvidence = new(TurnFailurePhase.ToolArguments, TurnEffectState.NotDispatched,

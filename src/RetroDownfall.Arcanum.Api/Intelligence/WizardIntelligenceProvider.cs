@@ -3669,7 +3669,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                     scheduledAction = null;
 
-                    MetamagicAttempt.Decision? deferredAction = null;
+                    MetamagicAttempt.Proposal? deferredAction = null;
 
                     string? roundText = null;
 
@@ -3677,7 +3677,14 @@ public sealed partial class WizardIntelligenceProvider(
 
                     List<FunctionCallContent> toolCalls;
 
-                    if (hostAction is not null) InferenceWorkAttempt.ThrowIfDispatchCancelled(inferenceToken);
+                    // Steering can suppress Settle's callback. The resulting provider
+                    // fallback belongs to the same retired attempt and must stop too.
+                    if (metamagic is not null && streamToolRoundCount > 0)
+                    {
+                        workAttempt!.Token.ThrowIfCancellationRequested();
+
+                        InferenceWorkAttempt.ThrowIfDispatchCancelled(inferenceToken);
+                    }
 
                     var continuation = metamagic is not null && streamToolRoundCount > 0
                         ? new MetamagicContinuation(logger, workAttempt!.Work.Metamagic!.WitnessKey, workAttempt,
@@ -3697,7 +3704,7 @@ public sealed partial class WizardIntelligenceProvider(
                         providerChatOptions = streamChatOptions;
                     }
 
-                    if (hostAction is not null && metamagic!.IsCurrent(hostAction))
+                    if (hostAction is not null && metamagic!.TryConsume(hostAction))
                     {
                         InferenceWorkAttempt.ThrowIfDispatchCancelled(inferenceToken);
 
@@ -3712,6 +3719,8 @@ public sealed partial class WizardIntelligenceProvider(
                         hostAction = null;
 
                         metamagic?.Prepare(streamMaterializationLedger, streamToolRoundCount);
+
+                        if (metamagic?.PlanBudgetSpent == true) providerChatOptions = streamChatOptions;
 
                         List<ChatResponseUpdate> roundUpdates = [];
 
@@ -4375,8 +4384,8 @@ public sealed partial class WizardIntelligenceProvider(
                             break;
                         }
 
-                        Result<MetamagicAttempt.Decision?> proposal = metamagic is null
-                            ? Result<MetamagicAttempt.Decision?>.Success(null)
+                        Result<MetamagicAttempt.Proposal?> proposal = metamagic is null
+                            ? Result<MetamagicAttempt.Proposal?>.Success(null)
                             : metamagic.Decode(toolCalls, roundUpdates, streamToolRoundCount);
 
                         if (proposal.IsFailure)
@@ -4662,9 +4671,10 @@ public sealed partial class WizardIntelligenceProvider(
                                     streamTurnContext.ReadObservation = hostAction?.Decision is MetamagicAttempt.ReadDecision read
                                         ? new NativeReadFileObservation(read.Input, hostAction.Prerequisite!)
                                         {
-                                            CheckAuthority = workAttempt!.Work.Metamagic!.CheckAuthority,
+                                            CheckAuthority = metamagic!.CheckAuthority,
                                         }
-                                        : deferredAction is MetamagicAttempt.ReadDecision ? new NativeReadFileObservation() : null;
+                                        : deferredAction is MetamagicAttempt.ReadDecision or MetamagicAttempt.AuthoredPlan
+                                            ? new NativeReadFileObservation() : null;
 
                                     streamTurnContext.CheckObservation = metamagic?.Observe(invokeFcc, deferredAction, hostAction);
 

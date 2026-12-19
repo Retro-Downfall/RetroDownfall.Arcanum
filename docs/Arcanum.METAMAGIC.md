@@ -10,10 +10,8 @@ There are two graphs with different lifetimes. Core compiles the reusable **harn
 
 The [HarnessMM integration guide](https://github.com/microsoft/HarnessMinusMinus/blob/main/docs/INTEGRATION.md) describes repeated decisions at native tool boundaries. The [technical report, section 5.5](https://arxiv.org/pdf/2610.32813v3#page=8) compares single-use and persistent graphs on the same 257 programming tasks. Reuse across multiple observations reduced total tokens by 26.91% in that comparison. The full system solved four fewer tasks than the disabled-execution control. Independent grading and all-attempt accounting matter even when the omission certificates are correct.
 
-These are proposed experiments and acceptance tests. Version 1 cannot run the multi-step example.
+The [continuation witness](#verifying-skipped-continuations) verifies the original guarded action. The isolated [version 2 plan](#version-2-read-plans) adds bounded graphs and replanning. The following experiments remain open.
 
-- Certify every skipped Wizard callback against native and provider evidence.
-- Compile bounded per-attempt decision graphs and replan after new evidence.
 - Execute repeated guarded actions from one plan and prove 4 → 2.
 - Extend native decisions to realistic multi-step coding tasks.
 - Optimize repeated context and tool history across long turns.
@@ -28,7 +26,7 @@ Freeze the test design before tuning. Compare the same model, tools and budgets 
 
 ## Architecture decision for sustained reuse
 
-**Proposed design.** These rules describe the extended system. The [current authoring contract](#authoring-contract) still admits a single literal successor. Keep one Wizard loop. A separate graph runner would have to reproduce provider admission, Session claims, cancellation, disclosure, persistence and recovery. Instead, change only how the existing loop chooses its next step.
+**Proposed design.** These rules describe sustained reuse. The [version 1 contract](#authoring-contract) admits a single literal successor. Version 2 can compile a longer chain and currently releases one successor per actor response. Keep one Wizard loop. A separate graph runner would have to reproduce provider admission, Session claims, cancellation, disclosure, persistence and recovery. Instead, change only how the existing loop chooses its next step.
 
 ### Owners and lifetimes
 
@@ -212,8 +210,54 @@ Project the extended definition only for a verified provider adapter and exact f
 
 - Validate the complete response at the adapter boundary while duplicate fields and malformed argument bytes are still detectable. Use an explicit JSON schema and source-generated types. Reject unknown versions, duplicate keys, missing or extra fields, unexpected case, invalid numbers, recursive actions, runtime placeholders and out-of-range arguments. A malformed actionable call retains the existing `Hub.ProviderToolCallInvalid` failure for the whole response. Discarding invalid executable input and running the rest would change its meaning.
 - For the initial contract accept the extension only on a single actionable call. A mixed batch with the extension is invalid. A valid batch without it keeps ordinary behavior. Separate the typed proposal from the original native arguments before dispatch, logging, native persistence and argument binding. Neither arbitrary output text nor reasoning, attachments or tool results can supply a proposal.
-- The model fixes the action and literal arguments. The host assigns the node, predecessor invocation, work, attempt, tool and workspace bindings. Never resolve an argument by interpreting a later output. The provider's `response_format` still belongs to the caller.
+- The model fixes the action and literal arguments. Version 2 also supplies plan-local node IDs. The host assigns the decision identity, predecessor invocation, work, attempt, tool and workspace bindings. Never resolve an argument by interpreting a later output. The provider's `response_format` still belongs to the caller.
 - Authorize only the tested native pair. The initial path excludes client-forwarded tools, external MCP tools, Guild tasks, Familiar transports, authored or stateless turns and `/v1` requests. Unknown adapter, unsupported transcript, tool policy mismatch or absent activation selects the ordinary path before advertising the extension. An extension received outside its negotiated scope has no dispatch authority.
+
+### Version 2 read plans
+
+The isolated `plan-v2` mode uses `WizardWithReadPlanV2` in the existing harness format. It is unavailable to the operator qualification allowlist. Set `ASPNETCORE_ENVIRONMENT=Testing`, `ARCANUM_TEST_IN_MEMORY_CREDENTIALS=1`, `ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE` to the absolute disposable workspace and `ARCANUM_METAMAGIC_QUALIFICATION=plan-v2` on the fixture host only. Send a stateful native Wizard turn to a loopback OpenAI-compatible provider. Leave the normal host unchanged.
+
+The actor can submit the following arguments to one `read_file` call. The outer read has the reserved ID `root`. Each item adds one literal read, and every edge in its `requires` list must be satisfied. IDs belong to this plan only.
+
+```json
+{
+  "relativePath": "docs/a.txt", "startLine": 1, "endLine": 1,
+  "metamagic": {
+    "version": 2,
+    "nodes": [
+      {
+        "id": "b",
+        "requires": [{"id": "root", "when": "readRangeCompleted"}],
+        "action": {"tool": "read_file", "arguments": {"relativePath": "docs/b.txt", "startLine": 1, "endLine": 1}}
+      },
+      {
+        "id": "c",
+        "requires": [{"id": "b", "when": "readRangeCompleted"}],
+        "action": {"tool": "read_file", "arguments": {"relativePath": "docs/c.txt", "startLine": 1, "endLine": 1}}
+      }
+    ]
+  }
+}
+```
+
+Use case-sensitive IDs of 1–48 ASCII letters, digits, underscores or hyphens. Use literal workspace-relative paths with ASCII letters, digits, dots, underscores, hyphens and forward slashes. Empty segments and segments ending in a dot are invalid. Both line bounds are required. Start at 1 through 1,000,000 and read at most 2,000 lines, inclusive. Omit the extension to use the ordinary native path contract.
+
+[Core](../src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicPlan.cs) validates the entire graph, including branches that may never run. It computes a deterministic fingerprint independent of node and prerequisite order. That fingerprint includes the root and differs in purpose from the reusable harness digest. Only a keyed commitment to the plan and chosen node enters the continuation record. Never log raw literals, node IDs or the unkeyed plan fingerprint.
+
+For a reproducible plan identity, write compact UTF-8 JSON. The array begins with `"arcanum.metamagic.plan.v2"`, followed by one array per read of the form `[id,path,startLine,endLine,requirements]`. Begin with the root and an empty requirement list. Repeatedly choose the ordinally smallest ID whose prerequisites have been written. Sort each list of `[predecessorId,when]` pairs by ordinal predecessor ID. Hash the resulting bytes with SHA-256 and encode lowercase hexadecimal. The fixture observer can reconstruct the plan commitment from the witness key, `plan-v2`, that fingerprint and the selected ID using the existing zero-separated field encoding.
+
+| Limit | Scope |
+| --- | --- |
+| 16,384 UTF-8 bytes and JSON depth 8 | Complete original function arguments, including streamed fragments |
+| 8 reads, 12 edges and dependency depth 6 | One plan, counting the implicit root |
+| 4 authoring rounds and 16 planned reads | One interpreter, including proposals that fail input binding |
+| 1 uniquely ready action | Ambiguity returns control to Wizard |
+
+The exclusive guards are `readRangeCompleted` and `readRangeEmpty`. Only the first has a native witness today. A missing file, short read, empty output, failed invocation or absent receipt cannot satisfy the second. Invalid syntax, duplicate fields, conflicting dependencies and unsupported actions fail the entire response before dispatch. A valid plan with unavailable inputs or exhausted reuse budget keeps just the ordinary root. An exhausted budget also removes the optional declaration before the next request. Neither path can release a stale decision.
+
+[Wizard](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicAttempt.Plans.cs) binds input identities before dispatch, strips control data, then waits for ordinary settlement. A confirmed A can release B once. **This slice returns to the actor after B.** The actor sees A and B and may author a new plan rooted at C with another successor D. It can instead answer, change its decision or request an ordinary tool. No callback can author a plan. Repeated dispatch of C from the original plan remains a separate experiment.
+
+The cache key, payload fingerprint and context estimate include the Microsoft.Extensions.AI declaration. Authoring consumes the same reserved output and measured completion as the rest of the actor response. There is no maintenance request. The [endpoint tests](../tests/RetroDownfall.Arcanum.Tests/Api/MetamagicQualificationEndpointTests.cs) check prior read counts of 0, 2 and 4 over three provider requests in one attempt. The [reference tests](../tests/RetroDownfall.Arcanum.Tests/Intelligence/MetamagicPlanTests.cs) compare eligibility, retirement and fallback after successive observations. Run both with `dotnet test tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj --filter FullyQualifiedName~Metamagic`. An installed mechanism trial cannot qualify a revision for deployment.
 
 ### Decision records
 
@@ -294,6 +338,7 @@ For an isolated host set the fixture workspace described [above](#the-guarded-re
 | `context` | `Context` | Keep the first ranked chunk | No declaration |
 | `retained` | `Retained` | Ordinary | Declare and validate, return to provider |
 | `guarded` | `Guarded` | Ordinary | Declare, validate and check the guard |
+| `plan-v2` | `ReadPlan` | Ordinary | Compile a bounded plan and allow a fresh plan after settlement |
 | `combined` | `Combined` | Keep the first ranked chunk | Declare, validate and check the guard |
 | `build-serial` | `Baseline` | Ordinary | Observe the two checks chosen by separate provider calls |
 | `build-test` | `BuildTest` | Ordinary | Declare the Release test and check the build receipt |

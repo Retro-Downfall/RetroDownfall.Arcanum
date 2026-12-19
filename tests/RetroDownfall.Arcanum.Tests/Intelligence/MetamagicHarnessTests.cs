@@ -123,6 +123,167 @@ public sealed class MetamagicHarnessTests
     }
 
     [Fact]
+    public async Task Plan_is_attempt_local_consumable_once_and_bounded_across_new_responses()
+    {
+        TempWorkspace workspace = new();
+
+        await workspace.InitializeAsync();
+
+        try
+        {
+            workspace.WriteFile("first.txt", "ready");
+
+            workspace.WriteFile("second.txt", "answer");
+
+            await using ScriptedMcpClient client = new(1);
+
+            using var schema = JsonDocument.Parse("""{"type":"object","properties":{}}""");
+
+            McpBridgeTool read = new("read_file", "read", schema.RootElement, client, 4096);
+
+            IConfiguration config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+
+            config["ARCANUM_METAMAGIC_QUALIFICATION"] = "plan-v2";
+
+            config["ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE"] = workspace.Root;
+
+            config["ARCANUM_TEST_IN_MEMORY_CREDENTIALS"] = "1";
+
+            config["ASPNETCORE_ENVIRONMENT"] = "Testing";
+
+            var selection = Assert.IsType<MetamagicSelection>(MetamagicSelection.Capture(config, new("test", SessionId: Guid.NewGuid())));
+
+            bool authorized = true;
+
+            MetamagicAttempt attempt = new(read, workspace.Root, selection, () => authorized);
+
+            MetamagicAttempt retry = new(read, workspace.Root, selection);
+
+            MetamagicAttempt guarded = new(read, workspace.Root, new(MetamagicHarness.Guarded, workspace.Root));
+
+            ChatOptions native = new() { Tools = [read] };
+
+            Assert.NotEqual(guarded.Revision, attempt.Revision);
+
+            var restored = MetamagicHarness.Decode(selection.Harness.Encode()).Value;
+
+            var sameRevision = new MetamagicAttempt(read, workspace.Root, new(restored, workspace.Root));
+
+            Assert.Equal(PromptCachePlanner.ComputeToolSchemaDigest(attempt.DescribeToProvider(native).Tools),
+                PromptCachePlanner.ComputeToolSchemaDigest(sameRevision.DescribeToProvider(native).Tools));
+
+            Assert.Equal(McpSecurityLimits.ReadFileChunkMaxStartLine, MetamagicPlan.MaxStartLine);
+
+            Assert.Equal(McpSecurityLimits.ReadFileChunkMaxLinesPerRequest, MetamagicPlan.MaxReadLines);
+
+            Assert.Equal(3, new[] { native, guarded.DescribeToProvider(native), attempt.DescribeToProvider(native) }
+                .Select(options => PromptCachePlanner.ComputeToolSchemaDigest(options.Tools)).Distinct().Count());
+
+            ContextMaterializationLedger ledger = new(null, new(4, 4, 4096, 4096));
+
+            const string arguments = """
+                {"relativePath":"first.txt","startLine":1,"endLine":1,"metamagic":{"version":2,"nodes":[
+                  {"id":"b","requires":[{"id":"root","when":"readRangeCompleted"}],"action":{"tool":"read_file",
+                  "arguments":{"relativePath":"second.txt","startLine":1,"endLine":1}}}]}}
+                """;
+
+            FunctionCallContent Author(string id) => new(id, "read_file", new Dictionary<string, object?> { ["metamagic"] = true })
+            {
+                RawRepresentation = OpenAI.Chat.ChatToolCall.CreateFunctionToolCall(id, "read_file", BinaryData.FromString(arguments)),
+            };
+
+            var first = Assert.IsType<NativeReadFileInput>(NativeReadFileInput.TryCapture(workspace.Root, "first.txt"));
+
+            ToolExecutionPipeline.ConfirmedNativeRead Receipt() => new(Guid.NewGuid(), new(first, 1, 1));
+
+            for (int round = 0; round < 4; round++)
+            {
+                attempt.Prepare(ledger, round);
+
+                Assert.NotNull(attempt.Decode([Author($"call-{round}")], [], round).Value);
+
+                Assert.True(attempt.Decode([Author("callback")], [], round).IsFailure);
+
+                var ready = attempt.Settle(round, Receipt(), round != 0);
+
+                Assert.Null(attempt.Settle(round, Receipt(), true));
+
+                if (round == 0)
+                {
+                    Assert.Null(ready);
+
+                    continue;
+                }
+
+                Assert.NotNull(ready);
+
+                Assert.False(retry.TryConsume(ready));
+
+                if (round == 2) attempt.Prepare(ledger, round + 1);
+
+                authorized = round != 3;
+
+                Assert.Equal(authorized, await attempt.CheckAuthority!(CancellationToken.None));
+
+                Assert.Equal(round == 1, attempt.TryConsume(ready));
+
+                authorized = true;
+
+                Assert.False(attempt.TryConsume(ready));
+            }
+
+            Assert.Same(native, attempt.DescribeToProvider(native));
+
+            attempt.Prepare(ledger, 4);
+
+            Assert.Null(attempt.Decode([Author("over-limit")], [], 4).Value);
+
+            Assert.Null(attempt.Settle(4, Receipt(), true));
+
+            retry.Prepare(ledger, 0);
+
+            Assert.True(retry.Decode([Author("call-0")], [], 0).IsFailure);
+
+            // Two maximal graphs exhaust sixteen planned reads before the author limit.
+            var tree = JsonNode.Parse(arguments)!;
+
+            var nodes = tree["metamagic"]!["nodes"]!.AsArray();
+
+            for (int i = 0; i < 6; i++)
+            {
+                var sibling = nodes[0]!.DeepClone();
+
+                sibling["id"] = $"sibling{i}";
+
+                nodes.Add(sibling);
+            }
+
+            string large = tree.ToJsonString();
+
+            for (int i = 0; i < 2; i++)
+            {
+                string id = $"wide{i}";
+
+                var call = Author(id);
+
+                call.RawRepresentation = OpenAI.Chat.ChatToolCall.CreateFunctionToolCall(id, "read_file", BinaryData.FromString(large));
+
+                retry.Prepare(ledger, i);
+
+                Assert.NotNull(retry.Decode([call], [], i).Value);
+
+                Assert.Null(retry.Settle(i, Receipt(), true));
+            }
+
+            Assert.Same(native, retry.DescribeToProvider(native));
+        }
+        finally
+        {
+            await workspace.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task Work_freezes_selection_and_workspace_until_settlement()
     {
         const string mode = "ARCANUM_METAMAGIC_QUALIFICATION";

@@ -508,6 +508,35 @@ public sealed class ModelTokenEstimatorTests
         Assert.Equal(1, chat.CallCount);
     }
 
+    private sealed class ReadDeclaration(JsonElement schema) : AIFunctionDeclaration
+    {
+        public override string Name => "read_file";
+
+        public override JsonElement JsonSchema => schema;
+    }
+
+    [Fact]
+    public void Metamagic_declaration_schema_and_authoring_reserve_both_count_before_dispatch()
+    {
+        ModelTokenEstimator estimator = CreateEstimator();
+
+        ContextTokenBreakdown Estimate(string schema) => estimator.EstimateContext(new ModelTokenizationRequest(
+            Provider("gpt-4o"), "gpt-4o", [new ChatMessage(ChatRole.User, "read")],
+            new ChatOptions { Tools = [new ReadDeclaration(JsonElement.Parse(schema))] }, 1024, 0));
+
+        var small = Estimate("""{"type":"object"}""");
+
+        var extended = Estimate("""{"type":"object","properties":{"metamagic":{"type":"object","properties":{"nodes":{"type":"array","maxItems":7}}}}}""");
+
+        Assert.True(extended.Source(ContextTokenSource.Tools).TokenCount > small.Source(ContextTokenSource.Tools).TokenCount);
+
+        Assert.NotEqual(small.PayloadFingerprint, extended.PayloadFingerprint);
+
+        Assert.True(extended.TotalTokens >= extended.InputTokens + 1024);
+
+        Assert.True(TurnContextGuards.CheckContextBudget(extended, small.TotalTokens).IsFailure);
+    }
+
     [Fact]
     public void EstimateContext_IncludesFullToolSchemaAndStructuredOutputSchema()
     {

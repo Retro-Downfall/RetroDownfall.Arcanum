@@ -1011,7 +1011,7 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
                     forceEstimated: true);
             }
 
-            if (tool is AIFunction function)
+            if (tool is AIFunctionDeclaration function)
             {
                 AddText(
                     estimates,
