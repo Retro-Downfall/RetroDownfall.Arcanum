@@ -26,6 +26,60 @@ For the next proof, require three dependent reads A, B and C. A successful recei
 
 Freeze the test design before tuning. Compare the same model, tools and budgets across ordinary execution, retained callbacks, single-use and persistent plans, context policies, selector costs and combinations. Keep slow callbacks distinct from total sends. A fast selector still costs a request. Verify that authoring does not penalize work with little reuse. Only disjoint final evidence can support broader activation.
 
+## Architecture decision for sustained reuse
+
+**Proposed design.** These rules describe the extended system. The [current authoring contract](#authoring-contract) still admits a single literal successor. Keep one Wizard loop. A separate graph runner would have to reproduce provider admission, Session claims, cancellation, disclosure, persistence and recovery. Instead, change only how the existing loop chooses its next step.
+
+### Owners and lifetimes
+
+| Owner | State and decision | Invalidated by |
+| --- | --- | --- |
+| Independent evaluator and operator | Bind a qualified revision to its compiler, strategy versions, adapters, model, eligibility rule and evidence protocol. Only the operator selects a qualified artifact. | Missing evidence, incompatible scope, dependency drift, restore or revocation |
+| Work | Pin the revision and selection generation once. Report the selected revision and the actual path separately. | Terminal settlement. A later selection applies to new Work. Revocation takes precedence immediately at the next admission boundary. |
+| Wizard attempt | Accept one bounded, acyclic plan from a necessary actor response. Keep its unresolved literals in memory. A fresh actor response may replace the plan. | New judgment, incompatible lease or tools, steering, recovery, exhausted budget or attempt end |
+| Core | Given the immutable plan, confirmed facts and consumed IDs, compute eligible IDs, a reason to abstain, or a terminal disposition. This calculation has no I/O or model calls. | Recompute after each relevant owner event. Never restore executable state from a summary or transcript. |
+| Native tool and Session owners | Recheck live rights at handoff, admit at most once, and reconcile any unknown effect. Only the confirmed invocation and its typed observation can supply a fact. | A denial or failed prerequisite blocks its dependent actions. An uncertain invocation blocks further action pending reconciliation. |
+| Measurement owner | Independently join the registered continuation, exact native invocation, transcript, physical traffic and task grade. Keep protected evidence under its existing owner. | A missing or contradictory link prevents credit. Evidence cannot authorize execution. |
+
+The editable harness routes between host-owned operations. It cannot edit those operations' mandatory checks. The task plan has a separate identity and lifetime. Its nodes are data. A model can propose literals but cannot mint a receipt, modify a permission or certify success. The offline optimizer can propose changes to how plans are authored and consumed. It has no place on the ordinary turn's critical path.
+
+### Decision at each continuation
+
+1. Settle the preceding round under ordinary Wizard rules. Stop, reconciliation, terminal results, progress limits, required recovery and steering take precedence. Register a continuation only where Wizard would otherwise resume reasoning. Record a fallback against the same boundary.
+2. Evaluate prerequisites against confirmed owner observations. A join waits for every applicable prerequisite. Only an observed exclusive outcome can make a branch inapplicable. Missing evidence never proves a branch was excluded.
+3. Return to Wizard for new judgment or conflicting actions. A unique eligible action needs no selector. With several independent actions, prefer legal native batching or a fixed order. Only a separately qualified policy may rank actions proven safe in either order. Unknown interference requires abstention. The selector may return one offered ID or abstain.
+4. Before spending tokens on a selector, compare the estimated request, output and fallback cost with a frozen training estimate for the displaced callback. Missing or uneconomic estimates disable speculative selection. Measure actual spending independently. Never let the selector invent arguments or authorize a handoff.
+5. Reserve one decision and recheck the live attempt, claim, tool, authority, input identities and budgets after asynchronous preparation. Submit through the normal pipeline. Reenter settlement even when the host issued the action. The plan cannot synthesize a final answer.
+
+### Design walkthrough
+
+| Scenario | Required effect and evidence |
+| --- | --- |
+| A → B → C succeeds | One actor response authors the chain. The receipts for A and B each enable exactly one successor. The final response sees the confirmed results. Require three native invocations, two distinct omission proofs and independently verified completion. |
+| B fails or is suppressed | Withhold C. Record B's actual disposition. A fast failure cannot improve the completion score. |
+| B may have run before a disconnect | Fence C and resolve B by invocation identity. A replay observes committed work or unresolved status. It cannot dispatch B again. |
+| Two guards match or an input changes during selection | Conflicting alternatives return to Wizard. A stale or timed-out selector response cannot dispatch anything. Charge any selector request. |
+| Context compaction removes a decisive observation | Eligibility remains a function of owner facts. Recover authorized exact content with an integrity-checked bounded reference when needed for reasoning. If unavailable, withhold dependent work. Never retain private reasoning for recall. |
+| Rollback or revocation arrives between A and B | Rollback alone changes the next Work selection. Revocation before handoff blocks B. If handoff already occurred, reconcile B under its original invocation and retire C. |
+| A new policy is selected but the current turn falls outside its qualified scope | Keep the ordinary tool declarations and ordinary Wizard behavior. Count that turn in the assigned population and record a content-free reason. |
+
+### Proof and deployment
+
+A skipped Wizard continuation can still incur a selector request. Report slow callbacks replaced, intervals with zero inference, all physical sends including retries, independently graded tasks and whole-task cost separately. Register the boundary before routing. Require exact cardinality, order and identity across the author call, plan, decision, receipts, Work, attempt, revision, native slots and observed send sequence. Correlate literal arguments only in protected evidence. A log message alone cannot certify an omission.
+
+Compare against the simplest correct alternative on the same tasks, including fixed guarded sequences, native batching and ordinary Wizard. Group prompt variants before splitting tasks. Preserve misses, malformed proposals, fallback costs, cold starts and unknown usage. Measure the cost of live checks against both chain length and retained evidence size. A faster cache must preserve immediate invalidation at handoff.
+
+Keep the original verifier and release thresholds intact. A new manifest must bind all changed policies, including selection, scope, evidence format and context projection. Verify the same artifact through the installed selection, admission and dispatch paths with fixture overrides disabled. Without a measured winner, demonstrate those mechanics separately with an isolated synthetic control and leave ordinary Wizard selected.
+
+### Reference implementation and deliberate limits
+
+The following links pin the Microsoft implementation used for this design review.
+
+- [Continuation and substitution](https://github.com/microsoft/HarnessMinusMinus/blob/03724aae4c43e4452563794a904081797e5336fb/integrations/deepseek_harness/sar_v2.mjs#L206-L278) and [cost-aware admission](https://github.com/microsoft/HarnessMinusMinus/blob/03724aae4c43e4452563794a904081797e5336fb/integrations/deepseek_harness/sar_admission.mjs#L28-L91) motivate separate callback and transport accounting. Arcanum retains native authority and uses independently measured thresholds.
+- [Receipt field binding](https://github.com/microsoft/HarnessMinusMinus/blob/03724aae4c43e4452563794a904081797e5336fb/integrations/deepseek_harness/public_argument_binding.mjs#L78-L96) illustrates a possible future adapter. Test it offline only. A future version would need a named, typed source and destination, a unique successful receipt and fresh authorization. Free-text extraction and arbitrary placeholders remain forbidden.
+- [Observation recall](https://github.com/microsoft/HarnessMinusMinus/blob/03724aae4c43e4452563794a904081797e5336fb/integrations/deepseek_harness/observation_policy.mjs#L132-L182) motivates exact recovery of permitted evidence under Arcanum's disclosure, retention and erasure rules.
+- [Validation selection](https://github.com/microsoft/HarnessMinusMinus/blob/03724aae4c43e4452563794a904081797e5336fb/harnessmm/harness/codex_chisel.py#L1411-L1433) keeps an unchanged alternative in the comparison. Arcanum applies its own frozen quality, efficiency and safety criteria.
+
 ## The guarded read
 
 Make an independent copy of one disposable workspace and a fresh profile and Session for each arm. Use identical one-line `docs/ready.txt` and `docs/result.txt` files across the matched arms. Generate an unpredictable marker for each matched set and put it only in the latter file. The independent fixture owner retains the expected value outside the workspace available to the agent.
