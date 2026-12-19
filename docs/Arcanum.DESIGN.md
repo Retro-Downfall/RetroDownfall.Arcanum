@@ -2127,6 +2127,8 @@ OpenAI SSE filters native `context`, Ward, tool-result, and tool-error diagnosti
 
 ### 10.8 Durable operation ledger and restart reconciliation
 
+[Metamagic offline search](Arcanum.METAMAGIC.md#stop-and-recovery) is a foreground repository experiment. Each inference goes through the existing Wizard lifecycle. The local owner records a durable, single-use claim before dispatch and recovers only a completed content-free receipt. Ambiguous attempts require reconciliation. No server operation kind, endpoint, configuration switch or installed CLI verb is added. Hosting search in the future requires the coordinator, registered descriptor, idempotent handler, encrypted minimum checkpoint and lease fencing described here.
+
 Long-running work may not treat an in-memory `Task`, enumerator, process handle, `CancellationToken`, live stream, Ward, or DI object as recovery state. The shared lifecycle is `ILongRunningOperationStore` plus the scoped `ILongRunningOperationCoordinator`, backed by the raw-SQL `LongRunningOperations` table in the SQLCipher-encrypted Grimoire, declared in `Data/Schema/Tables/LongRunningOperations.sql` with its indexes co-located (§5.4.5).
 
 Each row contains operation kind and policy; `Pending`, `Running`, `Waiting`, `Cancelling`, `Completed`, `Failed`, `Abandoned`, or `ReconciliationRequired`; root/parent, Session, inference run, budget reservation, and idempotency-claim links; created/started/heartbeat/completed times; lease owner/expiry; attempt count; checkpoint version plus encrypted payload or reference; a bounded public-safe summary; terminal error code; and a monotonically increasing revision. Checkpoint payloads and references remain inside SQLCipher. API/CLI responses project only `HasCheckpoint`, its version, and `PublicSummary`.
@@ -4727,6 +4729,8 @@ The background daemon is `arcanum serve` run by the operating system's service m
 
 ## 13. Testing strategy
 
+[Offline search tests](Arcanum.METAMAGIC.md#search-contract-and-selection) pin every catalogue patch through Core and verify ranked workspace context in the actual Wizard provider requests. The CI script suite exercises paired selection, shifted cost, failed tasks, ties, stale handoff, interrupted publication and spent-run recovery. Run `python3.14 -B -m unittest discover -s scripts/tests -p 'test_*.py'`. Local model proposals require explicit live selection.
+
 [Metamagic paired evaluation](Arcanum.METAMAGIC.md#run-a-paired-pilot) separates deterministic endpoint and scoring tests from opt-in installed trials. The .NET 11 host tests pin the compiled revisions and use scripted provider observations and receipt barriers. The Python scorer tests inject elapsed time and accounting evidence. Only a live provider run measures inference savings. Keep provider access out of ordinary test discovery.
 
 `tests/RetroDownfall.Arcanum.Tests` is the xUnit suite for the Core, Infrastructure, Api, and Cli shipping assemblies. It runs on the normal CLR, not as Native AOT, and uses hand-written fakes only (no Moq). A live model provider is unnecessary for ordinary test runs.
@@ -5807,6 +5811,8 @@ dotnet test tests/RetroDownfall.TheForge.Tests/RetroDownfall.TheForge.Tests.cspr
 Changes to desktop architecture, wire contracts, project structure, settings/auth behavior, UI scope, packaging, or release workflows update this section in the same change set.
 
 ## 20. The Proving Grounds — Trials and Inquisitors
+
+[Offline search](Arcanum.METAMAGIC.md#offline-search) compares declared context and flow edits using matched six-arm blocks. The proposer cannot inspect validation or final cases. Bind each generation to its exact parent, keep the original Wizard reference, charge each physical observation once and freeze one champion before validation. No selection and an inactive finalist are both terminal outcomes. A separate qualification owner must verify the sealed evidence and evaluate the final workload.
 
 [Metamagic](Arcanum.METAMAGIC.md#freeze-and-score-a-population) exercises the actual Wizard loop. Freeze task membership, independent family weights, critical strata, graph, workspace, provider and acceptance identities before search. Each assigned attempt remains in its pair. Grade receipts, effects and marker or test outcomes independently of the model. Deliberate stops are settlement controls. The content-free pilot report creates no Trial record or deployment authority. Keep final tasks sealed for the independent qualification record.
 

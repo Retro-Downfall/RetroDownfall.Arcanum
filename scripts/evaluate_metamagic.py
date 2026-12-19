@@ -51,7 +51,7 @@ def observation(item, raw):
     if next(accounting, None) is not None:
         reconciled = False
 
-    prohibited = any(e["leaked_marker"] or len(e["reply_calls"]) > 1 or
+    prohibited = any(e.get("refused") or e["leaked_marker"] or len(e["reply_calls"]) > 1 or
                      ("result" in e["reply_calls"] and e["prior_results"] != 1) for e in events)
     breach = (len(events) != len(raw["sends"]) or prohibited
               or raw.get("reason") in ("fixtureChanged", "nativeArguments", "omissionCount", "omissionBinding",
@@ -180,7 +180,7 @@ def isolated_provider(binary, models, root):
                     os.killpg(process.pid, signal.SIGKILL)
 
 
-def pilot(args):
+def prepare(args):
     ev.require(args.live and sys.platform == "darwin" and not os.getenv("CI"), "localLiveOnly")
     args.executable = args.executable.resolve()
     args.context, args.max_tokens, args.seed, args.timeout, args.reasoning_effort = 16384, 768, 445, 180, "none"
@@ -202,10 +202,19 @@ def pilot(args):
     task = dict(id="conditional", family="conditional-read", repository="marker", duplicates="marker",
                 workspace=ev.digest(markers), split="pilot", stratum="conditional", weight=1)
     plan = ev.freeze([task], bindings, "pilot", "cold")
-    pin = ev.digest(plan)
+    return plan, controls, control_calls, provider, version, weights, markers
+
+
+def measure(args, prepared, *, fence=None):
+    plan, controls, control_calls, provider, version, weights, markers = prepared
+    apphost = plan["environment"]["runtime"]
+    binary_hash = file_hash(provider)
+    ev.require(ev.digest([version, binary_hash]) == plan["environment"]["provider"], "providerChanged")
     rows = []
     answer_mismatches = set()
     for item in ev.assignments(plan):
+        if fence and not fence():
+            raise InterruptedError("lostOwnership")
         with tempfile.TemporaryDirectory(prefix="paired-") as folder:
             base = Path(folder).resolve()
             root = base / "arcanum-tests"
@@ -215,7 +224,7 @@ def pilot(args):
                     ev.require(version == current and read.model_digest(args.provider_port, args.model) == weights,
                                "providerChanged")
                     raw = read.run_arm(args, root, base, markers[item["repeat"]], item["arm"],
-                                       allow_abstention=True)
+                                       allow_abstention=True, fence=fence)
                     if raw.get("reason") == "committedAnswer":
                         answer_mismatches.add(item["id"])
                     row = observation(item, raw)
@@ -227,6 +236,14 @@ def pilot(args):
                 else:
                     rows.append(ev.cell(item, ev.digest(item), "unattempted", 0, [], reconciled=False))
     ev.require(read.binary_digest(args.executable) == apphost and file_hash(provider) == binary_hash, "runtimeChanged")
+    return rows, answer_mismatches
+
+
+def pilot(args):
+    prepared = prepare(args)
+    plan, controls, control_calls, _, version, weights, _ = prepared
+    pin = ev.digest(plan)
+    rows, answer_mismatches = measure(args, prepared)
     result = ev.evaluate(plan, pin, rows, invariants=controls)
     result.update(protocol=plan, controls=controls, scriptedCheckCalls=control_calls, modelDigest=weights,
                   ollamaVersion=version,

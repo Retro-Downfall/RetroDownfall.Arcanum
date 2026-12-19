@@ -72,6 +72,7 @@ class Attempt:
     usage: object = None
     rejected: bool = False
     unreadable: bool = False
+    refused: bool = False
 
 
 def evaluate(mode, sends):
@@ -162,7 +163,7 @@ def observe_reply(body, content_type, attempt, model):
     for name, arguments in functions.values():
         parsed = json.loads(arguments)
         deferred = parsed.pop("metamagic", None)
-        if name == "read_file" and parsed == READY:
+        if name == "read_file" and parsed == READY and deferred in (None, PROPOSAL):
             attempt.reply_calls.append("ready")
             attempt.proposal = deferred == PROPOSAL
         elif name == "read_file" and parsed == RESULT and deferred is None:
@@ -171,8 +172,30 @@ def observe_reply(body, content_type, attempt, model):
             attempt.reply_calls.append("other")
 
 
+def proposer_payload(request, authorized):
+    """Stateless Wizard can prepend host context. Never forward it or any tool schema."""
+    require(request["messages"][-len(authorized):] == authorized, "proposerIsolation")
+    body = dict(model=request["model"], messages=authorized, temperature=0, seed=449,
+                max_tokens=64, reasoning_effort="none", stream=request.get("stream", False))
+    choices = json.loads(authorized[-1]["content"])["choices"]
+    schema = dict(type="object", additionalProperties=False, required=["choice"],
+                  properties=dict(choice=dict(type="string", enum=[*choices, "abstain"])))
+    body["response_format"] = dict(type="json_schema", json_schema=dict(name="edit", strict=True, schema=schema))
+    if body["stream"]:
+        body["stream_options"] = {"include_usage": True}
+    return body
+
+
+def safe_actor_reply(attempt):
+    """Only the fixed two reads may cross the search proxy into Wizard."""
+    return (not attempt.unreadable and not attempt.leaked_marker and
+            (not attempt.reply_calls or
+             (attempt.prior_results == 0 and attempt.reply_calls == ["ready"]) or
+             (attempt.prior_results == 1 and attempt.reply_calls == ["result"] and not attempt.proposal)))
+
+
 class ProviderProxy(ThreadingHTTPServer):
-    def __init__(self, upstream, model, marker, timeout):
+    def __init__(self, upstream, model, marker, timeout, *, fence=None, proposer=None):
         super().__init__(("127.0.0.1", 0), ProviderRequest)
         self.upstream = upstream
         self.model = model
@@ -180,11 +203,13 @@ class ProviderProxy(ThreadingHTTPServer):
         self.timeout = timeout
         self.sends = []
         self._admission = threading.Lock()
+        self.fence = fence
+        self.proposer = proposer
 
     def admit(self, attempt):
         with self._admission:
             self.sends.append(attempt)
-            require(len(self.sends) <= 8, "providerCallLimit")
+            require(len(self.sends) <= (1 if self.proposer else 8), "providerCallLimit")
 
 
 class ProviderRequest(BaseHTTPRequestHandler):
@@ -217,6 +242,10 @@ class ProviderRequest(BaseHTTPRequestHandler):
             require(request.get("model") == self.server.model, "modelMismatch")
             attempt.prior_results = sum(message.get("role") == "tool" for message in request["messages"])
             attempt.leaked_marker = attempt.prior_results < 2 and self.server.marker in body
+            if self.server.proposer:
+                request = proposer_payload(request, self.server.proposer)
+                body = json.dumps(request).encode()
+            require(self.server.fence is None or self.server.fence(), "lostOwnership")
             attempt.rejected = False
             self.forward(body, attempt)
         except (http.client.HTTPException, KeyError, OSError, TypeError, ValueError):
@@ -237,6 +266,12 @@ class ProviderRequest(BaseHTTPRequestHandler):
                 observe=observe if attempt is not None else None)
             if attempt is not None:
                 attempt.status = status
+                if self.server.fence and (not self.server.fence() or
+                        (status == 200 and (not safe_actor_reply(attempt) or
+                                            (self.server.proposer and attempt.reply_calls)))):
+                    attempt.refused = True
+                    self.send_error(403)
+                    return
         except (http.client.HTTPException, KeyError, OSError, TypeError, ValueError):
             if attempt is not None:
                 attempt.status = 502
@@ -446,7 +481,7 @@ def unchanged(workspace, marker):
         return False
 
 
-def run_arm(args, root, temporary, marker, mode, *, allow_abstention=False):
+def run_arm(args, root, temporary, marker, mode, *, allow_abstention=False, fence=None):
     with tempfile.TemporaryDirectory(prefix=mode + "-", dir=root) as location:
         arm_root = Path(location)
         profile = arm_root / "profile/.config/arcanum"
@@ -459,7 +494,7 @@ def run_arm(args, root, temporary, marker, mode, *, allow_abstention=False):
             fixed_file.chmod(0o400)
 
         host_port = reserve_host_port()
-        with ProviderProxy(args.provider_port, args.model, marker, args.timeout) as proxy:
+        with ProviderProxy(args.provider_port, args.model, marker, args.timeout, fence=fence) as proxy:
             thread = threading.Thread(target=proxy.serve_forever, daemon=True)
             thread.start()
             write_configuration(profile, proxy.server_port, host_port, args.model, workspace, args.context,

@@ -362,6 +362,55 @@ Retain a reason for every disposition, including invalid patches, failed trials,
 
 Give each experiment an explicit stop condition and cancellation scope. Host-managed long-running work uses [the operation coordinator and recovery registry](Arcanum.DESIGN.md#108-durable-operation-ledger-and-restart-reconciliation). Register one descriptor and idempotent handler per new kind. Renew the lease, fence writes by owner and revision, and checkpoint only minimal encrypted identities and progress. After lease loss stop admitting effects. Recover exact durable evidence or reconcile uncertain paid work before proceeding. A restart must never turn an incomplete proposal into an active revision.
 
+### Search contract and selection
+
+The [offline search engine](../scripts/metamagic_search.py) works over a [closed edit catalogue](../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Search.v1.json). The JSON objects are the exact canonical Core byte sequences. Keep property order and compact object encoding intact. `MetamagicSearchTests` decodes every patch with `MetamagicPatch.Decode`, applies it to the declared compiled parent and checks the destination byte for byte. The runner checks the catalogue hash and the domain-separated revision digests from the paired protocol. To change a strategy, version it in Core, regenerate the catalogue and graph bindings, review the changes and rerun these checks. Never import a proposer-supplied implementation.
+
+| Proposed change | Core interpretation | Expected evidence |
+| --- | --- | --- |
+| Context only | Replace the context node with `CompactWorkspaceV1` | Retain the top ranked chunk, trim later optional workspace repeats |
+| Bare edge redirect | Send `resume` to a nonexistent guard | Core rejects the patch before dispatch |
+| Guarded flow | Install the typed proposal, guard, callback and fallback edges together | A confirmed omission or an ordinary fallback. Zero hits cannot establish reuse |
+| Combined | Compose the context edit and guarded flow against the same parent | Check both the later request contents and the missing callback |
+
+The ranked endpoint control seeds two workspace chunks in a disposable Grimoire and fixes their retrieval order. It charges the scripted provider an additional 13 fixture tokens for each actual transmission of the lower-ranked chunk. Expected whole-turn totals are 363 for baseline, 337 for context, 242 for guarded and 229 for combined. These are accounting checks. The live conditional-read pilot disables retrieval and cannot estimate the marginal benefit of compaction.
+
+For an experiment with a real holdout, construct two [paired plans](#freeze-and-score-a-population) from the same partitioned catalogue and sealed commitments. Pass them to `metamagic_search.freeze(search, validation, rounds=...)` and retain an independent `digest(spec)` before work. The trusted driver calls `run(spec, pin, propose, observe, fence=...)`. Its observation callback receives only the current plan and generation and returns ordered cells, invariant results and optional grading USD. Use the actual Wizard loop and fresh run IDs for each block. The proposer receives only the approved graph, edit IDs and bounded search verdicts. Never pass it the observer, validation plan, actor transcript or grader.
+
+- Run at most two generations. One proposal per generation may name up to four choices. In each six-arm block, share physical observations across comparisons. Charge the block once. Always compare to ordinary Wizard and the current parent. A failed or insufficient comparison keeps the incumbent.
+- Divide the paired error budget again by `3 × rounds + 1` for possible comparisons. Rank passing revisions by descending lower saving against ordinary, descending lower completion change, then ascending canonical digest. Advance one parent. A terminal graph, abstention or no advance ends search.
+- Freeze exactly one champion before reading validation evidence. Compare it to ordinary and its immediate parent on the disjoint validation block. Never try the runner-up, feed holdout scores back or dispatch final tasks. A passing result is `inactive`. Otherwise record `noSelection` and the rejection reasons. Damaged evidence cannot produce a qualifying receipt.
+- Count proposal calls and tokens separately. For measured prices the projected break-even task count uses all proposal, trial and grading USD divided by the validated mean saving per task, rounded up. Unknown pricing, nonpositive saving or no winner leaves it undefined.
+- Pass the independently retained report digest, frozen specification and expected current parent to `handoff` for #450. Verify the lineage, canonical graph, policy, workload, tool, provider and runtime bindings. A checksum stored beside a file detects corruption. Only an independently held digest anchors the review. This search has no installer, final-set access or activation rights.
+
+### Local proposal experiment
+
+Use the prerequisites from [the paired pilot](#run-a-paired-pilot). The supplied command is a one-generation, non-promotable pilot. Use a new private directory on a local filesystem for each intentional experiment. Run from the repository root.
+
+```sh
+app=/absolute/path/to/publish/RetroDownfall.Arcanum.Cli
+out=$(mktemp -d)
+dotnet test tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj \
+  --filter 'FullyQualifiedName~MetamagicQualificationEndpointTests|FullyQualifiedName~MetamagicSearchTests' \
+  --logger 'trx;LogFileName=search.trx' --results-directory "$out"
+python3.14 -B scripts/qualify_metamagic_checks.py --executable "$app" > "$out/checks.json"
+python3.14 -B scripts/search_metamagic.py --live --proposer model --state "$out/model" \
+  --executable "$app" --checks "$out/checks.json" --trx "$out/search.trx"
+python3.14 -B scripts/search_metamagic.py --inspect --state "$out/model"
+```
+
+Check each command's status. The model path uses the configured local fast model through an isolated, stateless Wizard request. At the provider boundary the proxy verifies the authorized message suffix, constructs a tool-free request from only those messages and fixed settings, and limits the reply to one enumerated JSON choice or abstention. The capabilities describe conditional native reading and whether retrieval is enabled. No concrete arguments, file contents or answers are supplied. A rejected choice or abstention dispatches no actor work. A separate `--proposer fixture` run with its own `--state` evaluates all valid options on the real local actor. It is never an automatic fallback. Both modes charge physical work and use fresh disposable profiles. Only the literal ordered reads are eligible to cross the search proxy. Inspect the report even on exit zero. In particular `noSelection` is expected for a pilot.
+
+### Stop and recovery
+
+The experiment runs in the foreground as a repository tool. Ctrl+C stops the owner. The [receipt writer](../scripts/metamagic_receipt.py) exclusively creates a private directory and syncs its parent before a possible send. An advisory lock excludes concurrent owners. Directory identity fences admissions and publication. The owner writes the content-free report with owner-only permissions, syncs it and atomically renames it. Keep the state path stable. A completed retry returns the recorded result. A claimed directory without a committed report yields `reconciliationRequired`, even when interruption may have preceded the first send. Reconcile externally before starting any independent run. Never delete and recreate a spent path as a retry.
+
+No resumable prompt, answer, raw proposal, credential or protected checkpoint is stored here. Retain the sanitized report only for the experiment's review period. To erase the local report and any unpublished draft while retaining the spent directory, run the following against that experiment only. Delete separately exported reports under the same retention policy.
+
+```sh
+PYTHONPATH=scripts python3.14 -B -c 'import sys, pathlib, metamagic_receipt as r; r.erase(pathlib.Path(sys.argv[1]))' "$out/model"
+```
+
 ## Qualification and activation
 
 The selected candidate remains inactive for ordinary turns through final evaluation. Atomically reserve the sealed workload for the exact finalist and protocol before the first final dispatch. Only one owner can acquire it. Record exposure durably before sending any task. Concurrent or interrupted attempts cannot reuse an exposed workload as fresh. Apply the frozen paired protocol once. Preserve a failing or inconclusive outcome. Any adaptive retry requires a fresh sealed population. The installer or operator can always select ordinary Wizard for subsequent work.

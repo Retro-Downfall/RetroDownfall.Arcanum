@@ -17,6 +17,7 @@ using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Data;
 using RetroDownfall.Arcanum.Infrastructure.Repositories;
 using RetroDownfall.Arcanum.Tests.Fixtures;
+using RetroDownfall.Arcanum.Tests.Intelligence;
 using RetroDownfall.Arcanum.Tests.Support;
 
 namespace RetroDownfall.Arcanum.Tests.Api;
@@ -404,6 +405,37 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.DoesNotContain(run.Entries, EntryIsTool);
     }
 
+    [SkippableFact]
+    public async Task Search_compacts_only_later_context_and_reuses_the_confirmed_action()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        foreach (string mode in new[] { "baseline", "context", "guarded", "combined" })
+        {
+            var run = await RunAsync(mode, true, marker, scenario: "ranked");
+
+            AssertSuccessful(run, marker, mode is "combined" or "guarded" ? 2 : 3);
+
+            // The fixture charges 13 extra input tokens for each transmission of the optional chunk.
+            int repeated = mode is "baseline" or "guarded" ? run.Requests.Count : 1;
+
+            Assert.Equal(108 * run.Requests.Count + 13 * repeated, run.Usage!.TotalTokens);
+
+            Assert.Contains("HighestRankedChunk", run.Requests[0].Body);
+
+            Assert.Contains("OptionalSecondChunk", run.Requests[0].Body);
+
+            foreach (var later in run.Requests.Skip(1))
+            {
+                Assert.Contains("HighestRankedChunk", later.Body);
+
+                Assert.Equal(mode is "baseline" or "guarded", later.Body.Contains("OptionalSecondChunk", StringComparison.Ordinal));
+            }
+        }
+    }
+
     private static void AssertSuccessful(RunObservation run, string marker, int requests)
     {
         Assert.Null(run.Error);
@@ -443,7 +475,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         CancellationToken ct = deadline.Token;
 
-        using ScriptedTransport provider = new(mode is not null && scenario is null or "revoked", predecessorEndLine, proposalFault, scenario);
+        using ScriptedTransport provider = new(mode is not null && scenario is null or "revoked" or "ranked", predecessorEndLine, proposalFault, scenario);
 
         await using ArcanumWebApplicationFactory factory = new();
 
@@ -452,6 +484,14 @@ public sealed class MetamagicQualificationEndpointTests
         factory.SettingsOverride = settings => settings with
         {
             DefaultModel = Model,
+            Integrations = settings.Integrations with
+            {
+                Embeddings = settings.Integrations.Embeddings with
+                {
+                    Provider = "metamagic-fixture",
+                    Model = "fixture-embed",
+                },
+            },
             Providers = [new ProviderSettings
             {
                 Name = "metamagic-fixture",
@@ -469,7 +509,8 @@ public sealed class MetamagicQualificationEndpointTests
                 Reasoning = false,
                 WorkspaceChecks = false,
                 LongRest = false,
-                Embeddings = false,
+                Embeddings = scenario == "ranked",
+                CodebaseRetrieval = scenario == "ranked",
                 Scrying = false,
                 CampaignRollups = false,
             },
@@ -477,6 +518,8 @@ public sealed class MetamagicQualificationEndpointTests
 
         factory.ServiceOverrides = services =>
         {
+            if (scenario == "ranked") WizardIntelligenceProviderTests.AddRankedSearchFixtures(services);
+
             services.RemoveAll<IArcanumIntelligenceProvider>();
             services.AddScoped<IArcanumIntelligenceProvider>(sp => sp.GetRequiredService<WizardIntelligenceProvider>());
             services.AddHttpClient("OpenAiCompatibleProvider").ConfigurePrimaryHttpMessageHandler(() => provider);
@@ -517,6 +560,8 @@ public sealed class MetamagicQualificationEndpointTests
         }
 
         using HttpClient client = factory.CreateAuthenticatedClient();
+
+        if (scenario == "ranked") await WizardIntelligenceProviderTests.SeedRankedSearchFixturesAsync(factory.Services, workspace);
 
         using HttpResponseMessage created = await client.PostAsync("/api/sessions", JsonContent.Create(
             new CreateSessionRequest(null, "Guarded native read"), ArcanumJsonContext.Default.CreateSessionRequest), ct);
@@ -972,6 +1017,8 @@ public sealed class MetamagicQualificationEndpointTests
                 + "data: [DONE]\n\n";
         }
 
+        private int PromptCost => scenario == "ranked" && Requests[^1].Body.Contains("OptionalSecondChunk", StringComparison.Ordinal) ? 114 : 101;
+
         private string Reply(JsonObject output, string? finish, bool streaming) => new JsonObject
         {
             ["id"] = $"metamagic-reply-{Requests.Count}",
@@ -979,9 +1026,9 @@ public sealed class MetamagicQualificationEndpointTests
             ["created"] = 0,
             ["usage"] = finish is null ? null : new JsonObject
             {
-                ["prompt_tokens"] = 101,
+                ["prompt_tokens"] = PromptCost,
                 ["completion_tokens"] = 7,
-                ["total_tokens"] = 108,
+                ["total_tokens"] = PromptCost + 7,
             },
             ["model"] = Model,
             ["choices"] = new JsonArray(new JsonObject

@@ -7739,6 +7739,32 @@ public sealed partial class WizardIntelligenceProviderTests : IAsyncLifetime
         return new ArcanumDbContext(options, new UnusedSecretStore(), new UnusedPassphraseSource());
     }
 
+    internal static void AddRankedSearchFixtures(IServiceCollection services)
+    {
+        services.AddSingleton<IWeaveService>(new FakeRagWeaveService());
+
+        services.AddSingleton<IWorkspaceIndexingService>(new FakeRagWorkspaceIndexingService());
+
+        services.AddSingleton<IDivinationService>(new FakeRagDivinationService
+        {
+            Results = [
+                new DivinationResult("first", 0.99f, EmptyDivinationMetadata),
+                new DivinationResult("second", 0.97f, EmptyDivinationMetadata),
+            ],
+        });
+    }
+
+    internal static async Task SeedRankedSearchFixturesAsync(IServiceProvider services, string workspace)
+    {
+        await using var scope = services.CreateAsyncScope();
+
+        var db = scope.ServiceProvider.GetRequiredService<ArcanumDbContext>();
+
+        await SeedWorkspaceFileChunkAsync(db, workspace, "first.cs", "first", "HighestRankedChunk");
+
+        await SeedWorkspaceFileChunkAsync(db, workspace, "second.cs", "second", "OptionalSecondChunk");
+    }
+
     private static async Task SeedWorkspaceFileChunkAsync(
         ArcanumDbContext db,
         string workspacePath,

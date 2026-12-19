@@ -245,10 +245,16 @@ def compare(ref, cand, before, after, rule, rules, alpha):
 def evaluate(plan, pin, observations, *, invariants=None, experiment_usd=None, grading_usd=None):
     rows = list(observations)
     validate(plan, pin, rows)
+    return score_validated(plan, pin, rows, invariants, experiment_usd, grading_usd)
+
+
+def score_validated(plan, pin, rows, invariants, experiment_usd, grading_usd, *, comparisons=1):
+    """Score an already validated six-arm block, with a predeclared multiplicity penalty."""
+    require(count(comparisons) and comparisons > 0, "comparisons")
     rules = policy()
     tasks = {t["id"]: t for t in plan["tasks"]}
     strata = sorted({t["stratum"] for t in tasks.values()})
-    alpha = (1-rules["confidence"]) / (4 * (1+len(strata)))
+    alpha = (1-rules["confidence"]) / (4 * comparisons * (1+len(strata)))
     reasons = set()
     statuses = set()
 
