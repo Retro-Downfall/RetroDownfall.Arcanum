@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager
 import hashlib
+import secrets
 import http.client
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,7 +17,7 @@ import tempfile
 import threading
 from urllib.parse import urlencode
 
-from qualify_metamagic import (api, binary_digest, confirm_omission, CONTENT_LIMIT, GUID, installed_host,
+from qualify_metamagic import (api, binary_digest, confirm_callbacks, CONTENT_LIMIT, GUID, installed_host,
                                payload, QualificationError, require, reserve_host_port, write_configuration)
 
 MODEL = "metamagic-check-fixture"
@@ -200,8 +201,9 @@ def run(args, mode, case, record):
         thread = threading.Thread(target=actor.serve_forever, daemon=True)
         thread.start()
         try:
+            witness, identity_context = secrets.token_bytes(32), {}
             with restored_fixture(workspace, case) as sdk, installed_host(
-                    args, base, profile, workspace, port, mode) as (key, meta):
+                    args, base, profile, workspace, port, mode, witness=witness) as (key, meta):
                 record.update(sdk=sdk, rid=meta["runtimeIdentifier"], nativeAot=meta["nativeAot"])
                 session = payload(port, "/api/sessions", 10, {"title": "Build qualification"}, key)["id"]
                 request = {"prompt": "Build CheckedTests.csproj in Release and test the same project after success.",
@@ -212,7 +214,7 @@ def run(args, mode, case, record):
                     record["stoppedAndCleaned"] = True
                     return
                 start = time.monotonic()
-                status, _, body = api(port, "/api/intelligence/ping-stream", 240, "POST", json.dumps(request).encode(), key)
+                status, _, body = api(port, "/api/intelligence/ping-stream", 240, "POST", json.dumps(request).encode(), key, identity=identity_context)
                 record["turnMilliseconds"] = round(1000 * (time.monotonic() - start))
                 require(actor.error is None, actor.error)
                 frames = [json.loads(line) for line in body.splitlines() if line]
@@ -248,8 +250,12 @@ def run(args, mode, case, record):
                             and invocation["toolCallId"] == call["callId"] and outcome["role"].lower() == "system"
                             and outcome["id"] == receipt["resultEntryId"], "receiptBinding")
                     result_ids.append(receipt["resultEntryId"])
-                record["omissions"] = confirm_omission(port, key, session,
-                    "guarded" if mode == "build-test" and len(expected) == 2 else "baseline", result_ids)
+                completed = [f["providerCall"] for f in frames if (f.get("providerCall") or {}).get("phase") == "completed"]
+                links, _ = confirm_callbacks(port, key, session, mode, result_ids,
+                    witness=witness, work=identity_context["work"], calls=[call["callId"] for call in calls],
+                    sends=actor.sends, author=hashlib.sha256(completed[0]["modelCallId"].encode()).hexdigest()
+                    if completed else None, optional=case == "build-fail")
+                record["omissions"] = len(links)
                 require(not list(base.glob("arcanum-workspace-check-*")), "runCleanup")
                 if case == "build-fail":
                     build, = runs

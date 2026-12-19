@@ -3645,6 +3645,10 @@ public sealed partial class WizardIntelligenceProvider(
 
                 MetamagicAttempt.Callback? scheduledAction = null;
 
+                string? metamagicAuthor = null;
+
+                string? metamagicMiss = null;
+
                 inferenceError = null;
 
                 inferenceTypedError = null;
@@ -3675,9 +3679,17 @@ public sealed partial class WizardIntelligenceProvider(
 
                     if (hostAction is not null) InferenceWorkAttempt.ThrowIfDispatchCancelled(inferenceToken);
 
+                    var continuation = metamagic is not null && streamToolRoundCount > 0
+                        ? new MetamagicContinuation(logger, workAttempt!.Work.Metamagic!.WitnessKey, workAttempt,
+                            metamagic.Revision, metamagicAuthor, streamToolRoundCount, hostAction,
+                            metamagicMiss ?? metamagic.FallbackReason)
+                        : null;
+
                     if (metamagic is not null && streamToolRoundCount > 0 && !await workAttempt!.Work.Metamagic!.IsValidAsync(
                         lease, metamagicInspector, settings.Value, inferenceToken).ConfigureAwait(false))
                     {
+                        if (hostAction is not null) continuation?.Retire(logger, "authorityChanged");
+
                         hostAction = null;
 
                         metamagic = null;
@@ -3695,6 +3707,8 @@ public sealed partial class WizardIntelligenceProvider(
                     }
                     else
                     {
+                        if (hostAction is not null) continuation?.Retire(logger, "inputChanged");
+
                         hostAction = null;
 
                         metamagic?.Prepare(streamMaterializationLedger, streamToolRoundCount);
@@ -3893,6 +3907,8 @@ public sealed partial class WizardIntelligenceProvider(
                             {
                                 ModelCallResult bufferedCall = modelCall.Value;
 
+                                metamagicAuthor = bufferedCall.ModelCallId;
+
                                 if (bufferedCall.ContextBreakdown is { } bufferedBreakdown)
                                 {
                                     contextBreakdownsByCall[bufferedCall.ModelCallId] = bufferedBreakdown;
@@ -4072,6 +4088,8 @@ public sealed partial class WizardIntelligenceProvider(
                                         if (progressUpdate.Progress.Phase == ProviderCallPhase.Completed)
                                         {
                                             completedProviderCall = progressUpdate.Progress;
+
+                                            metamagicAuthor = completedProviderCall.ModelCallId;
                                         }
                                         else
                                         {
@@ -4363,6 +4381,9 @@ public sealed partial class WizardIntelligenceProvider(
 
                         if (proposal.IsFailure)
                         {
+                            logger.LogInformation("Metamagic proposal rejected for Work {WorkId} attempt {AttemptId}",
+                                workAttempt!.Work.Id, workAttempt.Id);
+
                             inferenceTypedError = proposal.Error;
 
                             inferenceError = proposal.Error.Message;
@@ -4971,12 +4992,12 @@ public sealed partial class WizardIntelligenceProvider(
                         repeatedRound,
                         covenantScope?.Protection is not null || covenantScope?.DerivedSensitivity?.Level is ContentSensitivity.CovenantDerived);
 
-                    if (hostAction is not null && (confirmedRead?.ReceiptId ?? confirmedCheck?.Receipt) is { } successor && workAttempt is not null)
+                    if (hostAction is not null)
                     {
-                        logger.LogInformation(
-                            "Metamagic omitted a Wizard continuation for Work {WorkId}, attempt {AttemptId}, decision {DecisionId}, predecessor {PredecessorReceiptId}, successor {SuccessorReceiptId}. Revision {RevisionDigest}.",
-                            workAttempt.Work.Id, workAttempt.Id, hostAction.Decision.Id, hostAction.PredecessorReceipt,
-                            successor, metamagic!.Revision);
+                        if ((confirmedRead?.ReceiptId ?? confirmedCheck?.Receipt) is { } successor)
+                            continuation?.Confirm(logger, successor);
+                        else
+                            continuation?.Retire(logger, "unconfirmed");
                     }
 
                     if (repeatedRound && !offeredGuidance)
@@ -5023,6 +5044,8 @@ public sealed partial class WizardIntelligenceProvider(
                     scheduledAction = metamagic?.Settle(streamToolRoundCount - 1, confirmedRead,
                         !repeatedRound && !offeredGuidance && roundCompletedSuccessfully && workAttempt is { WasSteered: false },
                         confirmedCheck);
+
+                    metamagicMiss = deferredAction is not null && scheduledAction is null ? "guardMiss" : null;
                 }
 
                 if (streamOuterRestart)

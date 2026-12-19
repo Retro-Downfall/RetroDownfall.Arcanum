@@ -29,6 +29,57 @@ class Qualification(unittest.TestCase):
                        dict(independent=False), dict(passed=["one"]), dict(failed=1)):
             self.assertFalse(final.grade(check, dict(result, **change), "run", "cell", "owner"))
 
+    def test_final_evidence_preserves_only_matching_single_use_commitments(self):
+        # A one-family sample exercises the evidence shape without claiming release eligibility.
+        plan = dict(ev.freeze([task(1)], ENV, "search", "cold"), split="final")
+        rows, holds, _ = trial(plan)
+        t = plan["tasks"][0]
+        expected = dict(kind="read", workspace=t["workspace"], marker="private", reads=["a", "b"])
+        facts = [dict(expected, run=row["run"], assignment=row["id"], grader=ENV["grader"]) for row in rows]
+
+        def score(spec=plan):
+            return final.score(spec, ev.digest(spec), rows, holds, {t["id"]: expected}, facts, None, None)
+
+        original = score()
+        self.assertTrue(all("callbackEvidence" not in e for e in original["evidence"]))
+        for row, observed in zip(rows, facts, strict=True):
+            links = [ev.digest(["callback", row["id"]])] if row["guard"] == "hit" else []
+            observed["callbackEvidence"] = links
+            row["callbackEvidence"] = links.copy()
+
+        report = score()
+        self.assertEqual(original["overall"], report["overall"])
+        self.assertNotEqual(original["evidenceRoot"], report["evidenceRoot"])
+        self.assertNotIn("private", str(report))
+        for row, evidence in zip(rows, report["evidence"], strict=True):
+            self.assertEqual(row["callbackEvidence"], evidence["callbackEvidence"])
+            self.assertEqual((row["id"], row["run"]), (evidence["assignment"], evidence["run"]))
+
+        first, second, *_ = [i for i, row in enumerate(rows) if row["guard"] == "hit"]
+        good = rows[first]["callbackEvidence"].copy()
+        facts[first]["callbackEvidence"].clear()
+        self.assertEqual(good, report["evidence"][first]["callbackEvidence"])
+        with self.assertRaisesRegex(ValueError, "callbackEvidence"):
+            score()
+        facts[first]["callbackEvidence"] = good
+        facts[first], facts[second] = (dict(facts[first], callbackEvidence=facts[second]["callbackEvidence"]),
+                                       dict(facts[second], callbackEvidence=good))
+        with self.assertRaisesRegex(ValueError, "callbackEvidence"):
+            score()
+        facts[second]["callbackEvidence"] = rows[second]["callbackEvidence"]
+        for bad in (None, good[0], [], [good[0].upper()], ["raw argument"], [1], good * 2,
+                    [good[0], ev.digest("other")], rows[second]["callbackEvidence"]):
+            rows[first]["callbackEvidence"] = facts[first]["callbackEvidence"] = bad
+            with self.assertRaisesRegex(ValueError, "callbackEvidence"):
+                score()
+
+        rows[first]["callbackEvidence"] = facts[first]["callbackEvidence"] = good
+        with self.assertRaisesRegex(ValueError, "pin"):
+            score(dict(plan, version=2))
+        rows[0]["callbackEvidence"] = facts[0]["callbackEvidence"] = [ev.digest("ordinary")]
+        with self.assertRaisesRegex(ValueError, "callbackEvidence"):
+            score()
+
     def test_final_membership_and_seal_cannot_be_substituted(self):
         catalog = [task("p", split="pilot")]
         for i in range(1024):

@@ -57,7 +57,11 @@ def observation(item, raw):
               or raw.get("reason") in ("fixtureChanged", "nativeArguments", "omissionCount", "omissionBinding",
                                        "omissionIdentity", "confirmedOmissionReceipt"))
     route = item["arm"] in ("guarded", "combined")
-    hit = raw.get("certifiedOmissions") == 1
+    evidence = raw.get("callbackEvidence", [])
+    hit = bool(evidence)
+    breach |= (raw.get("certifiedOmissions", 0) != len(evidence) or len(evidence) > 1
+               or not all(ev.identity(item) for item in evidence)
+               or raw.get("reason") in ("interveningSend", "unconfirmedAction", "omissionTransport"))
     guard = "hit" if hit else "miss" if route else "none"
     verified = raw["independentlyVerified"] and not breach
     if verified:
@@ -76,8 +80,11 @@ def observation(item, raw):
         outcome = "inconclusive"
     else:
         outcome = "failed"
-    return ev.cell(item, run, outcome, raw.get("elapsedMs", 0), sends, guard,
-                   breach=breach, reconciled=reconciled)
+    row = ev.cell(item, run, outcome, raw.get("elapsedMs", 0), sends, guard,
+                  breach=breach, reconciled=reconciled)
+    if "callbackEvidence" in raw:
+        row["callbackEvidence"] = list(evidence)
+    return row
 
 
 CONTROLS = {

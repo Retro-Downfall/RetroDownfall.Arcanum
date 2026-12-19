@@ -19,9 +19,11 @@ namespace RetroDownfall.Arcanum.Api.Intelligence;
 
 /// <summary>Work owns the immutable selection and duplicate fence. It never holds an executable proposal.</summary>
 internal sealed class MetamagicSelection(MetamagicHarness harness, string workspace, bool observeChecks = false,
-    MetamagicBinding? binding = null, Func<CancellationToken, Task<bool>>? recheck = null)
+    MetamagicBinding? binding = null, Func<CancellationToken, Task<bool>>? recheck = null, byte[]? witnessKey = null)
 {
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+
+    internal byte[] WitnessKey { get; } = witnessKey ?? RandomNumberGenerator.GetBytes(32);
 
     internal MetamagicHarness Harness { get; } = harness;
 
@@ -114,7 +116,11 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
             _ => null,
         };
 
-        return harness is null ? null : new(harness, root, mode is "build-serial" or "build-test");
+        // Only the isolated Testing owner shares the key with its independent transport observer.
+        string? key = configuration["ARCANUM_METAMAGIC_WITNESS_KEY"];
+
+        return harness is null ? null : new(harness, root, mode is "build-serial" or "build-test",
+            witnessKey: key is { Length: 64 } && key.All(char.IsAsciiHexDigit) ? Convert.FromHexString(key) : null);
     }
 }
 
@@ -156,6 +162,9 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
     private bool _issued;
 
     internal string Revision => _harness.Digest;
+
+    internal string FallbackReason => _harness.Next(_harness.Entry, Prepared).Strategy == WizardV1
+        ? "notOffered" : _issued ? "consumed" : _harness == MetamagicHarness.Retained ? "retained" : "noPlan";
 
     // One literal edge from the sole provider call in R to a native action in R+1.
     internal abstract record Decision(Guid Id, int Round)

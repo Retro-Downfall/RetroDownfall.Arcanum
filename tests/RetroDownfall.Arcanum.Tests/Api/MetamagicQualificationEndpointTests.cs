@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using RetroDownfall.Arcanum.Api.Intelligence;
 using RetroDownfall.Arcanum.Api.Security;
 using RetroDownfall.Arcanum.Api.Serialization;
@@ -516,8 +517,14 @@ public sealed class MetamagicQualificationEndpointTests
             },
         };
 
+        var observer = new CapturedLogProvider();
+
         factory.ServiceOverrides = services =>
         {
+            services.RemoveAll<ILoggerFactory>();
+
+            services.AddSingleton<ILoggerFactory>(_ => new LoggerFactory([observer]));
+
             if (scenario == "ranked") WizardIntelligenceProviderTests.AddRankedSearchFixtures(services);
 
             services.RemoveAll<IArcanumIntelligenceProvider>();
@@ -760,6 +767,49 @@ public sealed class MetamagicQualificationEndpointTests
             ArcanumJsonContext.Default.ApiResponseEntryDtoArray, ct);
 
         Assert.True(entries!.IsSuccess);
+
+        string[] callbacks = observer.Entries.Select(e => e.Message)
+            .Where(m => m.StartsWith("Metamagic callback ", StringComparison.Ordinal)).ToArray();
+
+        Assert.All(callbacks, line =>
+        {
+            Assert.DoesNotContain(marker, line);
+
+            Assert.DoesNotContain(ReadyPath, line);
+
+            Assert.DoesNotContain(ResultPath, line);
+        });
+
+        if (mode is null) Assert.Empty(callbacks);
+
+        if (scenario == "multi" || mode == "retained")
+        {
+            Assert.DoesNotContain(callbacks, line => line.Contains(" confirmed ", StringComparison.Ordinal));
+        }
+
+        if (mode == "guarded" && confirmation?.Action == BoundaryAction.LoseSuccessor)
+        {
+            Assert.Single(callbacks);
+
+            Assert.Contains(" register ", callbacks[0]);
+        }
+
+        if (mode is "guarded" or "combined" && writeReady && writeResult && predecessorEndLine == 1
+            && scenario is null or "ranked" && !capPredecessor && proposalFault is null && confirmation is null
+            && entries.Data!.Any(e => e.Content == marker))
+        {
+            Assert.Equal(3, callbacks.Length);
+
+            Assert.Contains(" register ", callbacks[0]);
+
+            Assert.Contains(" confirmed ", callbacks[1]);
+
+            Assert.Contains(" fallback ", callbacks[2]);
+
+            Assert.Equal(callbacks[0].Split(' ')[2], callbacks[1].Split(' ')[2]);
+
+            Assert.NotEqual(callbacks[0].Split(' ')[2], callbacks[2].Split(' ')[2]);
+        }
 
         return new(answer, entries.Data!, provider.Requests.ToArray(), provider.AdvertisedProposal, error, continuations, usage, finishReason);
     }

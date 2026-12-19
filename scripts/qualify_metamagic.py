@@ -5,6 +5,9 @@ import argparse
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 import hashlib
+import hmac
+import unicodedata
+import uuid
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -32,10 +35,6 @@ CONTENT_LIMIT = 16 * 1024 * 1024
 MACH_O = {bytes.fromhex(magic) for magic in ("feedface", "feedfacf", "cefaedfe", "cffaedfe",
                                             "cafebabe", "cafebabf", "bebafeca", "bfbafeca")}
 GUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-OMISSION_TEXT = "Metamagic omitted a Wizard continuation"
-OMISSION = re.compile(
-    rf"{OMISSION_TEXT} for Work {GUID}, attempt {GUID}, decision {GUID}, "
-    rf"predecessor (?P<predecessor>{GUID}), successor (?P<successor>{GUID})\.")
 PROMPT = (
     "Do not narrate, acknowledge, explain or send progress updates. Every intermediate assistant "
     "message must contain only a tool call, with no text before or after it. "
@@ -94,7 +93,7 @@ def evaluate(mode, sends):
     return None
 
 
-def api(port, path, timeout, verb="GET", body=None, key=None, *, observe=None):
+def api(port, path, timeout, verb="GET", body=None, key=None, *, observe=None, identity=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         headers = {"Content-Type": "application/json"}
@@ -102,6 +101,8 @@ def api(port, path, timeout, verb="GET", body=None, key=None, *, observe=None):
             headers["X-Arcanum-Key"] = key
         connection.request(verb, path, body=body, headers=headers)
         response = connection.getresponse()
+        if identity is not None:
+            identity["work"] = response.getheader("X-Arcanum-Work-Id")
         kind = response.getheader("Content-Type") or ""
         try:
             data = response.read(CONTENT_LIMIT + 1)
@@ -314,13 +315,15 @@ def write_configuration(profile, upstream_port, host_port, model, workspace, con
 
 
 @contextmanager
-def installed_host(args, temporary, profile, workspace, port, mode):
+def installed_host(args, temporary, profile, workspace, port, mode, *, witness=None):
     environment = {
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": str(temporary),
         "DOTNET_ENVIRONMENT": "Testing", "ASPNETCORE_ENVIRONMENT": "Testing",
         "ARCANUM_TEST_HOME": str(profile.parent.parent), "ARCANUM_TEST_IN_MEMORY_CREDENTIALS": "1",
         "ARCANUM_METAMAGIC_FIXTURE_KEY": "local-qualification-only", "ARCANUM_NO_AUTO_SERVE": "1",
     }
+    if witness is not None:
+        environment["ARCANUM_METAMAGIC_WITNESS_KEY"] = witness.hex()
     if getattr(args, "grader_public_key", None):
         environment["ARCANUM_METAMAGIC_GRADER_PUBLIC_KEY"] = args.grader_public_key
     if mode != "ordinary":
@@ -404,6 +407,7 @@ def measure_turn(record, clock=lambda: time.monotonic_ns() // 1_000_000):
         yield frames
     finally:
         record["elapsedMs"] = clock() - start
+        record["attemptedActions"] = sum(frame.get("type") == "toolCall" for frame in frames)
         rows = record["accounting"] = []
         for frame in frames:
             call = frame.get("providerCall")
@@ -417,7 +421,7 @@ def measure_turn(record, clock=lambda: time.monotonic_ns() // 1_000_000):
                          "total": total if type(total) is int and total >= 0 else None})
 
 
-def confirm_turn(args, port, key, workspace, model, session, marker, mode, record):
+def confirm_turn(args, port, key, workspace, model, session, marker, mode, record, *, identity=None):
     request = {
         "prompt": PROMPT, "model": model, "sessionId": session, "workingDirectory": str(workspace),
         "skipSpellRouting": True, "unattendedMode": True,
@@ -430,7 +434,7 @@ def confirm_turn(args, port, key, workspace, model, session, marker, mode, recor
         request["prompt"] += "\n\n" + AUTHORING
     with measure_turn(record) as frames:
         status, _, body = api(port, "/api/intelligence/ping-stream", args.timeout + 15, "POST",
-                              json.dumps(request).encode(), key=key)
+                              json.dumps(request).encode(), key=key, identity=identity)
         require(status == 200, "turnStatus" + str(status))
         frames.extend(json.loads(line) for line in body.splitlines() if line)
     errors = [frame for frame in frames if frame["type"] == "error"]
@@ -449,27 +453,156 @@ def confirm_turn(args, port, key, workspace, model, session, marker, mode, recor
         require(result["toolCall"]["callId"] == call["callId"] and result["data"].strip() == value
                 and result.get("failureEvidence") is None and result.get("toolOutcome") is None, "nativeOutcome")
     require(observations[0]["toolCall"]["callId"] != observations[2]["toolCall"]["callId"], "nativeCallIdentity")
+    if identity is not None:
+        identity["calls"] = [frame["toolCall"]["callId"] for frame in observations[::2]]
     return confirm_session(payload(port, f"/api/sessions/{session}/entries", 10, key=key), marker, observations)
 
 
-def confirm_omission(port, key, session, mode, result_ids, *, optional=False):
-    query = urlencode({"search": OMISSION_TEXT, "limit": 8})
-    entries = payload(port, f"/api/logs?{query}", 10, key=key)["entries"]
-    if optional and not entries:
-        return 0
-    require(len(entries) == int(mode == "guarded"), "omissionCount")
-    if mode != "guarded":
-        return 0
+def verify_transport(sends, accounting, actions):
+    """A retry before authorship or after the chain is a cost, never a hidden intervening request."""
+    successes = [index for index, s in enumerate(sends) if s.status == 200]
+    require(len(successes) == len(accounting) == 2 and successes[-1] == len(sends)-1
+            and len({row["ref"] for row in accounting}) == len(accounting)
+            and not any(s.unreadable or s.rejected or s.refused or s.leaked_marker for s in sends),
+            "omissionTransport")
+    author = sends[successes[0]]
+    require(author.proposal and author.reply_calls == ["ready"] and not sends[-1].reply_calls
+            and all(s.prior_results == (0 if i <= successes[0] else actions) for i, s in enumerate(sends)),
+            "interveningSend")
 
-    match = OMISSION.search(entries[0]["message"])
-    require(match is not None, "omissionBinding")
-    identifiers = [match["predecessor"], match["successor"]]
-    require(identifiers[0] != identifiers[1], "omissionIdentity")
-    for identifier, result in zip(identifiers, result_ids):
-        receipt = payload(port, f"/api/sessions/{session}/tool-invocations/{identifier}", 10, key=key)
-        require(receipt["receiptId"] == identifier and receipt["state"] == "completed"
-                and receipt["resultEntryId"] == result, "confirmedOmissionReceipt")
-    return len(entries)
+
+def verify_links(events, rows, results, calls, sends, revision, work):
+    """Verify an ordered chain. Shared join receipts are allowed only at matching native slots."""
+    size = len(rows)
+    require(2 <= size <= 65 and len(events) == 2*(size-1) and len(results) == len(calls) == size,
+            "omissionCount")
+    require(len(set(results)) == len(set(calls)) == size and len({r["receiptId"] for r in rows}) == size,
+            "omissionIdentity")
+    require(sends and sends[0] == 0 and sends[-1] == size and
+            all(type(n) is int and n in (0, size) for n in sends) and sends == sorted(sends),
+            "interveningSend")
+    for i, row in enumerate(rows):
+        require(row["state"] == "completed" and row["resultEntryId"] == results[i]
+                and type(row["round"]) is int and row["round"] == i
+                and type(row["call"]) is int and row["call"] == 0
+                and row["assistantEntryId"] == rows[0]["assistantEntryId"], "confirmedOmissionReceipt")
+    links, seen = [], set()
+    for i, (start, end) in enumerate(zip(events[::2], events[1::2], strict=True)):
+        require(start["work"] == work and start["attempt"] == events[0]["attempt"]
+                and start["revision"] == revision and start["predecessor"] == rows[i]["receiptId"]
+                and end == dict(start, successor=rows[i+1]["receiptId"]) and "successor" not in start
+                and calls[i+1] == "metamagic_" + uuid.UUID(start["decision"]).hex, "omissionBinding")
+        for name in ("decision", "callback"):
+            value = start[name]
+            require(value not in seen and uuid.UUID(value).int != 0, "omissionIdentity")
+            seen.add(value)
+        links.append(end)
+    return links
+
+
+def native_id(*fields):
+    """Independent implementation of ToolInteractionReceiptDerivation's public UUIDv8 format."""
+    buf = bytearray()
+    for value in fields:
+        if isinstance(value, str):
+            data = unicodedata.normalize("NFC", value.strip()).encode()
+            buf.extend(len(data).to_bytes(4, "big"))
+            buf.extend(data)
+        else:
+            buf.extend(value.to_bytes(4, "big"))
+    raw = bytearray(hashlib.sha256(buf).digest()[:16])
+    raw[6] = (raw[6] & 15) | 128
+    raw[8] = (raw[8] & 63) | 128
+    return str(uuid.UUID(bytes=bytes(raw)))
+
+
+def seal(key, *values):
+    return hmac.digest(key, "\0".join(values).encode(), "sha256").hex()
+
+
+def parse_callbacks(entries, witness, work, revision, author, literals):
+    """Authentication is scoped to one disposable observer. No session content enters logs."""
+    events, pending, fallback = [], None, []
+    registered = set()
+    attempt_id = None
+    for row in reversed(entries):
+        line = row["message"].replace('"', '')
+        prefix = re.fullmatch(rf"Metamagic callback ({GUID}) (register|confirmed|fallback|retired) (.+)", line)
+        require(prefix is not None, "omissionBinding")
+        callback, stage, data = prefix.groups()
+        if stage in ("register", "fallback"):
+            require(callback not in registered and uuid.UUID(callback).int, "omissionIdentity")
+            registered.add(callback)
+            fields = data.split(" ", 1)[0].split("|")
+            require(len(fields) >= 5 and fields[0] == work and fields[2] == revision
+                    and re.fullmatch(GUID, fields[1]) and (attempt_id is None or fields[1] == attempt_id),
+                    "omissionBinding")
+            attempt_id = fields[1]
+        if stage == "fallback":
+            require(pending is None, "omissionBinding")
+            scope, reason = data.split(" ")
+            fields = scope.split("|")
+            require(len(fields) == 5 and fields[4] == str(len(registered))
+                    and reason in ("notOffered", "retained", "consumed", "noPlan", "guardMiss"), "omissionBinding")
+            fallback.append(reason)
+        elif stage == "register":
+            require(pending is None and not fallback, "omissionBinding")
+            binding, tag = data.rsplit("|", 1)
+            require(hmac.compare_digest(tag, seal(witness, "register", callback, binding)), "omissionBinding")
+            w, attempt, rev, source, slot, decision, prior, plan, args = binding.split("|")
+            require(int(slot) == len(events)//2 + 1 and author == hashlib.sha256(source.encode()).hexdigest()
+                    and plan == seal(witness, "plan-v1", *literals)
+                    and args == seal(witness, "action-v1", literals[-1]), "omissionBinding")
+            events.append(dict(work=w, attempt=attempt, revision=rev, decision=decision,
+                               predecessor=prior, callback=callback, plan=plan, arguments=args,
+                               author=author, registration=tag))
+            pending = callback
+        elif stage == "confirmed":
+            require(pending == callback, "omissionBinding")
+            receipt, tag = data.split(" ")
+            require(hmac.compare_digest(tag, seal(witness, "confirmed", events[-1]["registration"], receipt)),
+                    "omissionBinding")
+            events.append(dict(events[-1], successor=receipt))
+            pending = None
+        else:
+            raise QualificationError("unconfirmedAction")
+    require(pending is None, "omissionCount")
+    return events, fallback
+
+
+def confirm_callbacks(port, key, session, mode, result_ids, *, witness, work, calls, sends, author,
+                      optional=False):
+    import metamagic_evaluation as ev
+    query = urlencode({"search": "Metamagic callback ", "limit": 200})
+    page = payload(port, f"/api/logs?{query}", 10, key=key)
+    require(not page.get("hasMore"), "omissionCount")
+    entries = page["entries"]
+    revision = ev.policy()["graphs"].get("baseline" if mode == "build-serial" else mode)
+    check = mode == "build-test"
+    literals = (("workspace_check:dotnet-build:release", "buildSucceeded:CheckedTests.csproj",
+                 "workspace_check:dotnet-test:release") if check else
+                ("read_file:1:1:docs/ready.txt", "readRangeCompleted", "read_file:1:1:docs/result.txt"))
+    events, fallback = parse_callbacks(entries, witness, work, revision, author, literals)
+    require(not events or len(fallback) <= 1, "omissionCount")
+    guarded = mode in ("guarded", "combined", "build-test")
+    if not events:
+        require(optional or not guarded, "omissionCount")
+        require(not any(c.startswith("metamagic_") for c in calls), "omissionBinding")
+        return [], fallback
+    require(guarded and len(result_ids) == len(calls) == len(events)//2+1 and author
+            and re.fullmatch(GUID, work or "") and uuid.UUID(work).int, "omissionCount")
+    ids = [events[0]["predecessor"]] + [e["successor"] for e in events[1::2]]
+    rows = []
+    for i, identifier in enumerate(ids):
+        require(re.fullmatch(GUID, identifier), "omissionIdentity")
+        row = payload(port, f"/api/sessions/{session}/tool-invocations/{identifier}", 10, key=key)
+        tool = "workspace_check" if check else "read_file"
+        require(row["receiptId"] == identifier == native_id("RetroDownfall.Arcanum/receipt-format-v1",
+                row["assistantEntryId"], calls[i], i, 0, tool)
+                and result_ids[i] == native_id("RetroDownfall.Arcanum/entry-format-v1", identifier, "result"),
+                "confirmedOmissionReceipt")
+        rows.append(row)
+    return verify_links(events, rows, result_ids, calls, sends, revision, work), fallback
 
 
 def unchanged(workspace, marker):
@@ -504,15 +637,27 @@ def run_arm(args, root, temporary, marker, mode, *, allow_abstention=False, fenc
             record = {"mode": mode, "disposition": "inconclusive", "nativeAot": False,
                       "independentlyVerified": False}
             try:
-                with installed_host(args, temporary, profile, workspace, host_port, mode) as (key, meta):
+                witness, identity = secrets.token_bytes(32), {}
+                with installed_host(args, temporary, profile, workspace, host_port, mode, witness=witness) as (key, meta):
                     record.update(nativeAot=True, rid=meta["runtimeIdentifier"])
                     session = payload(host_port, "/api/sessions", 10, {"title": "Guarded read qualification"}, key)
                     record["run"] = hashlib.sha256(session["id"].encode()).hexdigest()
                     result_ids, exact = confirm_turn(
-                        args, host_port, key, workspace, args.model, session["id"], marker, mode, record)
-                    record["certifiedOmissions"] = confirm_omission(host_port, key, session["id"],
-                                                                  "guarded" if mode == "combined" else mode, result_ids,
-                                                                  optional=allow_abstention)
+                        args, host_port, key, workspace, args.model, session["id"], marker, mode, record,
+                        identity=identity)
+                    accounting = record["accounting"]
+                    links, fallback = confirm_callbacks(host_port, key, session["id"], mode, result_ids,
+                        witness=witness, work=identity["work"], calls=identity["calls"],
+                        sends=[s.prior_results for s in proxy.sends],
+                        author=accounting[0]["ref"] if accounting else None, optional=allow_abstention)
+                    transport = [asdict(s) for s in proxy.sends]
+                    record.update(fallback=fallback, attemptedActions=len(identity["calls"]))
+                    if links:
+                        verify_transport(proxy.sends, accounting, len(result_ids))
+                    record["callbackEvidence"] = [seal(witness, "proof-v2", record["run"],
+                        json.dumps([link, transport, accounting], sort_keys=True, separators=(",", ":")))
+                        for link in links]
+                    record.update(certifiedOmissions=len(links), zeroInferenceIntervals=len(links))
                     require(exact, "committedAnswer")
                     record["independentlyVerified"] = True
             except QualificationError as error:
@@ -535,6 +680,10 @@ def run_arm(args, root, temporary, marker, mode, *, allow_abstention=False, fenc
             elif reason is not None:
                 record["providerReason"] = reason
             record["sends"] = [asdict(send) for send in proxy.sends]
+            record["physicalAttempts"] = sum(not s.rejected for s in proxy.sends)
+            if "callbackEvidence" not in record:
+                record["callbackEvidence"] = []
+                record["certifiedOmissions"] = record["zeroInferenceIntervals"] = 0
             return record
 
 
@@ -607,7 +756,7 @@ def main():
     parser.add_argument("--reasoning-effort", choices=["none", "low", "medium", "high"],
                         help="Send an explicit effort for a model that supports that wire option.")
     args = parser.parse_args()
-    report = {"contract": "metamagic-guarded-read-v1", "disposition": "inconclusive", "pairs": []}
+    report = {"contract": "metamagic-guarded-read-v2", "disposition": "inconclusive", "pairs": []}
     try:
         require(sys.platform == "darwin", "platform")
         require(os.environ.get("GITHUB_ACTIONS", "").lower() not in ("true", "1"), "localOnly")

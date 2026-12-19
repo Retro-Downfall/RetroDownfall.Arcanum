@@ -61,16 +61,25 @@ def _facts(item):
 
 
 def score(plan, pin, rows, holds, checks, facts, experiment_usd, grading_usd):
-    require(plan["split"] == "final" and digest(plan) == pin and plan["policy"] == digest(ev.policy()), "pin")
+    require(type(plan.get("version")) is int and plan["version"] == 1 and plan["split"] == "final" and
+            digest(plan) == pin and plan["policy"] == digest(ev.policy()), "pin")
     tasks = {t["id"]: t for t in plan["tasks"]}
     require(set(checks) == set(tasks), "fixture")
     ev.validate_rows(plan, rows)
-    graded, evidence = [], []
+    graded, evidence, callbacks = [], [], set()
     for row, actual in zip(rows, facts, strict=True):
         expected = checks[row["task"]]
         require(ev.identity(actual["workspace"]) and expected["workspace"] == tasks[row["task"]]["workspace"] and
                 actual["assignment"] == row["id"] and actual["run"] == row["run"] and
                 actual["grader"] == plan["environment"]["grader"], "evidenceBinding")
+        if "callbackEvidence" in row or "callbackEvidence" in actual:
+            links = row.get("callbackEvidence")
+            require(type(links) is list and type(actual.get("callbackEvidence")) is list and
+                    links == actual["callbackEvidence"] and
+                    len(links) == (1 if row["guard"] == "hit" else 0) and
+                    all(ev.identity(link) and link not in callbacks for link in links) and
+                    len(set(links)) == len(links), "callbackEvidence")
+            callbacks.update(links)
         passed = grade(expected, actual, row["run"], row["id"], actual["grader"])
         outcome = "failed" if not passed and row["outcome"] == "verified" else row["outcome"]
         graded.append(dict(row, outcome=outcome))
@@ -81,6 +90,8 @@ def score(plan, pin, rows, holds, checks, facts, experiment_usd, grading_usd):
                              accounting=[{k: s[k] for k in ("physical", "account", "phase", "kind",
                                                             "tokens", "estimate", "partial", "usd")}
                                          for s in row["sends"]], outcome=outcome))
+        if "callbackEvidence" in row:
+            evidence[-1]["callbackEvidence"] = list(row["callbackEvidence"])
     report = ev.score_validated(plan, pin, graded, holds, experiment_usd, grading_usd)
     arms = report["overall"]["arms"]
     costs = [ev.money(v) for v in (experiment_usd, grading_usd, *(a["usd"] for a in arms.values()))]

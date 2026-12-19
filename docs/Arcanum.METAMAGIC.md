@@ -118,6 +118,40 @@ python3 scripts/qualify_metamagic.py --executable /absolute/path/to/arcanum \
 
 The driver observes actual HTTP requests and checks Session Entries and the private marker. The guarded arm must record two completed native receipts in order and two physical inference requests, with zero sends between those reads. The host's omission observation identifies the Work, attempt, decision and both receipt IDs. The existing encrypted invocation records supply their exact slots and argument bindings. Keep raw traces within the isolated qualification run. A partial trace or a malformed proposal cannot establish an omission.
 
+### Verifying skipped continuations
+
+The [host observer](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicContinuation.cs) observes a decision in the existing Wizard loop. It cannot call a model, issue a tool or authorize a retry. For a negotiated attempt each return from tool settlement to the head of the loop gets a new callback ID. The ordinary disabled path has no observer.
+
+1. Before routing a pending action, register the Work, attempt, revision, author model call, next native round, decision, predecessor receipt and separate commitments to the normalized plan and literal successor. The one-edge language has exactly one predecessor. Rejected proposals have no authority. Ordinary continuations record why reuse was unavailable. An input or authority change can retire a registration without dispatch.
+2. Only the existing tool pipeline can return the confirmed native receipt. The observer links it once to its registration. An interrupted, suppressed or unconfirmed handoff provides no proof. A completed test process can have failing tests. A certified substitution does not imply task success.
+3. The [isolated read driver](../scripts/qualify_metamagic.py) and [build driver](../scripts/qualify_metamagic_checks.py) check the Work response header, ordered exchanges, original provider author, expected graph revision, registered plan and observed literal arguments. Reconstruct receipt and result IDs independently from the transcript and invocation journal. Require matching assistant identity, native slot, completed state and exact result entry. A missing registration, truncated page, reused callback, intervening request or unmatched result cannot earn credit.
+4. The ordered verifier can check successive links sharing a confirmed middle receipt. This is evidence support for chains. The shipping v1 grammar and the two-action fixtures still allow at most one substitution. Both witnesses currently require **zero** intervening requests for credit. A future fast-selector path will need a separate measured disposition.
+5. The isolated observer supplies a fresh 32-byte key in `ARCANUM_METAMAGIC_WITNESS_KEY` only to a disposable Testing host with in-memory credentials. Regular selections use a fresh host-only key. HMAC-SHA256 tags keep low-entropy paths and arguments out of supplemental logs. The observer compares independent observations while the key is live. The report retains ordered opaque commitments, never the key. These tags do not confer publication authority or replace the independent grader signature.
+
+The read report `metamagic-guarded-read-v2` separates `attemptedActions`, `callbackEvidence`, `certifiedOmissions`, `zeroInferenceIntervals`, `physicalAttempts`, observed usage and `independentlyVerified`. Count retries even when billing is unknown. A mode with no callback proof never earns a hit from a scalar count. The final evaluator cross-checks commitments against independent facts, rejects reuse across assignments and retains them in the existing protected report. Revocation, erasure and restoration use the same evidence owner. Archived v1 diagnostics remain readable with `metamagic_protocol.read_v1`.
+
+To exercise a client disconnect before the final provider response and a separate replay after commitment, run the [installed replay probe](../scripts/qualify_metamagic_replay.py) against the same macOS arm64 apphost. It uses disposable profiles and a gated scripted loopback provider. The checks compare exact replay bytes, Ward events, invocation receipts, provider sends and durable Session entries.
+
+```sh
+python3.14 -B scripts/qualify_metamagic_replay.py --self-test
+python3.14 -B scripts/qualify_metamagic_replay.py /absolute/path/to/arcanum
+```
+
+### Freezing the next measurement design
+
+The [v2 protocol](../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Evaluation.v2.json) fixes the ordinary reference, leakage groups, arms, strata, budget, stopping rule and multiplicity adjustment before tuning. Its [owner module](../scripts/metamagic_protocol.py) has no execution or publication rights. The v1 release gate remains in force for v1 artifacts. A v2 read report is a diagnostic, not a v2 qualification.
+
+The independent owner groups related tasks and prompt variants before splitting. For each member supply its split, stratum and stable field-separated keyed commitments for every field in `COMMITMENTS`. Keep the private tasks, grading references and key outside the candidate workspace. Supply matching digests for every environment field in `BINDINGS`, including the exact ordinary build, eligibility rules, assignment schedule, hardware, pilot precision and total run ceilings. With the scripts directory on the Python import path, create the lock before any search.
+
+```python
+import metamagic_protocol as protocol
+
+lock = protocol.freeze(members, environment)
+pin = protocol.digest(lock)
+```
+
+Retain the pin independently. Before exposure, reconstruct the lock from the owner's catalogue and verify it against that original pin with `protocol.verify(protocol.freeze(members, environment), pin)`. An integrity match alone cannot establish sample adequacy. Check `meetsFamilyFloor`, justify precision and cost, and keep the final population inaccessible through selection. This repository contains the fixed design and synthetic lock tests only. An actual experiment needs owner-supplied commitments. A changed hypothesis or exposed final population requires fresh held-out evidence.
+
 ## Runtime ownership
 
 The **harness revision** describes how to run a turn. The **Executable Decision Graph** (EDG) contains exact decisions made during one attempt. A harness revision can serve many turns. A pending file read belongs to one attempt and expires with it.

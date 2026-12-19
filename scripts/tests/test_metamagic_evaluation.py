@@ -313,7 +313,8 @@ class PilotTests(unittest.TestCase):
 
     def test_independent_guard_miss_can_complete_without_certified_omission(self):
         with patch.object(witness, "payload", return_value={"entries":[]}) as pull:
-            self.assertEqual(0, witness.confirm_omission(123, "key", "session", "guarded", [], optional=True))
+            self.assertEqual(([], []), witness.confirm_callbacks(123, "key", "session", "guarded", [],
+                witness=b"", work="work", calls=[], sends=[], author=None, optional=True))
             pull.assert_called_once()
 
     def test_unobserved_invariants_keep_their_distinct_disposition(self):
