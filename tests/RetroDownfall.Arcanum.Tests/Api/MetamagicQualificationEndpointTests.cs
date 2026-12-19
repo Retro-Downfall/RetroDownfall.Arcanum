@@ -540,7 +540,12 @@ public sealed class MetamagicQualificationEndpointTests
                 {
                     var original = (IConfiguration)(descriptor.ImplementationInstance ?? descriptor.ImplementationFactory!(sp));
                     return new ConfigurationBuilder().AddConfiguration(original)
-                        .AddInMemoryCollection(new Dictionary<string, string?> { [ModeKey] = mode, [WorkspaceKey] = workspace }).Build();
+                        .AddInMemoryCollection(new Dictionary<string, string?> {
+                            [ModeKey] = mode,
+                            [WorkspaceKey] = workspace,
+                            ["ASPNETCORE_ENVIRONMENT"] = "Testing",
+                            ["ARCANUM_TEST_IN_MEMORY_CREDENTIALS"] = "1",
+                        }).Build();
                 });
             }
         };

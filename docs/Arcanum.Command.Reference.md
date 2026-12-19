@@ -1168,6 +1168,20 @@ Manages session-bound snapshot and live-reference attachments. `list [session] -
 | `arcanum attachment export [<attachment>]` | Export decrypted attachment content atomically to a local file. | `-o, --output <output>` — Destination file. Attachment bytes are never written to stdout.<br>`--session <session>` — Session GUID, title, or unique title prefix. |
 | `arcanum attachment reveal [<attachment>]` | Reveal the encrypted stored snapshot artifact in the operating system file manager. | `--session <session>` — Session GUID, title, or unique title prefix. |
 
+### `arcanum metamagic`
+
+Inspect and change the running host's selection for future Wizard work. Use the host's generation and a new UUID for each intended change. If a response is lost, repeat the identical command including its ID.
+
+```text
+arcanum metamagic status --json
+arcanum metamagic activate --qualification <uuid> --expected-generation <n> --command-id <uuid>
+arcanum metamagic rollback --expected-generation <n> --command-id <uuid>
+arcanum metamagic ordinary --expected-generation <n> --command-id <uuid>
+arcanum metamagic revoke --qualification <uuid> --expected-generation <n> --command-id <uuid>
+```
+
+Use `--json` for the typed [status result](Arcanum.API.md#metamagic-qualification-and-selection). Check `qualifications` for independently approved revisions. Rollback requires an eligible previous revision. Ordinary Wizard is always available. Revocation removes the selected evidence, invalidates its pending actions and clears retained command responses. It leaves a record that the workload was consumed. The CLI has no authority to certify a revision.
+
 ### `arcanum operation`
 
 Inspect and repair durable long-running operations.

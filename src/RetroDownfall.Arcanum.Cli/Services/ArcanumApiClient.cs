@@ -445,6 +445,15 @@ public sealed partial class ArcanumApiClient(
             httpClientName).ConfigureAwait(false);
     }
 
+    public Task<Result<MetamagicStatus>> GetMetamagicStatusAsync(MetamagicCommand? command, CancellationToken cancellationToken) =>
+        SendRequestAsync(
+            command is null ? HttpMethod.Get : HttpMethod.Post,
+            command is null ? "api/metamagic" : "api/metamagic/selection",
+            command is null ? null : JsonSerializer.SerializeToUtf8Bytes(command, ArcanumJsonContext.Default.MetamagicCommand),
+            command is null ? null : JsonUtf8ContentType,
+            ArcanumJsonContext.Default.ApiResponseMetamagicStatus,
+            cancellationToken);
+
     private static string BuildQueryString(string path, params (string Key, string? Value)[] parameters)
     {
         List<string> parts = new(parameters.Length);

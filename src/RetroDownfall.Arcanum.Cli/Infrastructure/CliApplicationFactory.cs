@@ -315,6 +315,8 @@ internal static class CliApplicationFactory
         services.AddTransient<AttachmentCommands>();
 
         services.AddTransient<OperationCommands>();
+
+        services.AddTransient<MetamagicCommands>();
         services.AddTransient<ConclaveCommands>();
         services.AddTransient<BackupCommands>();
 

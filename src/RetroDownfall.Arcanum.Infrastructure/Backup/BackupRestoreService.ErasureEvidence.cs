@@ -246,6 +246,8 @@ internal sealed partial class BackupRestoreService
                 return applied.Error;
             }
 
+            await MetamagicStore.InvalidateRestoredAsync(transaction, cancellationToken).ConfigureAwait(false);
+
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
 

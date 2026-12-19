@@ -331,6 +331,8 @@ R	src/RetroDownfall.Arcanum.Core/Intelligence/MemoryDelegation/MemoryDelegationC
 R	src/RetroDownfall.Arcanum.Core/Intelligence/MemoryDelegation/MemoryDelegationDigests.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/MemoryDelegation/MemoryDelegationLimits.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicHarness.cs
+R	src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicPublication.cs
+R	src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicQualification.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/ModelCallPurpose.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/ModelCallUpdate.cs
 R	src/RetroDownfall.Arcanum.Core/Intelligence/ModelTokenizationContracts.cs
@@ -1081,6 +1083,7 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Data/MemoryEvaluation/MemorySourcePro
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/MemoryEvaluation/MemorySourceProofReader.Saga.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/MemoryEvaluation/MemorySourceProofReader.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/MemoryScopeResolver.cs
+R	src/RetroDownfall.Arcanum.Infrastructure/Data/MetamagicStore.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Migrations/20260805201243_InitialCreate.Designer.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Migrations/20260805201243_InitialCreate.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Migrations/ArcanumDbContextModelSnapshot.cs
@@ -1975,6 +1978,7 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/memory_evaluation_
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/memory_evaluation_sources.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/memory_evaluations.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/memory_search_documents.sql
+R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/metamagic_records.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/owner_deletion_events.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/owner_deletion_operation_intents.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Tables/protected_session_transfer_blobs.sql
@@ -2368,6 +2372,7 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V43/010_campa
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V44/010_inference_work_inboxes.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V44/020_inference_work_messages.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V44/030_idx_inference_work_inboxes_session.sql
+R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V45/010_metamagic_records.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V5/010_Sessions_Id_guard_identity_insert.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V5/020_Sessions_Id_guard_identity_update.sql
 R	src/RetroDownfall.Arcanum.Infrastructure/Data/Schema/Transitions/V5/030_Sessions_CampaignId_guard_identity_insert.sql

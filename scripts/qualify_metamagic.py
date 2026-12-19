@@ -321,6 +321,8 @@ def installed_host(args, temporary, profile, workspace, port, mode):
         "ARCANUM_TEST_HOME": str(profile.parent.parent), "ARCANUM_TEST_IN_MEMORY_CREDENTIALS": "1",
         "ARCANUM_METAMAGIC_FIXTURE_KEY": "local-qualification-only", "ARCANUM_NO_AUTO_SERVE": "1",
     }
+    if getattr(args, "grader_public_key", None):
+        environment["ARCANUM_METAMAGIC_GRADER_PUBLIC_KEY"] = args.grader_public_key
     if mode != "ordinary":
         environment["ARCANUM_METAMAGIC_QUALIFICATION"] = mode
         environment["ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE"] = str(workspace)

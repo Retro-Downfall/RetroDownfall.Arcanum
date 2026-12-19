@@ -1432,6 +1432,12 @@ For an explicitly bound Ollama foreground chat request, the SDK wire policy adds
 
 The `RetroDownfall.Arcanum.ProviderWork` meter counts waiting and resumed admissions with only a foreground/background kind tag; it records no prompts, endpoint addresses or credentials. Behavioral tests drive the real Wizard, TurnEngine, model executor and child runner through controlled tool gaps and client-resolution pauses. They assert physical call ordering, idle release, independent-resource progress, cancellation and routing revalidation. Isolated provider qualification with maintenance disabled does not establish this mixed-workload contract; installed verification also exercises the normal maintenance-enabled profile.
 
+#### Metamagic qualification ownership
+
+[Metamagic](Arcanum.METAMAGIC.md#qualification-and-activation) separates the independent final-set owner, host verification and operator selection. The Core 44 → 45 transition adds `metamagic_records` in the encrypted Core tier. Each row has a kind, record ID, generation and bounded payload. The workload claim survives qualification revocation. Qualification rows progress from reservation to exposure to a terminal report. The selection and the exact command response commit in one immediate transaction on the admitted Core connection. A restored installation clears selections, evidence and command replies before activation of the staged store.
+
+Admission captures an eligible binding before entering the Work registry lock. The actual lease, model artifact, tool schema and workspace must agree with the qualified scope. Pinned work rechecks the qualification independently of later selection changes. An invalid proof retires deferred actions. The ordinary path keeps all tool and settlement authority. See the [operator protocol](Arcanum.API.md#metamagic-qualification-and-selection).
+
 ### 10.2 `WizardIntelligenceProvider` design
 
 **Facade:** Public `ExecutePromptAsync` / `StreamPromptAsync` build `TurnExecutionRequest` (the `PingRequest`, the caller's `ArcanumInvocationContext` and the response mode; every member is read, and `TurnExecutionRequestMemberTests` fails when one is added that nothing reads) and call `TurnExecutionCoordinator` (Buffered / IntelligenceEvent projections). The only idempotency state a turn sees is the ownership-lost token `TurnIdempotencyAmbient` carries from the idempotency endpoint filter — never a `PingRequest` field.

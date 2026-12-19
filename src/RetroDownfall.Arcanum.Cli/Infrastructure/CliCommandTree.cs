@@ -168,6 +168,8 @@ internal static partial class CliCommandTree
 
         root.Add(operation);
 
+        root.Add(BuildMetamagic(serviceProvider));
+
         root.Add(backup);
 
         root.Add(data);

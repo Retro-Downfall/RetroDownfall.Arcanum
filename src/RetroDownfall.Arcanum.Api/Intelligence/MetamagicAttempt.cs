@@ -18,7 +18,8 @@ using static RetroDownfall.Arcanum.Core.Intelligence.MetamagicStrategy;
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
 /// <summary>Work owns the immutable selection and duplicate fence. It never holds an executable proposal.</summary>
-internal sealed class MetamagicSelection(MetamagicHarness harness, string workspace, bool observeChecks = false)
+internal sealed class MetamagicSelection(MetamagicHarness harness, string workspace, bool observeChecks = false,
+    MetamagicBinding? binding = null, Func<CancellationToken, Task<bool>>? recheck = null)
 {
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
 
@@ -27,6 +28,60 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
     internal string Workspace { get; } = workspace;
 
     internal bool ObserveChecks { get; } = observeChecks;
+
+    internal async Task<bool> IsValidAsync(ChatClientLease lease, LocalRuntimeInspector? inspector,
+        ArcanumSettings settings, CancellationToken ct)
+    {
+        if (binding is null) return true;
+
+        return inspector is not null && recheck is not null
+            && await MatchesRuntimeAsync(inspector, settings, lease.Provider, lease.ResolvedModel, binding.Model, binding.Lease, ct).ConfigureAwait(false)
+            && await recheck(ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<bool> MatchesRuntimeAsync(LocalRuntimeInspector inspector, ArcanumSettings settings,
+        ProviderSettings provider, string model, string digest, string expectedLease, CancellationToken ct)
+    {
+        if (provider.LocalRuntimeId is not { Length: > 0 } id
+            || !Uri.TryCreate(provider.Endpoint, UriKind.Absolute, out var endpoint)
+            || endpoint.Scheme != Uri.UriSchemeHttp || endpoint.AbsolutePath.TrimEnd('/') != "/v1"
+            || !IPAddress.TryParse(endpoint.IdnHost, out var ip) || !IPAddress.IsLoopback(ip)) return false;
+
+        var matches = settings.LocalRuntimes.Where(r => r.Id.Equals(id, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+
+        if (matches is not [{ Adapter: LocalRuntimeAdapterCatalog.Ollama } runtime]
+            || !LocalRuntimeAdapterCatalog.TryGetManagementUri(runtime, out var management)
+            || management!.AbsolutePath != "/" || endpoint.GetLeftPart(UriPartial.Authority) != management.GetLeftPart(UriPartial.Authority))
+            return false;
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(500));
+
+        try
+        {
+            var inspection = await inspector.InspectAsync(settings, id, deadline.Token).ConfigureAwait(false);
+
+            if (inspection.IsFailure) return false;
+
+            var evidence = inspection.Value;
+
+            string lease = MetamagicVerifier.Hash(string.Join("\n", provider.Name, provider.Endpoint, model, id, evidence.RuntimeVersion));
+
+            return lease == expectedLease && evidence.LoadedModels.Where(m => m.Name == model).Take(2).ToArray()
+                is [{ Digest: { } actual }] && (actual == digest || actual == "sha256:" + digest);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    internal bool Compatible(ChatOptions options, string root) =>
+        binding is null || (MetamagicVerifier.Hash(root) == binding.Workspace
+            && string.Equals(PromptCachePlanner.ComputeToolSchemaDigest(options.Tools), binding.Tools, StringComparison.OrdinalIgnoreCase));
+
+    internal Func<CancellationToken, Task<bool>>? CheckAuthority => recheck;
 
     internal bool Reserve(string callId)
     {
@@ -40,7 +95,9 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
 
     internal static MetamagicSelection? Capture(IConfiguration? configuration, PingRequest request)
     {
-        if (request.SessionId is null || request.ForwardClientTools || InferenceContextBuilder.HasStatelessMessages(request)
+        if (configuration?["ARCANUM_TEST_IN_MEMORY_CREDENTIALS"] != "1"
+            || configuration["ASPNETCORE_ENVIRONMENT"] != "Testing"
+            || request.SessionId is null || request.ForwardClientTools || InferenceContextBuilder.HasStatelessMessages(request)
             || configuration?["ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE"] is not { } root
             || !Path.IsPathFullyQualified(root)) return null;
 
@@ -166,7 +223,8 @@ internal sealed class MetamagicAttempt(McpBridgeTool nativeTool, string workspac
         if (native is null || !(selection.ObserveChecks ? native.OwnsWorkspaceCheckResult : native.OwnsNativeReadFile)
             || !WorkspacePathPolicy.TryCanonicalize(root, out string? canonicalRoot, out bool exists) || !exists
             || !WorkspacePathPolicy.TryCanonicalize(selection.Workspace, out string? canonicalFixture, out bool fixtureExists) || !fixtureExists
-            || !string.Equals(canonicalRoot, canonicalFixture, StringComparison.Ordinal))
+            || !string.Equals(canonicalRoot, canonicalFixture, StringComparison.Ordinal)
+            || !selection.Compatible(options, canonicalRoot!))
         {
             return null;
         }

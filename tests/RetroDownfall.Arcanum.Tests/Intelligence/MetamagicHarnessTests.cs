@@ -139,6 +139,12 @@ public sealed class MetamagicHarnessTests
 
         PingRequest request = new("test", SessionId: Guid.NewGuid(), WorkingDirectory: Path.GetTempPath());
 
+        Assert.Null(MetamagicSelection.Capture(config, request));
+
+        config["ARCANUM_TEST_IN_MEMORY_CREDENTIALS"] = "1";
+
+        config["ASPNETCORE_ENVIRONMENT"] = "Testing";
+
         var first = registry.Begin(request);
 
         config[mode] = "baseline";

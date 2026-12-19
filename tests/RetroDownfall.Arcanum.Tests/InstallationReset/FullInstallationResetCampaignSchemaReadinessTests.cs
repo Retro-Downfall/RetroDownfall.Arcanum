@@ -157,8 +157,9 @@ public sealed class FullInstallationResetCampaignSchemaReadinessTests
         await database.ExecuteAsync(migration.Sql, Token);
 
         foreach (GrimoireSchemaTransitionStatementResource statement in GrimoireSchemaCatalog.TransitionStatements
-                     .Where(static statement => statement.TransactionTier == GrimoireSchemaTransactionTier.Core && statement.ToVersion == 44)
-                     .OrderBy(static statement => statement.Ordinal))
+                     .Where(static statement => statement.TransactionTier == GrimoireSchemaTransactionTier.Core && statement.ToVersion > 43)
+                     .OrderBy(static statement => statement.ToVersion)
+                     .ThenBy(static statement => statement.Ordinal))
         {
             await database.ExecuteAsync(statement.Sql, Token);
         }

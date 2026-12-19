@@ -3515,6 +3515,11 @@ public sealed partial class WizardIntelligenceProvider(
                         && memoryDelegation is null
                         && !settings.Value.Features.Guild && !settings.Value.Features.Covenant);
 
+                var metamagicInspector = metamagic is null ? null : serviceProvider?.GetService<LocalRuntimeInspector>();
+
+                if (metamagic is not null && !await workAttempt!.Work.Metamagic!.IsValidAsync(
+                    lease, metamagicInspector, settings.Value, inferenceToken).ConfigureAwait(false)) metamagic = null;
+
                 ChatOptions providerChatOptions = metamagic?.DescribeToProvider(streamChatOptions) ?? streamChatOptions;
 
                 if (streamCovenantContent is not null)
@@ -3669,6 +3674,16 @@ public sealed partial class WizardIntelligenceProvider(
                     List<FunctionCallContent> toolCalls;
 
                     if (hostAction is not null) InferenceWorkAttempt.ThrowIfDispatchCancelled(inferenceToken);
+
+                    if (metamagic is not null && streamToolRoundCount > 0 && !await workAttempt!.Work.Metamagic!.IsValidAsync(
+                        lease, metamagicInspector, settings.Value, inferenceToken).ConfigureAwait(false))
+                    {
+                        hostAction = null;
+
+                        metamagic = null;
+
+                        providerChatOptions = streamChatOptions;
+                    }
 
                     if (hostAction is not null && metamagic!.IsCurrent(hostAction))
                     {
@@ -4625,6 +4640,9 @@ public sealed partial class WizardIntelligenceProvider(
 
                                     streamTurnContext.ReadObservation = hostAction?.Decision is MetamagicAttempt.ReadDecision read
                                         ? new NativeReadFileObservation(read.Input, hostAction.Prerequisite!)
+                                        {
+                                            CheckAuthority = workAttempt!.Work.Metamagic!.CheckAuthority,
+                                        }
                                         : deferredAction is MetamagicAttempt.ReadDecision ? new NativeReadFileObservation() : null;
 
                                     streamTurnContext.CheckObservation = metamagic?.Observe(invokeFcc, deferredAction, hostAction);

@@ -244,7 +244,7 @@ internal static class PromptCachePlanner
         return FinishHex(hash);
     }
 
-    private static string ComputeToolSchemaDigest(IList<AITool>? tools)
+    internal static string ComputeToolSchemaDigest(IList<AITool>? tools)
     {
         if (tools is not { Count: > 0 })
         {

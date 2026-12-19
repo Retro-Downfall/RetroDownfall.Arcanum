@@ -141,6 +141,15 @@ internal sealed partial class ArcanumInternalToolServer
         NativeReadFileObservation? observation,
         CancellationToken cancellationToken)
     {
+        if (observation?.CheckAuthority is { } check && !await check(cancellationToken).ConfigureAwait(false))
+        {
+            observation.RejectInput();
+
+            return (null, ToolError("The guarded read is no longer eligible.", denied: true), null);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (!SandboxedFileIo.TryOpenForRead(_workspaceRoot!, absolutePath, out FileStream? stream, out McpToolsCallResultWire? openError))
         {
             return (null, openError, null);

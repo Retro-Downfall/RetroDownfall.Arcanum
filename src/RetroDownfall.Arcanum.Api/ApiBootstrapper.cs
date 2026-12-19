@@ -633,6 +633,10 @@ public static class ApiBootstrapper
 
         services.AddSingleton<SessionTurnConcurrencyGate>();
 
+        services.AddSingleton(new MetamagicVerifier(System.Environment.GetEnvironmentVariable("ARCANUM_METAMAGIC_GRADER_PUBLIC_KEY")));
+
+        services.AddScoped<MetamagicStore>();
+
         services.AddSingleton<InferenceWorkRegistry>();
 
         services.AddScoped<InferenceWorkMessagePreparation>();
@@ -1510,6 +1514,8 @@ public static class ApiBootstrapper
         apiGroup.MapServerLifecycleEndpoints();
 
         apiGroup.MapRepairActivationDrain();
+
+        apiGroup.MapMetamagicEndpoints();
 
         apiGroup.MapLongRunningOperationEndpoints();
 

@@ -124,6 +124,43 @@ public sealed partial class ArcanumInternalToolServerTests
         Assert.Null(observation.Completed);
     }
 
+    [Fact]
+    public async Task Bound_native_read_with_valid_files_refuses_revoked_qualification_at_handoff()
+    {
+        const string relativePath = "notes/proof.txt";
+
+        const string readyPath = "notes/ready.txt";
+
+        _workspace.WriteFile(relativePath, "marker\n");
+
+        _workspace.WriteFile(readyPath, "ready\n");
+
+        NativeReadFileInput expected = Assert.IsType<NativeReadFileInput>(
+            NativeReadFileInput.TryCapture(_workspace.Root, relativePath));
+
+        NativeReadFileInput prerequisite = Assert.IsType<NativeReadFileInput>(
+            NativeReadFileInput.TryCapture(_workspace.Root, readyPath));
+
+        await using TestMcpSession session = await CreateSessionAsync();
+
+        NativeReadFileObservation observation = new(expected, prerequisite) { CheckAuthority = _ => Task.FromResult(false) };
+
+        using IDisposable call = PersistedToolInvocationAmbient.Begin(new(Guid.NewGuid(), Guid.NewGuid())
+        {
+            ReadFileObservation = observation,
+        });
+
+        McpToolsCallResultWire result = await session.CallToolAsync("read_file", ReadFileArguments(1, 1));
+
+        Assert.True(result.IsError);
+
+        Assert.DoesNotContain("marker", Assert.Single(result.Content).Text, StringComparison.Ordinal);
+
+        Assert.True(observation.InputRejected);
+
+        Assert.Null(observation.Completed);
+    }
+
     private static JsonElement ReadFileArguments(int start, int end) =>
         JsonSerializer.SerializeToElement(
             new ReadFileChunkParams

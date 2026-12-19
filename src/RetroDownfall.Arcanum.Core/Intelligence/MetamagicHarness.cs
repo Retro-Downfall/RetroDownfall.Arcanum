@@ -120,6 +120,10 @@ internal sealed record MetamagicPatch(int Version, string ParentDigest, Immutabl
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     RespectRequiredConstructorParameters = true,
     RespectNullableAnnotations = true)]
+[JsonSerializable(typeof(MetamagicAttestation))]
+[JsonSerializable(typeof(MetamagicPublication))]
+[JsonSerializable(typeof(MetamagicEnvelope))]
+[JsonSerializable(typeof(MetamagicReceipt))]
 [JsonSerializable(typeof(MetamagicDefinition))]
 [JsonSerializable(typeof(MetamagicPatch))]
 internal sealed partial class MetamagicJson : JsonSerializerContext

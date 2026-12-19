@@ -21,6 +21,10 @@ public sealed class MetamagicBuildTests
     {
         IConfiguration config = new ConfigurationBuilder().AddInMemoryCollection().Build();
 
+        config["ARCANUM_TEST_IN_MEMORY_CREDENTIALS"] = "1";
+
+        config["ASPNETCORE_ENVIRONMENT"] = "Testing";
+
         config["ARCANUM_METAMAGIC_QUALIFICATION"] = mode;
 
         config["ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE"] = Path.GetTempPath();

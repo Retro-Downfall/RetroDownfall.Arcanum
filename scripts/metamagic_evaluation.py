@@ -129,6 +129,10 @@ def validate(plan, pin, rows):
     # Other splits stay outside the run. Their commitment is bound by the externally frozen pin.
     require(type(plan["partitioned"]) is bool and identity(plan["catalog"]) and
             plan == dict(rebuilt, catalog=plan["catalog"], partitioned=plan["partitioned"]), "manifest")
+    validate_rows(plan, rows)
+
+
+def validate_rows(plan, rows):
     runs, accounts = set(), set()
     for expected, row in zip(assignments(plan), rows, strict=True):
         require(all(row[k] == v and type(row[k]) is type(v) for k, v in expected.items()), "cell")

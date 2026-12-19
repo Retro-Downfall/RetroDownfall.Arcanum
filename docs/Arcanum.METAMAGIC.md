@@ -1,8 +1,30 @@
 # Metamagic execution graphs
 
-Metamagic lets Arcanum use a decision the model already made when a native tool later proves its prerequisite. Wizard runs a typed, editable harness in an isolated qualification workspace. Version 1 supports a guarded native read, an optional workspace context policy and a [guarded build followed by a test](#build-and-test). Recursive search and production activation remain future work. The owning reference documents describe the public interfaces.
+Metamagic lets Arcanum use a decision the model already made when a native tool later proves its prerequisite. Wizard runs a typed, editable harness in an isolated qualification workspace. Version 1 supports a guarded native read, an optional workspace context policy and a [guarded build followed by a test](#build-and-test). Offline search can propose an inactive revision or decline selection. Ordinary Wizard remains the default. A successful mechanism demonstration alone never enables a revision. The owning reference documents describe the public interfaces.
 
 Start with [the guarded read](#the-guarded-read). For changes to the runtime, read [authority and settlement](#authority-and-settlement) before modifying the loop. For optimizer work, start with [editable harness revisions](#editable-harness-revisions) and [paired evaluation](#paired-evaluation).
+
+## What remains after the first guarded action
+
+There are two graphs with different lifetimes. Core compiles the reusable **harness revision**. The actor supplies a separate **decision graph** of exact actions during a particular attempt. Version 1 admits one dependency per attempt. Once the interpreter accepts a proposal, a guard miss still consumes that opportunity. Editing the reusable harness does not give the task graph a longer lifetime.
+
+The [HarnessMM integration guide](https://github.com/microsoft/HarnessMinusMinus/blob/main/docs/INTEGRATION.md) describes repeated decisions at native tool boundaries. The [technical report, section 5.5](https://arxiv.org/pdf/2610.32813v3#page=8) compares single-use and persistent graphs on the same 257 programming tasks. Reuse across multiple observations reduced total tokens by 26.91% in that comparison. The full system solved four fewer tasks than the disabled-execution control. Independent grading and all-attempt accounting matter even when the omission certificates are correct.
+
+These are proposed experiments and acceptance tests. Version 1 cannot run the multi-step example.
+
+- Certify every skipped Wizard callback against native and provider evidence.
+- Compile bounded per-attempt decision graphs and replan after new evidence.
+- Execute repeated guarded actions from one plan and prove 4 → 2.
+- Extend native decisions to realistic multi-step coding tasks.
+- Optimize repeated context and tool history across long turns.
+- Evaluate typed selection and abstention when several actions qualify.
+- Search composed harness edits across generations on real Wizard runs.
+- Ground visual decisions in fresh observations on supported surfaces.
+- Qualify sustained savings across representative task families.
+
+For the next proof, require three dependent reads A, B and C. A successful receipt for A permits B. B's own receipt permits C. Ordinary Wizard makes four requests when it chooses one action per request and then answers. A persistent plan can specify all three literal reads in the initial request and answer in the second. Require two independently verified omissions from the same plan. Change the file before C, stop the Work, or make the next choice depend on the meaning of B. In each case withhold C and let the appropriate owner settle or resume reasoning. When all actions were independent, compare with ordinary native batching.
+
+Freeze the test design before tuning. Compare the same model, tools and budgets across ordinary execution, retained callbacks, single-use and persistent plans, context policies, selector costs and combinations. Keep slow callbacks distinct from total sends. A fast selector still costs a request. Verify that authoring does not penalize work with little reuse. Only disjoint final evidence can support broader activation.
 
 ## The guarded read
 
@@ -280,7 +302,7 @@ python3.14 -B scripts/qualify_metamagic_checks.py --executable /absolute/path/to
 
 Each arm has a private profile, Session, workspace and pinned SDK. The driver restores offline, seals the disposable input tree and clears the flags during teardown. It checks the apphost PID, Native AOT status and profile. The scripted loopback provider observes tool-result counts `[0, 1, 2]` in the serial arm and `[0, 2]` in the guarded arm. The report ties both native observations to the committed Session exchanges and the skipped send to the exact pair of receipts. Turn times include both processes and local provider traffic. Use repeated matched runs with a real model to estimate production latency and token savings.
 
-The grader lives outside the workspace. It requires exit zero, explicit success and exactly one passing TRX result with SHA-256 of the UTF-8 text `CheckedTest.Required|Passed`. A compiler error must return to the provider with one build result, no omission and no test invocation. A failed assertion, skipped method and zero discoveries are separate negative controls. Stop cases wait for a marker written inside the actual build or test, then require the stopped stream and removal of the run roots. An unavailable host or missing evidence leaves qualification inconclusive. Use the same fixtures and oracle for paired evaluation in #448.
+The grader lives outside the workspace. It requires exit zero, explicit success and exactly one passing TRX result with SHA-256 of the UTF-8 text `CheckedTest.Required|Passed`. A compiler error must return to the provider with one build result, no omission and no test invocation. A failed assertion, skipped method and zero discoveries are separate negative controls. Stop cases wait for a marker written inside the actual build or test, then require the stopped stream and removal of the run roots. An unavailable host or missing evidence leaves qualification inconclusive. Use the same fixtures and oracle for paired evaluation.
 
 ## Paired evaluation
 
@@ -334,10 +356,10 @@ The completion task requires two ordered reads and a committed assistant reply e
 
 The [v1 policy](../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Evaluation.v1.json) pins the graph digests checked against Core. Its independent calibration retained 25 attempted turns, including 12 with missing usage. Treat the 98,475 observed tokens as a subtotal. The materiality floor discounts the guarded-read pilot saving, and the absolute tail limit allows more than twice the observed 5,131 ms maximum. These are provisional experiment limits. Calibration did not demonstrate population precision.
 
-1. In [the offline evaluator](../scripts/metamagic_evaluation.py), call `freeze(catalog, environment, split, cache, sealed=...)` before any candidate work. Use opaque task IDs and include pilot, search and validation memberships together. Supply only final commitments from the seal owner, one map per reserved task with `digest([field, value])` for each of `id`, `family`, `repository`, `duplicates` and `workspace`. Shared repositories, fixtures and near duplicates belong in one independent family and split. Only #450 sees final tasks. Keep the returned plan and its independently recorded `digest(plan)` fixed. Bind the workspace separately from graph, tools, acceptance and grader revisions.
+1. In [the offline evaluator](../scripts/metamagic_evaluation.py), call `freeze(catalog, environment, split, cache, sealed=...)` before any candidate work. Use opaque task IDs and include pilot, search and validation memberships together. Supply only final commitments from the seal owner, one map per reserved task with `digest([field, value])` for each of `id`, `family`, `repository`, `duplicates` and `workspace`. Shared repositories, fixtures and near duplicates belong in one independent family and split. Only the independent final owner sees final tasks. Keep the returned plan and its independently recorded `digest(plan)` fixed. Bind the workspace separately from graph, tools, acceptance and grader revisions.
 2. Execute every item from `assignments(plan)` in order. Supply one `cell` per assignment including timeouts and failed attempts. Use `send` per physical attempt, with its run, phase, usage and independently observed accounting identity and total. Join only unambiguous events. Unknowns and missing receipts remain observable. Never retry the experiment to discard a failed cell. Pin the incumbent before starting. Stop at the end of the frozen population.
 3. Call `evaluate(plan, pin, cells, invariants=...)`. Invalid membership or conflicting evidence raises `ValueError` and cannot be graded. The report shows raw arm totals and nearest-rank p95. For comparisons, average the two repeats, weight tasks within each family as declared, then weight families equally. Require at least 1,024 independent families overall and in every declared stratum. A paired one-sided empirical Bernstein bound uses a nonzero range penalty even on ties. Split 5% error across two endpoints, two references and all scopes. Invert the bound on `(1 − saving) × reference − candidate` with a conservative endpoint variance envelope. Use v1 only when family mean tokens are bounded by 32,768 by design. Exceeding that assumption yields inconclusive evidence. Never truncate work to fit it.
-4. Against ordinary Wizard, allow at most five percentage points completion loss, require at least 10% token saving on the lower bounds and strictly fewer mean calls. Against the incumbent allow the same completion loss, at most 2% more tokens and no extra mean calls. Candidate p95 must be at most 12 seconds, 1.25 times ordinary and 1.10 times incumbent. Failed point limits or broken invariants reject a candidate. Insufficient evidence cannot pass. #449 can use these comparisons for offline search. Only #450 can apply an independent final grade.
+4. Against ordinary Wizard, allow at most five percentage points completion loss, require at least 10% token saving on the lower bounds and strictly fewer mean calls. Against the incumbent allow the same completion loss, at most 2% more tokens and no extra mean calls. Candidate p95 must be at most 12 seconds, 1.25 times ordinary and 1.10 times incumbent. Failed point limits or broken invariants reject a candidate. Insufficient evidence cannot pass. Offline search can use these comparisons. Only the independent qualification owner can apply an independent final grade.
 
 Run the deterministic evaluator tests with `python3.14 -B -m unittest scripts.tests.test_metamagic_evaluation scripts.tests.test_qualify_metamagic scripts.tests.test_metamagic_checks`. The scorer consumes observations only. It cannot dispatch tools, modify configuration or activate a revision.
 
@@ -381,7 +403,7 @@ For an experiment with a real holdout, construct two [paired plans](#freeze-and-
 - Divide the paired error budget again by `3 × rounds + 1` for possible comparisons. Rank passing revisions by descending lower saving against ordinary, descending lower completion change, then ascending canonical digest. Advance one parent. A terminal graph, abstention or no advance ends search.
 - Freeze exactly one champion before reading validation evidence. Compare it to ordinary and its immediate parent on the disjoint validation block. Never try the runner-up, feed holdout scores back or dispatch final tasks. A passing result is `inactive`. Otherwise record `noSelection` and the rejection reasons. Damaged evidence cannot produce a qualifying receipt.
 - Count proposal calls and tokens separately. For measured prices the projected break-even task count uses all proposal, trial and grading USD divided by the validated mean saving per task, rounded up. Unknown pricing, nonpositive saving or no winner leaves it undefined.
-- Pass the independently retained report digest, frozen specification and expected current parent to `handoff` for #450. Verify the lineage, canonical graph, policy, workload, tool, provider and runtime bindings. A checksum stored beside a file detects corruption. Only an independently held digest anchors the review. This search has no installer, final-set access or activation rights.
+- Pass the independently retained report digest, frozen specification and expected current parent to `handoff` for final qualification. Verify the lineage, canonical graph, policy, workload, tool, provider and runtime bindings. A checksum stored beside a file detects corruption. Only an independently held digest anchors the review. This search has no installer, final-set access or activation rights.
 
 ### Local proposal experiment
 
@@ -414,6 +436,22 @@ PYTHONPATH=scripts python3.14 -B -c 'import sys, pathlib, metamagic_receipt as r
 ## Qualification and activation
 
 The selected candidate remains inactive for ordinary turns through final evaluation. Atomically reserve the sealed workload for the exact finalist and protocol before the first final dispatch. Only one owner can acquire it. Record exposure durably before sending any task. Concurrent or interrupted attempts cannot reuse an exposed workload as fresh. Apply the frozen paired protocol once. Preserve a failing or inconclusive outcome. Any adaptive retry requires a fresh sealed population. The installer or operator can always select ordinary Wizard for subsequent work.
+
+### Independent final owner
+
+Only the independent benchmark owner calls [metamagic_final.execute](../scripts/metamagic_final.py). The owner controls the final task catalogue, protected grader, private signing handle and durable single-use directory. Keep the signing process and expected answers outside the actor's readable workspace. Provision only the public verification key on the operator host. This protocol supports isolated, content-free qualification fixtures. Do not feed customer transcripts, credentials or protected workspace text into an experiment.
+
+1. Read the authenticated [host contract](Arcanum.API.md#metamagic-qualification-and-selection) and freeze it as the runtime binding before search. Use the exact lowercase model artifact digest, the digest of the canonical eligible workspace root, and the ordinary tool schema fingerprint from `PromptCachePlanner`. The lease digest covers UTF-8 provider name, endpoint, resolved model, runtime ID and runtime version separated by newlines. A missing observation leaves the turn on ordinary Wizard.
+2. Pass an independently retained offline search receipt, frozen search specification, immediate parent and original public catalogue. Reconstruct its commitments from the private final catalogue. Recompile the ordered lineage and match the canonical patch and exact revision. Reject an unselected pilot, changed graph, overlapping family or stale environment.
+3. Use a new private directory for the owner claim. Supply a `sign` callback that produces a P-256 ECDSA signature over SHA-256 in DER sequence format and a `publish` callback that requires a successful authenticated response. Post the exact payload and detached signature for each stage. A reserve claims the workload, exposure records that the final set can no longer be treated as fresh, and completion seals the result. Await both acknowledgement and ownership before any actor call. An interrupted exposure requires reconciliation.
+4. A trusted `observe` adapter returns all paired assignments, invariant outcomes, independently observed facts and grading cost. The task agent receives only its authorized inputs. Compare exact markers, ordered reads and source revisions. A process check requires completed execution, correct exit, all required tests, no failures or skipped cases and the independent check. Verify transport accounting for every assigned row. Missing evidence cannot count as a pass.
+5. Store the signed measurement and the digest-bound compressed report in the encrypted Grimoire. A failure or inconclusive decision cannot activate. At most 64 qualifications can be retained at once. Revoke unused records to release capacity. Selection requires the [operator command](Arcanum.Command.Reference.md#arcanum-metamagic). A different selection changes future admissions. Revocation invalidates the pinned evidence itself.
+
+For an installed **control-plane test** on macOS arm64, run the following against an isolated publish. It generates a disposable signer and two synthetic comparison populations inside a temporary profile. It uses no inference and provides no evidence of production savings.
+
+```bash
+python3.14 -B scripts/qualify_metamagic_operator.py --executable /absolute/path/to/arcanum
+```
 
 ### Evidence binding
 

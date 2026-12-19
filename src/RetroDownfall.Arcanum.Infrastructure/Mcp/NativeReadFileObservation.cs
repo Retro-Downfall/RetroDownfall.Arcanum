@@ -109,6 +109,9 @@ internal sealed class NativeReadFileObservation(
 
     private int _inputRejected;
 
+    // The host supplies this check only for a qualified successor, never as tool arguments.
+    internal Func<CancellationToken, Task<bool>>? CheckAuthority { get; init; }
+
     internal NativeReadFileInput? ExpectedInput { get; } = expectedInput;
 
     internal NativeReadFileInput? PrerequisiteInput { get; } = prerequisiteInput;

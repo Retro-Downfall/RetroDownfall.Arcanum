@@ -19,9 +19,10 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
     private readonly Queue<Guid> _settled = new();
 
-    internal Work Begin(PingRequest request, bool supportsMessages = true, Guid? submissionId = null)
+    internal Work Begin(PingRequest request, bool supportsMessages = true, Guid? submissionId = null,
+        MetamagicSelection? pinned = null)
     {
-        MetamagicSelection? selected = MetamagicSelection.Capture(configuration, request);
+        MetamagicSelection? selected = pinned ?? MetamagicSelection.Capture(configuration, request);
 
         lock (_gate)
         {
