@@ -258,6 +258,11 @@ internal static class WorkspaceCheckProcessStartInfoFactory
 
         WorkspaceCheckEnvironmentBuilder.Apply(startInfo, environment);
 
+        if (OperatingSystem.IsWindows())
+        {
+            startInfo.ArgumentList.Add("--disable-build-servers");
+        }
+
         if (profile.Kind is WorkspaceCheckKind.Build or WorkspaceCheckKind.Test)
         {
             if (sdkMajorVersion >= 8)

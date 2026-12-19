@@ -132,7 +132,7 @@ internal sealed class NativeCheckObservation(string snapshot, NativeCheckBinding
     // every inode, including both directories, before sending the initial request.
     internal static string? Snapshot(string root)
     {
-        if (!OperatingSystem.IsMacOS()) return null;
+        if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsWindows()) return null;
 
         try
         {
@@ -181,5 +181,6 @@ internal sealed class NativeCheckObservation(string snapshot, NativeCheckBinding
     private static bool Locked(string path, FileSystemObjectKind kind) =>
         FileHandleIdentityInterop.TryGetPathMetadataNoFollowIgnoringTestSeam(path, out var metadata)
         && metadata.Kind == kind && (kind == FileSystemObjectKind.Directory || metadata.HardLinkCount == 1)
-        && FileHandleIdentityInterop.IsUserImmutable(path);
+        && (OperatingSystem.IsWindows() ? WorkspaceCheckWindows.Protected(path, installation: false)
+            : FileHandleIdentityInterop.IsUserImmutable(path));
 }

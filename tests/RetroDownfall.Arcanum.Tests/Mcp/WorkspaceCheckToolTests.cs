@@ -1,3 +1,8 @@
+using Microsoft.Extensions.AI;
+using RetroDownfall.Arcanum.Api.Intelligence;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using RetroDownfall.Arcanum.Infrastructure.Mcp;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using RetroDownfall.Arcanum.Core.Configuration;
@@ -2419,6 +2424,234 @@ public sealed class WorkspaceCheckToolTests : IDisposable
             applied);
     }
 
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task Windows_Metamagic_build_runs_inside_the_mandatory_broker(bool passes)
+    {
+        string? host = global::System.Environment.GetEnvironmentVariable("ARCANUM_PUBLISHED_EXECUTABLE");
+
+        Skip.IfNot(OperatingSystem.IsWindows() && !string.IsNullOrEmpty(host), "Requires the Windows broker apphost.");
+
+        Assert.True(File.Exists(host));
+
+        using IDisposable broker = ChildProcessFilesystemJail.UseWindowsBrokerExecutableForTests(host!);
+
+        string dotnet = Path.Combine(global::System.Environment.GetFolderPath(
+            global::System.Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe");
+
+        using TestTree tree = new();
+
+        string workspace = tree.CreateDirectory("workspace");
+
+        string project = Path.Combine(workspace, "CheckedTests.csproj");
+
+        File.WriteAllText(project, """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework><NuGetAudit>false</NuGetAudit><IsTestProject>true</IsTestProject></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.8.1" />
+                <PackageReference Include="xunit" Version="2.9.3" />
+                <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        File.WriteAllText(Path.Combine(workspace, "Calculator.cs"), "public static class Calculator { public static int Add(int a, int b) => a+b; }");
+
+        File.WriteAllText(Path.Combine(workspace, "CheckedTest.cs"), """
+            using Xunit;
+            public sealed class CheckedTest
+            {
+                private static string Source([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
+
+            #if DEBUG
+                [Fact] public void Independent() => Assert.Equal(-1, Calculator.Add(-3, 2));
+            #else
+                [Fact] public void Required()
+                {
+                    Assert.Throws<System.UnauthorizedAccessException>(() => System.IO.File.WriteAllText(Source(), "forbidden"));
+                    Assert.Equal(EXPECTED, Calculator.Add(2, 3));
+                }
+            #endif
+            }
+            """.Replace("EXPECTED", passes ? "5" : "6", StringComparison.Ordinal));
+
+        var packages = tree.CreateDirectory("packages");
+
+        File.WriteAllText(Path.Combine(workspace, "global.json"), """{"sdk":{"version":"11.0.100","rollForward":"latestPatch"}}""");
+
+        await RestoreAsync(dotnet, project, packages);
+
+        await using ServiceProvider services = CreateRuntimeServices();
+
+        WorkspaceCheckRuntime runtime = new(EnabledRuntimeSettings(dotnet), services.GetRequiredService<IServiceScopeFactory>());
+
+        Assert.False(runtime.GetStatus(workspace).IsEligible);
+
+        Assert.Null(NativeCheckObservation.Snapshot(workspace));
+
+        DirectoryInfo directory = new(workspace);
+
+        var original = directory.GetAccessControl(AccessControlSections.Access);
+
+        using var identity = WindowsIdentity.GetCurrent();
+
+        DirectorySecurity readOnly = new();
+
+        readOnly.SetAccessRuleProtection(true, false);
+
+        readOnly.AddAccessRule(new FileSystemAccessRule(identity.User!, FileSystemRights.ReadAndExecute,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+
+        Dictionary<string, string?> saved = new();
+
+        void Set(string key, string value)
+        {
+            saved.Add(key, global::System.Environment.GetEnvironmentVariable(key));
+
+            global::System.Environment.SetEnvironmentVariable(key, value);
+        }
+
+        try
+        {
+            directory.SetAccessControl(readOnly);
+
+            string snapshot = Assert.IsType<string>(NativeCheckObservation.Snapshot(workspace));
+
+            Set("ASPNETCORE_ENVIRONMENT", "Testing");
+
+            Set("ARCANUM_TEST_IN_MEMORY_CREDENTIALS", "1");
+
+            Set("ARCANUM_METAMAGIC_QUALIFICATION", "build-verify");
+
+            Set("ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE", workspace);
+
+            Set("ARCANUM_METAMAGIC_FIXTURE_SNAPSHOT", new string('0', 64));
+
+            Assert.False(runtime.GetStatus(workspace).IsEligible);
+
+            global::System.Environment.SetEnvironmentVariable("ARCANUM_METAMAGIC_FIXTURE_SNAPSHOT", snapshot);
+
+            Assert.False(WorkspaceCheckWindows.TrustedInstallation(project));
+
+            var status = runtime.GetStatus(workspace);
+
+            Assert.True(status.IsEligible, status.Reason);
+
+            Assert.Equal("unavailable", (await runtime.RunAsync(RuntimeRequest(workspace), default)).Status);
+
+            await using ScriptedMcpClient client = new(1);
+
+            using var schema = JsonDocument.Parse("""{"type":"object","properties":{}}""");
+
+            McpBridgeTool tool = new("workspace_check", "check", schema.RootElement, client, 4096);
+
+            var attempt = new MetamagicAttempt(tool, workspace, new(MetamagicHarness.BuildVerify, workspace, observeChecks: true, fixtureSnapshot: snapshot));
+
+            var declaration = Assert.IsAssignableFrom<AIFunctionDeclaration>(
+                Assert.Single(attempt.DescribeToProvider(new() { Tools = [tool] }).Tools!));
+
+            var plan = declaration.JsonSchema.GetProperty("properties").GetProperty("metamagic").GetProperty("const");
+
+            string raw = """{"profile":"dotnet-build","options":{"configuration":"release"},"metamagic":""" + plan.GetRawText() + "}";
+
+            FunctionCallContent call = new("build", "workspace_check", new Dictionary<string, object?> { ["metamagic"] = true })
+            {
+                RawRepresentation = OpenAI.Chat.ChatToolCall.CreateFunctionToolCall("build", "workspace_check", BinaryData.FromString(raw)),
+            };
+
+            attempt.Prepare(new(null, new(4, 4, 4096, 4096)), 0);
+
+            List<FunctionCallContent> calls = [call];
+
+            var proposal = Assert.IsType<MetamagicAttempt.BuildDecision>(attempt.Decode(calls, [], 0).Value);
+
+            async Task<NativeCheckEvidence> Run(MetamagicAttempt.Callback? callback, string configuration, bool success)
+            {
+                var action = callback?.Decision.CreateCall() ?? calls.Single();
+
+                string profile = Assert.IsType<string>(action.Arguments!["profile"]);
+
+                Assert.Equal(callback is null ? "dotnet-build" : "dotnet-test", profile);
+
+                Assert.Equal(configuration, Assert.IsType<JsonElement>(action.Arguments["options"]).GetProperty("configuration").GetString());
+
+                var check = Assert.IsType<NativeCheckObservation>(attempt.Observe(action, callback is null ? proposal : null, callback));
+
+                check.Receipt = Guid.NewGuid();
+
+                using var invocation = PersistedToolInvocationAmbient.Begin(new(Guid.NewGuid(), Guid.NewGuid()) { CheckObservation = check });
+
+                var request = new WorkspaceCheckRuntimeRequest(workspace, profile, new Dictionary<string, string> { ["configuration"] = configuration });
+
+                var result = await runtime.RunAsync(request, CancellationToken.None);
+
+                Assert.True(result.Status == (success ? "ok" : "failed"), $"{result.Status}/{result.Code} {result.Message} {result.StandardOutput} {result.StandardError}");
+
+                Assert.Equal(success ? 0 : 1, result.ExitCode);
+
+                Assert.Equal(snapshot, NativeCheckObservation.Snapshot(workspace));
+
+                return Assert.IsType<NativeCheckEvidence>(check.Confirm(check.Receipt, true, false));
+            }
+
+            var build = await Run(null, "release", true);
+
+            var targeted = Assert.IsType<MetamagicAttempt.Callback>(attempt.Settle(0, null, true, build));
+
+            Assert.Equal(build.Receipt, targeted.PredecessorReceipt);
+
+            Assert.True(attempt.TryConsume(targeted));
+
+            Assert.False(attempt.TryConsume(targeted));
+
+            var test = await Run(targeted, "release", passes);
+
+            var verification = attempt.Settle(1, null, true, test);
+
+            Assert.Null(attempt.Settle(1, null, true, test));
+
+            if (!passes)
+            {
+                Assert.Equal(MetamagicVerifier.Hash("CheckedTest.Required|Failed"), test.Identity);
+
+                Assert.Null(verification);
+
+                return;
+            }
+
+            Assert.NotNull(verification);
+
+            Assert.Equal(test.Receipt, verification.PredecessorReceipt);
+
+            Assert.True(attempt.TryConsume(verification));
+
+            Assert.False(attempt.TryConsume(verification));
+
+            var final = await Run(verification, "debug", true);
+
+            Assert.True(final.CompleteOutput && final.Passed == 1);
+
+            Assert.Equal(MetamagicVerifier.Hash("CheckedTest.Independent|Passed"), final.Identity);
+
+            Assert.NotEqual(test.Run, final.Run);
+
+            Assert.Null(attempt.Settle(2, null, true, final));
+        }
+        finally
+        {
+            foreach (var pair in saved) global::System.Environment.SetEnvironmentVariable(pair.Key, pair.Value);
+
+            DirectorySecurity restore = new();
+
+            restore.SetSecurityDescriptorBinaryForm(original.GetSecurityDescriptorBinaryForm(), AccessControlSections.Access);
+
+            directory.SetAccessControl(restore);
+        }
+    }
+
     [SkippableFact]
     public async Task Real_dotnet_build_uses_seeded_assets_read_only_source_and_split_writable_caches()
     {
@@ -3173,7 +3406,7 @@ public sealed class WorkspaceCheckToolTests : IDisposable
         return (dotnet, project, Path.Combine(sdkRoot, "restore-invoked"));
     }
 
-    private static async Task RestoreAsync(string dotnet, string project)
+    private static async Task RestoreAsync(string dotnet, string project, string? packages = null)
     {
         string setup = Directory.CreateTempSubdirectory("arcanum-fixture-dotnet-").FullName;
 
@@ -3239,7 +3472,8 @@ public sealed class WorkspaceCheckToolTests : IDisposable
             File.WriteAllText(project, source.Replace("__FIXTURE_TARGET_FRAMEWORK__", framework, StringComparison.Ordinal));
 
             CappedChildProcessRunResult restored = await RunAsync(
-                ["restore", project, "--packages", CanonicalGlobalPackages(), "--ignore-failed-sources", "--disable-build-servers"], TimeSpan.FromMinutes(2));
+                packages is null ? ["restore", project, "--packages", CanonicalGlobalPackages(), "--ignore-failed-sources", "--disable-build-servers"]
+                    : ["restore", project, "--packages", packages, "--source", CanonicalGlobalPackages(), "--disable-build-servers"], TimeSpan.FromMinutes(2));
 
             Assert.True(restored.Outcome == CappedChildProcessOutcome.Completed && restored.ExitCode == 0,
                 $"Restore setup failed: {restored.Outcome}/{restored.ExitCode}.\n{restored.Stdout.Text}\n{restored.Stderr.Text}");

@@ -1,3 +1,4 @@
+using RetroDownfall.Arcanum.Infrastructure.ProcessExecution;
 using RetroDownfall.Arcanum.Infrastructure.Security;
 
 namespace RetroDownfall.Arcanum.Infrastructure.Workspaces.CodingTools;
@@ -16,6 +17,14 @@ internal static class WorkspaceCheckLaunchChainPolicy
 {
     internal static WorkspaceCheckLaunchChainSnapshot? Capture()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return ChildProcessFilesystemJail.WindowsBrokerPath is { } broker && WindowsAppContainerPolicy.IsSupported()
+                && CaptureWindows(broker) is { } host
+                && CaptureWindows(Path.Combine(Environment.SystemDirectory, "userenv.dll")) is { } library
+                ? new(host, library) : null;
+        }
+
         WorkspaceCheckLaunchFileSnapshot? shell =
             CaptureRootOwned("/bin/sh");
         WorkspaceCheckLaunchFileSnapshot? sandbox =
@@ -28,8 +37,25 @@ internal static class WorkspaceCheckLaunchChainPolicy
 
     internal static bool Revalidate(
         WorkspaceCheckLaunchChainSnapshot snapshot) =>
-        Matches(snapshot.Shell)
+        OperatingSystem.IsWindows() ? Capture() == snapshot : Matches(snapshot.Shell)
         && Matches(snapshot.SandboxExec);
+
+    private static WorkspaceCheckLaunchFileSnapshot? CaptureWindows(string path)
+    {
+        try
+        {
+            FileInfo file = new(path);
+
+            return file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0
+                && FileHandleIdentityInterop.TryGetPathMetadataNoFollow(path, out var metadata)
+                && metadata.Kind == FileSystemObjectKind.RegularFile
+                ? new(path, metadata.Identity, file.Length, file.LastWriteTimeUtc.Ticks) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 
     private static bool Matches(
         WorkspaceCheckLaunchFileSnapshot expected)

@@ -153,14 +153,15 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                 platform,
                 _settings.Enabled,
                 pinnedExecutableValid: true,
-                mandatoryJailAvailable: jailAvailable);
+                mandatoryJailAvailable: jailAvailable,
+                windowsFixture: OperatingSystem.IsWindows() && WorkspaceCheckWindows.Eligible(workspaceRoot));
 
         if (!platformStatus.IsEligible)
         {
             return platformStatus;
         }
 
-        if (HasEligibleOperatorCheck(_profiles, workspaceRoot))
+        if (!OperatingSystem.IsWindows() && HasEligibleOperatorCheck(_profiles, workspaceRoot))
         {
             return platformStatus;
         }
@@ -179,7 +180,8 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                 platform,
                 _settings.Enabled,
                 executable.Success,
-                jailAvailable);
+                jailAvailable,
+                windowsFixture: OperatingSystem.IsWindows() && WorkspaceCheckWindows.Eligible(workspaceRoot));
 
         if (!baseline.IsEligible || executable.Snapshot is null)
         {
@@ -196,6 +198,7 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
             executable.Snapshot);
 
         return sdk.Success
+            && (!OperatingSystem.IsWindows() || sdk.Snapshot?.MajorVersion == 11)
             && WorkspaceCheckLaunchChainPolicy.Capture() is not null
             ? baseline
             : baseline with
@@ -211,6 +214,7 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         WorkspaceProcessBoundary.RequiresContainment
         ? _settings.Enabled && HasCurrentConfiguration() && WorkspaceCheckAppleContainerRunner.IsAvailable()
             && WorkspaceCheckPortableToolchain.Resolve(workspaceRoot, _settings).Success
+        : OperatingSystem.IsWindows() ? GetStatus(workspaceRoot).IsEligible
         : OperatingSystem.IsMacOS()
         && _settings.Enabled
         && HasCurrentConfiguration()
@@ -252,7 +256,9 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         bool jailAvailable = _settings.Enabled && _mandatoryJailAvailability();
 
         WorkspaceCheckExecutionStatus status = WorkspaceCheckExecutionPolicy.Resolve(
-            platform, _settings.Enabled, pinnedExecutableValid: true, mandatoryJailAvailable: jailAvailable);
+            platform, _settings.Enabled, pinnedExecutableValid: true, mandatoryJailAvailable: jailAvailable,
+            windowsFixture: OperatingSystem.IsWindows() && check is not null && check.Receipt != Guid.Empty
+                && WorkspaceCheckWindows.Eligible(request.WorkspaceRoot));
 
         if (!status.IsEligible)
         {
@@ -265,7 +271,7 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
 
         _logger?.LogWarning(
             "{WorkspaceCheckRisk}",
-            WorkspaceCheckExecutionPolicy.ExplicitRiskReason);
+            status.Reason);
 
         WorkspaceCheckProfileResolution profile = _profiles.Resolve(
             request.ProfileId,
@@ -382,8 +388,8 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         }
 
         WorkspaceCheckPackageRootResolution packages =
-            WorkspaceCheckPackageRootPolicy.Resolve(
-                request.WorkspaceRoot);
+            WorkspaceCheckPackageRootPolicy.Resolve(request.WorkspaceRoot,
+                isolated: OperatingSystem.IsWindows());
 
         if (!packages.Success || packages.Snapshot is null)
         {
@@ -493,13 +499,17 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
             ChildProcessSandboxRequest sandbox =
                 ChildProcessSandboxRoots.ForWorkspaceCheck(
                     request.WorkspaceRoot,
+                    // AppContainers already read Program Files. Never grant permissions on the SDK.
+                    OperatingSystem.IsWindows() ? [packages.Snapshot.CanonicalPath] :
                     [
                         packages.Snapshot.CanonicalPath,
                         executable.Snapshot.DotNetRoot,
                         sdk.Snapshot.SdkPath,
                         sdk.Snapshot.RuntimePath,
                     ],
-                    directories.SandboxWritableRoots,
+                    OperatingSystem.IsWindows()
+                        ? [.. directories.SandboxWritableRoots, WorkspaceCheckArtifactsLayout.ProjectIntermediateRoot(directories.Artifacts, workspaceTarget!)]
+                        : directories.SandboxWritableRoots,
                     directories.Root);
 
             WorkspaceCheckExecutableRevalidation executableRevalidation =
@@ -592,6 +602,7 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                                 launchChain);
 
                         if (check is not null && (!identitiesValid || !restoreInputsNowValid
+                            || OperatingSystem.IsWindows() && !WorkspaceCheckWindows.Eligible(request.WorkspaceRoot)
                             || !check.IsCurrent(request.WorkspaceRoot)
                             || !check.Admit(binding!, HasCurrentConfiguration(), _mandatoryJailAvailability(), cancellationToken)))
                         {
@@ -1031,11 +1042,11 @@ internal sealed record WorkspaceCheckPackageRootRevalidation(
 internal static class WorkspaceCheckPackageRootPolicy
 {
     internal static WorkspaceCheckPackageRootResolution Resolve(
-        string workspaceRoot)
+        string workspaceRoot, bool isolated = false)
     {
         string userProfile = System.Environment.GetFolderPath(
             System.Environment.SpecialFolder.UserProfile);
-        string configured = Path.Combine(
+        string configured = isolated ? Path.Combine(Path.GetDirectoryName(workspaceRoot)!, "packages") : Path.Combine(
             userProfile,
             ".nuget",
             "packages");
@@ -1046,7 +1057,7 @@ internal static class WorkspaceCheckPackageRootPolicy
                 configured,
                 resolutionDepth: 0);
 
-            if (canonical is null)
+            if (canonical is null || isolated && !string.Equals(configured, canonical, StringComparison.OrdinalIgnoreCase))
             {
                 return Failure(
                     "restore_required",

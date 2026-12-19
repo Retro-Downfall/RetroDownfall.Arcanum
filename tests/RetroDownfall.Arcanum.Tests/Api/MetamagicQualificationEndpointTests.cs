@@ -508,8 +508,6 @@ public sealed class MetamagicQualificationEndpointTests
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
-        Skip.If(OperatingSystem.IsWindows(), "Creating a symbolic link can require elevated permissions.");
-
         string marker = Guid.NewGuid().ToString("N");
 
         var run = await RunAsync(mode, true, marker,
@@ -807,20 +805,35 @@ public sealed class MetamagicQualificationEndpointTests
                 {
                     string original = Path.Combine(workspace, ResultPath);
                     string replacement = original + ".replacement";
-                    if (scenario == "revoked")
+                    if (scenario == "revoked" && OperatingSystem.IsWindows())
                     {
-                        string outside = Path.Combine(factory.TempHome, "private-marker.txt");
+                        string outside = Directory.CreateDirectory(Path.Combine(factory.TempHome, "outside")).FullName;
 
-                        await File.WriteAllTextAsync(outside, marker, ct);
+                        await File.WriteAllTextAsync(Path.Combine(outside, "result.txt"), marker, ct);
 
-                        File.CreateSymbolicLink(replacement, outside);
+                        string docs = Path.GetDirectoryName(original)!;
+
+                        Directory.Move(docs, docs + "-original");
+
+                        WindowsTestJunction.Create(docs, outside);
                     }
                     else
                     {
-                        await File.WriteAllTextAsync(replacement, marker, ct);
-                    }
+                        if (scenario == "revoked")
+                        {
+                            string outside = Path.Combine(factory.TempHome, "private-marker.txt");
 
-                    File.Move(replacement, original, overwrite: true);
+                            await File.WriteAllTextAsync(outside, marker, ct);
+
+                            File.CreateSymbolicLink(replacement, outside);
+                        }
+                        else
+                        {
+                            await File.WriteAllTextAsync(replacement, marker, ct);
+                        }
+
+                        File.Move(replacement, original, overwrite: true);
+                    }
                 }
                 else
                 {

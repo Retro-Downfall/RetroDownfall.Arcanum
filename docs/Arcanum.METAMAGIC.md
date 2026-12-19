@@ -517,8 +517,26 @@ The trusted owner supplies the project, test sources, restore state and local ca
 | --- | --- | --- |
 | Loopback OpenAI-compatible native Wizard, stateful `ping-stream` | Installed macOS arm64, trusted .NET 11 and mandatory jail for build checks. Qwen4 and scripted transports have separate evidence. | Missing qualification, policy, first-party tool or workspace binding leaves ordinary routing or the existing denial. |
 | Buffered `ping` | Existing read-chain endpoint coverage. The shared Wizard can interpret a valid plan. Installed coding trials exercise streaming only. | No independent buffered coding qualification. |
-| Windows x64 and arm64 | No sealed build adapter. The macOS snapshot check cannot succeed. | Ordinary tool eligibility, trust and containment rules still apply. No Windows coding performance claim. |
+| Windows ARM64 | The Windows qualification test drives the v2 graph, real jailed .NET 11 processes and native observations. The shared endpoint suite exercises Wizard reads. | Production workspace checks remain unavailable. No Windows live provider cost claim. |
+| Windows x64 | The same Windows qualification code applies. | No independent x64 run. Ordinary eligibility, trust and containment still apply. |
 | Remote or stateless providers, `/v1`, Familiar, client-forwarded, Guild, external MCP and protected or ineligible turns | No first-party coding qualification. | Use the original owner and approval path. No inherited callback authority. |
+
+### Windows qualification
+
+Use Windows 11 ARM64 with the machine-wide .NET 11 SDK in Program Files and a matching Arcanum broker apphost. The portable SDK in a user-writable directory is insufficient. The fixture uses a private temp directory, builds its own two-source project and restores from cached packages into a fresh sibling `packages` directory. The runner grants no access to the global package cache or additional permissions on Program Files. Assembly inputs, SDK directory ownership, the broker path, Windows user environment library and restoration inputs are checked again at launch.
+
+The test seals `workspace`, its flat `obj` directory and files with read-only Windows access rules. The same digest algorithm uses the native relative path spelling. The fixture owner can restore access after the test. A per-run AppContainer gets read access to inputs and write access to its own output, intermediate, cache and temporary directories. The broker must confirm Job Object assignment before running the child. It removes its grants and profile on exit. A missing observation, a stale pin, a writable fixture, a missing broker or an untrusted SDK prevents execution. Production, arbitrary operator checks, external tools and Guild workspaces receive no new authority.
+
+Run the following from the repository root in PowerShell. Supply the built broker executable using `ARCANUM_PUBLISHED_EXECUTABLE`. Use a fresh PowerShell session so the temporary paths are process-local.
+
+```powershell
+$tempRoot = Join-Path $env:TEMP ("arcanum-check-" + [Guid]::NewGuid().ToString("N"))
+$env:TEMP = (New-Item -ItemType Directory -Path $tempRoot).FullName
+$env:TMP = $env:TEMP
+dotnet test tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj -c Release --filter FullyQualifiedName~Windows_Metamagic
+```
+
+The two cases exercise Metamagic decoding, single-use settlement and the real Windows execution path. The fixture supplies the actor declaration and receipt confirmations directly. A failing required test must leave no Debug callback. The successful case requires a distinct passing Debug result. Both cases passed on Windows 11 ARM64 with the .NET 11.0.101 Native AOT broker. A source write attempted by the test process was denied. The result parser and guarded read tests also exercise Windows directory junctions, so these checks do not require administrator privileges or Developer Mode. The macOS Python driver remains the live provider proof.
 
 ### Evidence and extension boundaries
 

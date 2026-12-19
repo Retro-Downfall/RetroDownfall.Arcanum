@@ -382,12 +382,15 @@ public sealed class WorkspaceCheckCapabilityReporter
 
         bool jailAvailable = check.Enabled
             && _mandatoryJailAvailability();
+        bool windowsFixture = OperatingSystem.IsWindows() && jailAvailable && WorkspaceCheckWindows.Eligible(workspaceRoot);
+
         WorkspaceCheckExecutionStatus platformStatus =
             WorkspaceCheckExecutionPolicy.Resolve(
                 platform,
                 check.Enabled,
                 pinnedExecutableValid: true,
-                mandatoryJailAvailable: jailAvailable);
+                mandatoryJailAvailable: jailAvailable,
+                windowsFixture: windowsFixture);
 
         if (!platformStatus.IsEligible)
         {
@@ -397,7 +400,7 @@ public sealed class WorkspaceCheckCapabilityReporter
         string containmentRoot = ResolveContainmentRoot(
             workspaceRoot,
             current.ResolveDefaultWorkspace());
-        if (WorkspaceCheckRuntime.HasEligibleOperatorCheck(WorkspaceCheckProfileCatalog.Create(check), containmentRoot))
+        if (!windowsFixture && WorkspaceCheckRuntime.HasEligibleOperatorCheck(WorkspaceCheckProfileCatalog.Create(check), containmentRoot))
         {
             return Map(platformStatus);
         }
@@ -413,7 +416,8 @@ public sealed class WorkspaceCheckCapabilityReporter
                 platform,
                 check.Enabled,
                 executable.Success,
-                jailAvailable);
+                jailAvailable,
+                windowsFixture: windowsFixture);
 
         if (!executableStatus.IsEligible
             || executable.Snapshot is null)
@@ -432,7 +436,7 @@ public sealed class WorkspaceCheckCapabilityReporter
                     workspaceRoot,
                     executable.Snapshot);
 
-            if (!sdk.Success)
+            if (!sdk.Success || windowsFixture && sdk.Snapshot?.MajorVersion != 11)
             {
                 return new WorkspaceCheckCapabilityStatus(
                     false,

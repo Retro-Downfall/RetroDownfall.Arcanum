@@ -397,9 +397,10 @@ public sealed class WorkspaceCheckTrxParserTests
         try
         {
             Directory.Delete(resultsRoot);
-            Directory.CreateSymbolicLink(
-                resultsRoot,
-                externalRoot);
+            if (OperatingSystem.IsWindows())
+                Support.WindowsTestJunction.Create(resultsRoot, externalRoot);
+            else
+                Directory.CreateSymbolicLink(resultsRoot, externalRoot);
 
             WorkspaceCheckTrxParseResult parsed =
                 WorkspaceCheckTrxParser.Parse(

@@ -87,6 +87,21 @@ internal static class WorkspaceCheckEnvironmentBuilder
         result["NUGET_XMLDOC_MODE"] = "skip";
         result["HOME"] = paths.Home;
 
+        if (OperatingSystem.IsWindows())
+        {
+            result["USERPROFILE"] = paths.Home;
+
+            result["APPDATA"] = paths.Home;
+
+            result["LOCALAPPDATA"] = paths.Home;
+
+            result["ProgramFiles"] = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+
+            result["ProgramFiles(x86)"] = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+
+            result["ProgramData"] = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        }
+
         result["XDG_DATA_HOME"] = Path.Combine(
             paths.Home,
             ".local",

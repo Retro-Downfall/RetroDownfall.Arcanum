@@ -21,13 +21,14 @@ internal static class WorkspaceCheckExecutionPolicy
         "workspace_check is unavailable on Linux because the mandatory filesystem jail is not active in this beta.";
 
     internal const string WindowsUnavailableReason =
-        "workspace_check is unavailable on Windows because no mandatory filesystem jail is available.";
+        "Windows workspace checks require a sealed Metamagic fixture and a trusted AppContainer toolchain.";
 
     internal static WorkspaceCheckExecutionStatus Resolve(
         string platform,
         bool enabled,
         bool pinnedExecutableValid,
-        bool mandatoryJailAvailable)
+        bool mandatoryJailAvailable,
+        bool windowsFixture = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(platform);
 
@@ -46,7 +47,9 @@ internal static class WorkspaceCheckExecutionPolicy
 
         if (string.Equals(platform, "Windows", StringComparison.OrdinalIgnoreCase))
         {
-            return new WorkspaceCheckExecutionStatus(false, true, WindowsUnavailableReason);
+            return windowsFixture && mandatoryJailAvailable && pinnedExecutableValid
+                ? new(true, false, "Isolated .NET qualification using Windows AppContainer and Job Object containment.")
+                : new(false, true, WindowsUnavailableReason);
         }
 
         if (!string.Equals(platform, "macOS", StringComparison.OrdinalIgnoreCase))
@@ -94,6 +97,8 @@ internal static class WorkspaceCheckExecutionPolicy
 
     private static bool ProbeMandatoryJail()
     {
+        if (OperatingSystem.IsWindows()) return ProcessExecution.WindowsAppContainerPolicy.IsSupported();
+
         if (!OperatingSystem.IsMacOS()
             || !File.Exists("/usr/bin/sandbox-exec"))
         {
