@@ -19,7 +19,7 @@ namespace RetroDownfall.Arcanum.Api.Intelligence;
 
 /// <summary>Work owns the immutable selection and duplicate fence. It never holds an executable proposal.</summary>
 internal sealed class MetamagicSelection(MetamagicHarness harness, string workspace, bool observeChecks = false,
-    MetamagicBinding? binding = null, Func<CancellationToken, Task<bool>>? recheck = null, byte[]? witnessKey = null)
+    MetamagicBinding? binding = null, Func<CancellationToken, Task<bool>>? recheck = null, byte[]? witnessKey = null, string? fixtureSnapshot = null)
 {
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
 
@@ -30,6 +30,8 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
     internal string Workspace { get; } = workspace;
 
     internal bool ObserveChecks { get; } = observeChecks;
+
+    internal string? FixtureSnapshot { get; } = fixtureSnapshot;
 
     internal async Task<bool> IsValidAsync(ChatClientLease lease, LocalRuntimeInspector? inspector,
         ArcanumSettings settings, CancellationToken ct)
@@ -109,6 +111,7 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
         {
             "baseline" or "build-serial" => MetamagicHarness.Baseline,
             "build-test" => MetamagicHarness.BuildTest,
+            "build-verify" => MetamagicHarness.BuildVerify,
             "context" => MetamagicHarness.Context,
             "retained" => MetamagicHarness.Retained,
             "guarded" => MetamagicHarness.Guarded,
@@ -121,8 +124,15 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
         // Only the isolated Testing owner shares the key with its independent transport observer.
         string? key = configuration["ARCANUM_METAMAGIC_WITNESS_KEY"];
 
-        return harness is null ? null : new(harness, root, mode is "build-serial" or "build-test",
-            witnessKey: key is { Length: 64 } && key.All(char.IsAsciiHexDigit) ? Convert.FromHexString(key) : null);
+        string? pin = configuration["ARCANUM_METAMAGIC_FIXTURE_SNAPSHOT"];
+
+        if (pin is not { Length: 64 } || !pin.All(char.IsAsciiHexDigit)) pin = null;
+
+        if (mode == "build-verify" && pin is null) return null;
+
+        return harness is null ? null : new(harness, root, mode is "build-serial" or "build-test" or "build-verify",
+            witnessKey: key is { Length: 64 } && key.All(char.IsAsciiHexDigit) ? Convert.FromHexString(key) : null,
+            fixtureSnapshot: pin);
     }
 }
 
@@ -130,6 +140,10 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
 internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string workspace, MetamagicSelection selection,
     Func<bool>? bindingCurrent = null)
 {
+    // The internal MCP receiver has its own execution context. Capture the owner
+    // explicitly for pre-start checks and require ambient identity in Wizard itself.
+    private Func<bool>? CheckLaunchBinding { get; init; }
+
     private const string Control = "metamagic";
 
     private const string Read = "read_file";
@@ -141,15 +155,26 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
           "tool":"workspace_check","arguments":{"profile":"dotnet-test","options":{"configuration":"release"}}}}
         """;
 
+    private const string VerifyControl = """
+        {"version":2,"when":"buildSucceeded","target":"CheckedTests.csproj","action":{
+          "tool":"workspace_check","arguments":{"profile":"dotnet-test","options":{"configuration":"release"}}},
+          "then":{"when":"requiredTestPassed","tool":"workspace_check",
+          "arguments":{"profile":"dotnet-test","options":{"configuration":"debug"}}}}
+        """;
+
+    private static readonly JsonElement VerifyProposal = JsonElement.Parse(VerifyControl);
+
+    private static readonly JsonElement DebugOptions = JsonElement.Parse("""{"configuration":"debug"}""");
+
     private static readonly JsonElement BuildProposal = JsonElement.Parse(BuildControl);
 
     private static readonly JsonElement ReleaseOptions = JsonElement.Parse("""{"configuration":"release"}""");
 
-    private static FunctionCallContent CheckCall(string id, string profile) => new(id, Check, new Dictionary<string, object?>
+    private static FunctionCallContent CheckCall(string id, string profile, bool debug = false) => new(id, Check, new Dictionary<string, object?>
     {
         ["profile"] = profile,
         // Preserve an object through both the journal writer and MEAI payload fingerprint.
-        ["options"] = ReleaseOptions,
+        ["options"] = debug ? DebugOptions : ReleaseOptions,
     });
 
     private const int MaxProposalBytes = MetamagicPlan.MaxControlBytes;
@@ -201,8 +226,12 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
     internal sealed record BuildDecision(Guid Id, int Round, string Snapshot) : Decision(Id, Round)
     {
-        internal override FunctionCallContent CreateCall() => CheckCall(CallId, "dotnet-test");
+        internal bool Verify { get; init; }
+
+        internal override FunctionCallContent CreateCall() => CheckCall(CallId, "dotnet-test", Verify);
     }
+
+    private sealed record RequiredTest(int Round, NativeCheckEvidence Build) : Proposal(Round);
 
     internal sealed record Callback(Decision Decision, Guid PredecessorReceipt,
         NativeReadFileInput? Prerequisite = null, NativeCheckBinding? Build = null)
@@ -214,7 +243,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     {
         if (_harness.UsesReadPlans != (callback.Decision is ReadDecision { PlanFingerprint: not null })) return false;
 
-        if (!_harness.UsesReadPlans) return InputsCurrent(callback);
+        if (!_harness.UsesReadPlans && !_harness.VerifiesBuild) return InputsCurrent(callback);
 
         // Never hold the transition lock across filesystem or live authority checks.
         var reservation = Volatile.Read(ref _pending);
@@ -252,7 +281,13 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         return source is null ? null : new(source, callback?.Build)
         {
-            DecisionId = (proposal as BuildDecision)?.Id ?? Guid.Empty,
+            DecisionId = (proposal as BuildDecision)?.Id ?? callback?.Decision.Id ?? Guid.Empty,
+            Configuration = callback?.Decision is BuildDecision { Verify: true }
+                || (callback is null && selection.FixtureSnapshot is not null
+                    && call.Arguments?.TryGetValue("options", out var value) == true
+                    && value is JsonElement options && JsonElement.DeepEquals(options, DebugOptions))
+                ? "debug" : "release",
+            BindingCurrent = CheckLaunchBinding,
         };
     }
 
@@ -286,7 +321,10 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
             return null;
         }
 
-        if (!selection.Harness.UsesReadPlans) return new(native, canonicalRoot!, selection);
+        if (!selection.Harness.UsesReadPlans && !selection.Harness.VerifiesBuild) return new(native, canonicalRoot!, selection);
+
+        if (selection.Harness.VerifiesBuild && (selection.FixtureSnapshot is null
+            || NativeCheckObservation.Snapshot(canonicalRoot!) != selection.FixtureSnapshot)) return null;
 
         var owner = InferenceWorkAttempt.Current;
 
@@ -298,14 +336,18 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         string tools = PromptCachePlanner.ComputeToolSchemaDigest(options.Tools);
 
-        bool Current() => ReferenceEquals(owner, InferenceWorkAttempt.Current)
-            && ReferenceEquals(owner.Work.Metamagic, selection) && !owner.WasSteered
+        bool Live() => ReferenceEquals(owner.Work.Metamagic, selection) && !owner.WasSteered
             && !owner.Work.StopToken.IsCancellationRequested && !owner.Token.IsCancellationRequested
             && !context.ProtectedContent && lease.Provider.Endpoint == endpointName
-            && ReferenceEquals(native, ToolExecutionPipeline.ResolveRegisteredFunction(options, Read))
+            && ReferenceEquals(native, ToolExecutionPipeline.ResolveRegisteredFunction(options, selection.ObserveChecks ? Check : Read))
             && tools == PromptCachePlanner.ComputeToolSchemaDigest(options.Tools);
 
-        return Current() ? new(native, canonicalRoot!, selection, Current) : null;
+        bool Current() => ReferenceEquals(owner, InferenceWorkAttempt.Current) && Live();
+
+        return Current() ? new(native, canonicalRoot!, selection, Current)
+        {
+            CheckLaunchBinding = selection.Harness.VerifiesBuild ? Live : null,
+        } : null;
     }
 
     internal ChatOptions DescribeToProvider(ChatOptions nativeOptions)
@@ -316,7 +358,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         provider.Tools = nativeOptions.Tools!.Select(tool =>
             !ReferenceEquals(tool, nativeTool) ? tool
-                : selection.ObserveChecks ? new CheckDeclaration(nativeTool)
+                : selection.ObserveChecks ? new CheckDeclaration(nativeTool, _harness.VerifiesBuild)
                 : _harness.UsesReadPlans ? new PlanDeclaration(nativeTool, _harness.RepeatsReads)
                 : new ReadDeclaration(nativeTool)).ToList();
 
@@ -328,7 +370,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         // Any new provider pass, including a cache retry, retires the entire prior plan.
         if (toolRounds > 0 && _harness.Entry.Strategy == CompactWorkspaceV1) ledger.CompactOptionalWorkspace();
 
-        if (_harness.UsesReadPlans)
+        if (_harness.UsesReadPlans || _harness.VerifiesBuild)
         {
             lock (_settlement)
             {
@@ -367,6 +409,9 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         if (route.Strategy == FallbackV1) return null;
 
+        if (_harness.VerifiesBuild && route.Strategy == ConfirmedBuildV1)
+            return AdvanceCheck(batch, mayReuse ? check : null);
+
         if (batch.Proposal is AuthoredPlan or PlanStep)
             PlanOutcome = receipt is null ? "unconfirmed" : "ineligible";
 
@@ -387,6 +432,44 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
             LiteralTestV1 when ready?.Decision is BuildDecision => ready,
             _ => null,
         };
+    }
+
+    // One closed build plan. Both links reenter the normal pipeline and require a
+    // distinct confirmed invocation. The actor alone can decide how to handle a miss.
+    private Callback? AdvanceCheck(Batch batch, NativeCheckEvidence? check)
+    {
+        PlanOutcome = "guardMiss";
+
+        if (check is not { CompleteOutput: true, Configuration: "release" }
+            || check.Binding.Snapshot != selection.FixtureSnapshot) return null;
+
+        Batch? next = null;
+
+        BuildDecision decision;
+
+        if (batch.Proposal is BuildDecision build && check.AllowsTest(build.Id, build.Snapshot))
+        {
+            decision = build;
+
+            int round = batch.Round + 1;
+
+            next = new(round, batch.Tools, new RequiredTest(round, check));
+        }
+        else if (batch.Proposal is RequiredTest targeted && check.AllowsVerification(targeted.Build))
+        {
+            decision = new(Guid.NewGuid(), batch.Round, check.Binding.Snapshot) { Verify = true };
+
+            if (!selection.Reserve(decision.CallId)) return null;
+        }
+        else return null;
+
+        PlanOutcome = null;
+
+        var callback = new Callback(decision, check.Receipt, Build: check.Binding);
+
+        Volatile.Write(ref _pending, new Reservation(callback, next));
+
+        return callback;
     }
 
     internal Result<Proposal?> Decode(List<FunctionCallContent> calls, IReadOnlyList<ChatResponseUpdate> updates, int round)
@@ -421,7 +504,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         FunctionCallContent call = calls[index];
 
-        if (model.Strategy == WizardWithBuildProposalV1)
+        if (model.Strategy is WizardWithBuildProposalV1 or WizardWithBuildVerificationV2)
             return DecodeBuild(calls, call, updates, index, round);
 
         if (model.Strategy is not (WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2)
@@ -503,12 +586,13 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
                 || !IsString(args.GetProperty("profile"), "dotnet-build")
                 || !HasFields(args.GetProperty("options"), 1, "configuration")
                 || !IsString(args.GetProperty("options").GetProperty("configuration"), "release")
-                || !JsonElement.DeepEquals(BuildProposal, args.GetProperty(Control))
+                || !JsonElement.DeepEquals(_harness.VerifiesBuild ? VerifyProposal : BuildProposal, args.GetProperty(Control))
                 || !IsInteger(args.GetProperty(Control).GetProperty("version"), out _)) return Invalid(index);
 
             calls[index] = CheckCall(call.CallId, "dotnet-build");
 
-            if (_issued || NativeCheckObservation.Snapshot(workspace) is not { } snapshot)
+            if (_issued || NativeCheckObservation.Snapshot(workspace) is not { } snapshot
+                || _harness.VerifiesBuild && snapshot != selection.FixtureSnapshot)
                 return Result<Proposal?>.Success(null);
 
             _issued = true;
@@ -622,23 +706,25 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         });
     }
 
-    private sealed class CheckDeclaration(McpBridgeTool native) : AIFunctionDeclaration
+    private sealed class CheckDeclaration(McpBridgeTool native, bool verify) : AIFunctionDeclaration
     {
         public override string Name => native.Name;
 
         public override string Description => native.Description +
-            " On the sole dotnet-build call for CheckedTests.csproj in release, optionally declare the exact conditional dotnet-test in metamagic.";
+            (verify
+                ? " On one Release build of CheckedTests.csproj, optionally declare the exact v2 Release test and conditional Debug verification."
+                : " On the sole dotnet-build call for CheckedTests.csproj in release, optionally declare the exact conditional dotnet-test in metamagic.");
 
-        public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema);
+        public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema, verify);
 
-        private static JsonElement Extend(JsonElement schema)
+        private static JsonElement Extend(JsonElement schema, bool verify)
         {
             var tree = System.Text.Json.Nodes.JsonNode.Parse(schema.GetRawText())!.AsObject();
 
             tree["properties"]![Control] = new System.Text.Json.Nodes.JsonObject
             {
                 ["type"] = "object",
-                ["const"] = System.Text.Json.Nodes.JsonNode.Parse(BuildControl),
+                ["const"] = System.Text.Json.Nodes.JsonNode.Parse(verify ? VerifyControl : BuildControl),
             };
 
             using var extended = JsonDocument.Parse(tree.ToJsonString());

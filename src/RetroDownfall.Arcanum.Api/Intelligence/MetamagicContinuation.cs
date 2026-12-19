@@ -37,6 +37,8 @@ internal sealed class MetamagicContinuation
         {
             MetamagicAttempt.ReadDecision read =>
                 (Literal(read.Predecessor), "readRangeCompleted", Literal(read.Successor)),
+            MetamagicAttempt.BuildDecision { Verify: true } =>
+                ("workspace_check:dotnet-test:release", "requiredTestPassed:CheckedTest.Required", "workspace_check:dotnet-test:debug"),
             MetamagicAttempt.BuildDecision =>
                 ("workspace_check:dotnet-build:release", "buildSucceeded:CheckedTests.csproj", "workspace_check:dotnet-test:release"),
             _ => throw new InvalidOperationException("Unknown Metamagic decision."),

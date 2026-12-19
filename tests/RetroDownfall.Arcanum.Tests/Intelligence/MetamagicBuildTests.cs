@@ -212,6 +212,158 @@ public sealed class MetamagicBuildTests
         }
     }
 
+    [Theory]
+    [InlineData("pass")]
+    [InlineData("failed")]
+    [InlineData("skip")]
+    [InlineData("zero")]
+    [InlineData("partial")]
+    [InlineData("missing")]
+    [InlineData("wrong-case")]
+    [InlineData("reused-run")]
+    [InlineData("reused-receipt")]
+    [InlineData("other-input")]
+    [InlineData("other-config")]
+    [InlineData("other-decision")]
+    public void Only_the_complete_targeted_test_can_release_independent_verification(string scenario)
+    {
+        Guid decision = Guid.NewGuid();
+
+        var build = new NativeCheckEvidence(Guid.NewGuid(), Binding(), Guid.NewGuid(), "dotnet-build", "ok", 0,
+            0, 0, 0, 0, "none") { DecisionId = decision, CompleteOutput = true };
+
+        var result = new WorkspaceCheckToolResultEnvelope
+        {
+            ProfileId = "dotnet-test",
+            SelectedSdkVersion = build.Binding.Sdk.Version,
+            Status = "ok",
+            ExitCode = 0,
+            StandardOutput = "All tests passed.",
+            TotalTestCount = scenario == "zero" ? 0 : 1,
+            PassedTestCount = scenario is "failed" or "skip" or "zero" ? 0 : 1,
+            FailedTestCount = scenario == "failed" ? 1 : 0,
+            SkippedTestCount = scenario == "missing" ? null : scenario == "skip" ? 1 : 0,
+            Truncated = scenario == "partial",
+        };
+
+        NativeCheckObservation owner = new("source", build.Binding)
+        {
+            Receipt = scenario == "reused-receipt" ? build.Receipt : Guid.NewGuid(),
+            DecisionId = scenario == "other-decision" ? Guid.NewGuid() : decision,
+            Configuration = scenario == "other-config" ? "debug" : "release",
+        };
+
+        var run = new CappedChildProcessRunResult { Outcome = CappedChildProcessOutcome.Completed, ObservedCompletion = true };
+
+        owner.Complete(scenario == "other-input" ? build.Binding with { Restore = "other" } : build.Binding,
+            scenario == "reused-run" ? build.Run : Guid.NewGuid(), run, result,
+            MetamagicVerifier.Hash(scenario == "wrong-case" ? "Other.Required|Passed" : "CheckedTest.Required|Passed"));
+
+        var test = Assert.IsType<NativeCheckEvidence>(owner.Confirm(owner.Receipt, true, false));
+
+        Assert.Equal(scenario == "pass", test.AllowsVerification(build));
+
+        Assert.Null(owner.Confirm(owner.Receipt, true, false));
+    }
+
+    [Fact]
+    public void Verification_selection_requires_an_isolated_owner_pin_and_non_forwarded_session()
+    {
+        IConfiguration config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+
+        config["ARCANUM_TEST_IN_MEMORY_CREDENTIALS"] = "1";
+
+        config["ASPNETCORE_ENVIRONMENT"] = "Testing";
+
+        config["ARCANUM_METAMAGIC_QUALIFICATION"] = "build-verify";
+
+        config["ARCANUM_METAMAGIC_QUALIFICATION_WORKSPACE"] = Path.GetTempPath();
+
+        var request = new PingRequest("test", SessionId: Guid.NewGuid());
+
+        foreach (var invalid in new[] { null, "", "garbage", new string('g', 64) })
+        {
+            config["ARCANUM_METAMAGIC_FIXTURE_SNAPSHOT"] = invalid;
+
+            Assert.Null(MetamagicSelection.Capture(config, request));
+        }
+
+        config["ARCANUM_METAMAGIC_FIXTURE_SNAPSHOT"] = new string('a', 64);
+
+        var selection = Assert.IsType<MetamagicSelection>(MetamagicSelection.Capture(config, request));
+
+        Assert.True(selection.Harness.VerifiesBuild);
+
+        Assert.Equal("d561c1867a5c946390aae35e15de88ee42a04c6221cb29f4a8d8f84425f9524c", selection.Harness.Digest);
+
+        Assert.Equal(selection.Harness.Digest, MetamagicHarness.Decode(selection.Harness.Encode()).Value.Digest);
+
+        Assert.Null(MetamagicSelection.Capture(config, request with { ForwardClientTools = true }));
+
+        Assert.Null(MetamagicSelection.Capture(config, request with { SessionId = null }));
+
+        config["ASPNETCORE_ENVIRONMENT"] = "Production";
+
+        Assert.Null(MetamagicSelection.Capture(config, request));
+    }
+
+    [Theory]
+    [InlineData("debug", "release")]
+    [InlineData("requiredTestPassed", "exitZero")]
+    [InlineData("workspace_check", "external")]
+    [InlineData("CheckedTests.csproj", "Other.csproj")]
+    [InlineData("version", "arbitrary")]
+    [InlineData("dotnet-test", "dotnet-lint")]
+    public async Task Only_the_exact_verification_contract_can_be_authored(string field, string replacement)
+    {
+        await using ScriptedMcpClient client = new(1);
+
+        using var schema = JsonDocument.Parse("""{"type":"object","properties":{}}""");
+
+        McpBridgeTool tool = new("workspace_check", "check", schema.RootElement, client, 4096);
+
+        var attempt = new MetamagicAttempt(tool, Path.GetTempPath(),
+            new(MetamagicHarness.BuildVerify, Path.GetTempPath(), observeChecks: true));
+
+        var declaration = Assert.IsAssignableFrom<AIFunctionDeclaration>(
+            Assert.Single(attempt.DescribeToProvider(new() { Tools = [tool] }).Tools!));
+
+        var proposal = declaration.JsonSchema.GetProperty("properties").GetProperty("metamagic").GetProperty("const");
+
+        string invalid = proposal.GetRawText().Replace(field, replacement, StringComparison.Ordinal);
+
+        Assert.NotEqual(proposal.GetRawText(), invalid);
+
+        string raw = """{"profile":"dotnet-build","options":{"configuration":"release"},"metamagic":""" + invalid + "}";
+
+        FunctionCallContent call = new("build", "workspace_check", new Dictionary<string, object?> { ["metamagic"] = true })
+        {
+            RawRepresentation = OpenAI.Chat.ChatToolCall.CreateFunctionToolCall("build", "workspace_check", BinaryData.FromString(raw)),
+        };
+
+        attempt.Prepare(new(null, new(4, 4, 4096, 4096)), 0);
+
+        Assert.True(attempt.Decode([call], [], 0).IsFailure);
+
+        Assert.Null(attempt.Settle(0, null, true));
+    }
+
+    [Fact]
+    public void Live_binding_loss_denies_process_start_even_after_a_valid_reservation()
+    {
+        var expected = Binding();
+
+        bool active = false;
+
+        var observation = new NativeCheckObservation("source", expected) { BindingCurrent = () => active };
+
+        Assert.False(observation.Admit(expected, true, true, default));
+
+        active = true;
+
+        Assert.False(observation.Admit(expected, true, true, default));
+    }
+
     private static NativeCheckBinding Binding() => new("source", "restore", "enabled", new ResourceLimits(),
         new("/dotnet", "/", default, 1, 1, true),
         new("11.0.101", 11, "/sdk", "11.0.1", "/runtime", "/", default, default, "/sdk/dotnet.dll", default, "sha"),

@@ -132,6 +132,19 @@ class ChainProofTests(unittest.TestCase):
             checks, _ = chain.inspect_arm(raw, mode, marker, witness, receipt_map.__getitem__)
             self.assertFalse(checks["markerWithheldUntilThirdRead"])
 
+    def test_batching_is_graded_as_one_actor_call_group_and_zero_omissions(self):
+        raw, marker, witness, receipts = complete_observation("ordinary")
+        sends = raw["physicalSends"]
+        sends[0]["reply"]["toolCalls"] = [s["reply"]["toolCalls"][0] for s in sends[:3]]
+        del sends[1:3]
+        del raw["hostEvents"][1:3]
+        checks, costs = chain.inspect_arm(raw, "batch", marker, witness, receipts.__getitem__)
+        self.assertTrue(all(checks.values()), checks)
+        self.assertEqual(2, costs["forwarded"])
+        sends[0]["reply"]["toolCalls"].reverse()
+        checks, _ = chain.inspect_arm(raw, "batch", marker, witness, receipts.__getitem__)
+        self.assertFalse(checks["actorCallIdsMatchHost"])
+
     def test_provider_answer_and_actor_silence_are_verified_directly(self):
         for mode in ("ordinary", "chain-v2"):
             raw, marker, witness, receipts = complete_observation(mode)

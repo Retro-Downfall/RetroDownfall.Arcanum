@@ -31,6 +31,7 @@ internal enum MetamagicStrategy
     LiteralTestV1,
     WizardWithReadPlanV2,
     WizardWithReadChainV2,
+    WizardWithBuildVerificationV2,
 }
 
 [JsonConverter(typeof(StringOnlyJsonStringEnumConverter<MetamagicOutcome>))]
@@ -175,6 +176,8 @@ internal sealed class MetamagicHarness
 
     internal bool UsesReadPlans => Next(Entry, Prepared).Strategy is WizardWithReadPlanV2 or WizardWithReadChainV2;
 
+    internal bool VerifiesBuild => Next(Entry, Prepared).Strategy == WizardWithBuildVerificationV2;
+
     internal bool RepeatsReads => Next(Entry, Prepared).Strategy == WizardWithReadChainV2;
 
     internal MetamagicNode Next(MetamagicNode source, MetamagicOutcome outcome) => _routes[(source.Id, outcome)];
@@ -284,7 +287,7 @@ internal sealed class MetamagicHarness
 
         bool buildGuard = nodes.Values.Any(node => node.Strategy == ConfirmedBuildV1);
 
-        if (buildGuard != (author == WizardWithBuildProposalV1)) return Invalid;
+        if (buildGuard != (author is WizardWithBuildProposalV1 or WizardWithBuildVerificationV2)) return Invalid;
 
         var canonical = definition with
         {
@@ -297,7 +300,7 @@ internal sealed class MetamagicHarness
 
     private static int PortCount(MetamagicStrategy strategy) => strategy switch
     {
-        WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or ConfirmedRangeV1 or ConfirmedBuildV1 => 2,
+        WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2 or ConfirmedRangeV1 or ConfirmedBuildV1 => 2,
         CompleteV1 or FallbackV1 or LiteralReadV1 or LiteralTestV1 => 0,
         _ => 1,
     };
@@ -305,9 +308,9 @@ internal sealed class MetamagicHarness
     private static bool Compatible(MetamagicStrategy source, MetamagicOutcome output, MetamagicStrategy target) =>
         (source, output, target) switch
         {
-            (ContextV1 or CompactWorkspaceV1, Prepared, WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1) => true,
-            (WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1, Answer, CompleteV1) => true,
-            (WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1, Calls, NativeBatchV1) => true,
+            (ContextV1 or CompactWorkspaceV1, Prepared, WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2) => true,
+            (WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2, Answer, CompleteV1) => true,
+            (WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2, Calls, NativeBatchV1) => true,
             (NativeBatchV1, Settled, RecoveryV1) => true,
             (RecoveryV1, Continue, FallbackV1 or ConfirmedRangeV1 or ConfirmedBuildV1) => true,
             (ConfirmedRangeV1, Eligible, LiteralReadV1) => true,
@@ -367,9 +370,13 @@ internal sealed class MetamagicHarness
 
     internal static MetamagicHarness Combined { get; } = FromBaseline([ContextEdit, .. FlowEdits]);
 
-    internal static MetamagicHarness BuildTest { get; } = FromBaseline(
+    internal static MetamagicHarness BuildTest { get; } = BuildProgram(WizardWithBuildProposalV1);
+
+    internal static MetamagicHarness BuildVerify { get; } = BuildProgram(WizardWithBuildVerificationV2);
+
+    private static MetamagicHarness BuildProgram(MetamagicStrategy author) => FromBaseline(
     [
-        new(OrdinaryModel, new("model", WizardWithBuildProposalV1), null, null),
+        new(OrdinaryModel, new("model", author), null, null),
         new(null, new("guard", ConfirmedBuildV1), null, null),
         new(null, new("callback", LiteralTestV1), null, null),
         new(null, null, ReturnToModel, ReturnToModel with { To = "guard" }),

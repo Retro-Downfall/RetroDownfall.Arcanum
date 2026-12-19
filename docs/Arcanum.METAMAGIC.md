@@ -1,6 +1,6 @@
 # Metamagic execution graphs
 
-Metamagic lets Arcanum use a decision the model already made when a native tool later proves its prerequisite. Wizard runs a typed, editable harness in an isolated qualification workspace. Version 1 supports a guarded native read, an optional workspace context policy and a [guarded build followed by a test](#build-and-test). Offline search can propose an inactive revision or decline selection. Ordinary Wizard remains the default. A successful mechanism demonstration alone never enables a revision. The owning reference documents describe the public interfaces.
+Metamagic lets Arcanum use a decision the model already made when a native tool later proves its prerequisite. Wizard runs a typed, editable harness in an isolated qualification workspace. Version 1 supports a guarded native read, an optional workspace context policy and a [guarded build followed by a test](#build-and-test). Offline search can propose an inactive revision or decline selection. The [coding workflows](#coding-workflows) exercise project inspection and conditional verification in disposable .NET 11 projects. Ordinary Wizard remains the default. A successful mechanism demonstration alone never enables a revision. The owning reference documents describe the public interfaces.
 
 Start with [the guarded read](#the-guarded-read). For changes to the runtime, read [authority and settlement](#authority-and-settlement) before modifying the loop. For optimizer work, start with [editable harness revisions](#editable-harness-revisions) and [paired evaluation](#paired-evaluation).
 
@@ -12,7 +12,6 @@ The [HarnessMM integration guide](https://github.com/microsoft/HarnessMinusMinus
 
 The [continuation witness](#verifying-skipped-continuations) verifies the original guarded action. The isolated [version 2 plan](#version-2-read-plans) adds bounded graphs, replanning and [repeated guarded reads](#repeated-guarded-reads). The following experiments remain open.
 
-- Extend native decisions to realistic multi-step coding tasks.
 - Optimize repeated context and tool history across long turns.
 - Evaluate typed selection and abstention when several actions qualify.
 - Search composed harness edits across generations on real Wizard runs.
@@ -381,6 +380,7 @@ For an isolated host set the fixture workspace described [above](#the-guarded-re
 | `combined` | `Combined` | Keep the first ranked chunk | Declare, validate and check the guard |
 | `build-serial` | `Baseline` | Ordinary | Observe the two checks chosen by separate provider calls |
 | `build-test` | `BuildTest` | Ordinary | Declare the Release test and check the build receipt |
+| `build-verify` | `BuildVerify` | Ordinary | Require the exact Release test before independent Debug verification |
 
 The live read driver exercises the disabled, retained and guarded arms. The endpoint suite also exercises the baseline, context and combined revisions on both native routes. A fixture without workspace retrieval cannot measure a token saving from compaction.
 
@@ -395,7 +395,7 @@ The live read driver exercises the disabled, retained and guarded arms. The endp
 | Recovery | Existing progress, correction and effect state | An authorized continuation or the owning terminal result |
 | Completion | Existing validated final reply or documented handoff | A request for ordinary finalization |
 
-The v1 compiler binds every strategy name to one immutable implementation contract. The pass starts at `ContextV1` or `CompactWorkspaceV1`. `Prepared` selects `WizardV1`, `WizardWithReadProposalV1`, `WizardWithBuildProposalV1`, `WizardWithReadPlanV2` or `WizardWithReadChainV2`. An `Answer` selects `CompleteV1` for ordinary validation and finalization. `Calls` selects `NativeBatchV1`. Only a settled round reaches `RecoveryV1`, and only host-authorized continuation takes `Continue` to `FallbackV1` or a matching guard. The read program pairs `ConfirmedRangeV1` with `LiteralReadV1`. The build program pairs `ConfirmedBuildV1` with `LiteralTestV1`. The compiler rejects mixed pairs. Each guard routes `Abstain` to fallback and `Eligible` to its literal action. Fallback ends this pass and prepares a new send. A literal action ends it at native admission. Host failures and stops take precedence over all ports.
+The v1 compiler binds every strategy name to one immutable implementation contract. The pass starts at `ContextV1` or `CompactWorkspaceV1`. `Prepared` selects `WizardV1`, `WizardWithReadProposalV1`, `WizardWithBuildProposalV1`, `WizardWithBuildVerificationV2`, `WizardWithReadPlanV2` or `WizardWithReadChainV2`. An `Answer` selects `CompleteV1` for ordinary validation and finalization. `Calls` selects `NativeBatchV1`. Only a settled round reaches `RecoveryV1`, and only host-authorized continuation takes `Continue` to `FallbackV1` or a matching guard. The read program pairs `ConfirmedRangeV1` with `LiteralReadV1`. The build program pairs `ConfirmedBuildV1` with `LiteralTestV1`. The compiler rejects mixed pairs. Each guard routes `Abstain` to fallback and `Eligible` to its literal action. Fallback ends this pass and prepares a new send. A literal action ends it at native admission. Host failures and stops take precedence over all ports.
 
 The version 1 attempt graph has at most one dependency, from the sole call in round R to its fully specified successor in R+1. The interpreter atomically consumes the batch for R once. A mismatched round cannot take the slot. A missing or incomplete observation consumes the opportunity and returns to Wizard. No callback can author another callback. The host rechecks both input identities before dispatch and the native owner checks them again at read or process launch time. A repeated call ID cannot authorize another operation in the same selected Work.
 
@@ -475,6 +475,81 @@ python3.14 -B scripts/qualify_metamagic_checks.py --executable /absolute/path/to
 Each arm has a private profile, Session, workspace and pinned SDK. The driver restores offline, seals the disposable input tree and clears the flags during teardown. It checks the apphost PID, Native AOT status and profile. The scripted loopback provider observes tool-result counts `[0, 1, 2]` in the serial arm and `[0, 2]` in the guarded arm. The report ties both native observations to the committed Session exchanges and the skipped send to the exact pair of receipts. Turn times include both processes and local provider traffic. Use repeated matched runs with a real model to estimate production latency and token savings.
 
 The grader lives outside the workspace. It requires exit zero, explicit success and exactly one passing TRX result with SHA-256 of the UTF-8 text `CheckedTest.Required|Passed`. A compiler error must return to the provider with one build result, no omission and no test invocation. A failed assertion, skipped method and zero discoveries are separate negative controls. Stop cases wait for a marker written inside the actual build or test, then require the stopped stream and removal of the run roots. An unavailable host or missing evidence leaves qualification inconclusive. Use the same fixtures and oracle for paired evaluation.
+
+## Coding workflows
+
+These versioned adapters reuse the same Wizard, Microsoft.Extensions.AI declarations and native tool pipeline. They have no production selection or activation path. The task author supplies literals. The host owns input bindings, eligibility and invocation receipts. A different repository, restore, SDK, command or policy requires a fresh decision.
+
+| Operation | Contract | Required facts |
+| --- | --- | --- |
+| Inspect a .NET project | `read_file` with `WizardWithReadPlanV2` or `WizardWithReadChainV2` | Read the project, required test and implementation with exact line bounds. Check the confirmed native range, prior input identities and paired results. Identify the incorrect expression in the implementation. |
+| Build the target | `workspace_check` with `WizardWithBuildVerificationV2` | The actor requests a Release build in the sole target `CheckedTests.csproj`. Require a confirmed completed process, complete output, exit zero and the pinned workspace. |
+| Run the required test | `dotnet-test` with `configuration=release` | A new run and receipt under the same decision and launch binding. Require exactly one TRX result, `CheckedTest.Required\|Passed`, one pass, zero failures, zero skips, complete counts and successful process exit. |
+| Verify a second case | `dotnet-test` with `configuration=debug` | The new callback names the Release test receipt. The independent grader checks `CheckedTest.Independent` with a negative operand and compares the final answer with the actual outcome. A correct first test can still precede a failing verification. |
+
+The catalog supports project targeting. The fixture uses one required test per configuration, with a separate source file for the implementation. Every invocation uses its own run root and the ordinary `--no-restore` profile. There is no shell, free-form filter, lint exception or reusable build directory. A dependent test is never eligible for eager batching. Independent inspections can legally share one actor response.
+
+### Build verification declaration
+
+Only the following optional control on the sole Release build is accepted in `build-verify`. Other shapes fail before dispatch. Ordinary calls omit the control.
+
+```json
+{
+  "profile": "dotnet-build",
+  "options": {"configuration": "release"},
+  "metamagic": {
+    "version": 2,
+    "when": "buildSucceeded",
+    "target": "CheckedTests.csproj",
+    "action": {"tool": "workspace_check", "arguments": {"profile": "dotnet-test", "options": {"configuration": "release"}}},
+    "then": {"when": "requiredTestPassed", "tool": "workspace_check", "arguments": {"profile": "dotnet-test", "options": {"configuration": "debug"}}}
+  }
+}
+```
+
+The fixture owner restores from its local package cache, seals its own files and computes the independent `ARCANUM_METAMAGIC_FIXTURE_SNAPSHOT` before the isolated host starts. Hash the canonical root followed by a zero byte, then each ordinal relative filename, a zero byte and the binary SHA-256 of that file. The outer digest is lowercase SHA-256. Include the flat `obj` inputs. The host independently captures the bounded sealed tree. A missing or stale pin leaves ordinary behavior available. Empty, partial, skipped, misleading, cancelled and unconfirmed results cannot authorize verification. An unknown effect remains with Session reconciliation.
+
+The trusted owner supplies the project, test sources, restore state and local cache. The pin proves consistency with those bytes only. It cannot establish that repository-controlled tests, targets or TRX files are honest. Production use would require independent trusted tests, authenticated artifacts and explicit project authorization. Never seal a user's working tree or set the test switches on an ordinary host.
+
+### Support matrix
+
+| Provider and route | RID and supported scope | Other paths |
+| --- | --- | --- |
+| Loopback OpenAI-compatible native Wizard, stateful `ping-stream` | Installed macOS arm64, trusted .NET 11 and mandatory jail for build checks. Qwen4 and scripted transports have separate evidence. | Missing qualification, policy, first-party tool or workspace binding leaves ordinary routing or the existing denial. |
+| Buffered `ping` | Existing read-chain endpoint coverage. The shared Wizard can interpret a valid plan. Installed coding trials exercise streaming only. | No independent buffered coding qualification. |
+| Windows x64 and arm64 | No sealed build adapter. The macOS snapshot check cannot succeed. | Ordinary tool eligibility, trust and containment rules still apply. No Windows coding performance claim. |
+| Remote or stateless providers, `/v1`, Familiar, client-forwarded, Guild, external MCP and protected or ineligible turns | No first-party coding qualification. | Use the original owner and approval path. No inherited callback authority. |
+
+### Evidence and extension boundaries
+
+The [offline field comparison](../scripts/qualify_metamagic_checks.py) compares a single typed `native.read.v2.completedEndLine` with a literal `native.read.v2.endLine` for a range starting at one. It returns a boolean. Missing, duplicated, replayed, tainted or untyped observations fail closed. The [terminal transcript test](../scripts/tests/test_metamagic_checks.py) supplies a request and plausible successful text from another tool. It cannot supply a native fact. No receipt-derived value becomes an argument.
+
+An external adapter would need its own versioned capability, authenticated owner and receipt schema, explicit source and destination types, trust and approval scope, freshness and input checks, durable invocation and replay fencing, reconciliation of uncertain outcomes and independent qualification. A successful terminal exit, log line or matching tool name supplies none of that authority.
+
+Run the following from the repository root using the same retained Native AOT apphost. Set `MODEL` to the installed Qwen4 tag and `MODEL_DIGEST` to its expected full digest. Live runs use local isolated Ollama processes and require explicit opt-in.
+
+```sh
+python3.14 -B scripts/qualify_metamagic_checks.py --coding --executable "$APPHOST"
+python3.14 -B scripts/qualify_metamagic_checks.py --coding --live --executable "$APPHOST" --model "$MODEL" --model-digest "$MODEL_DIGEST"
+python3.14 -B scripts/qualify_metamagic_chain.py --inspection --live --executable "$APPHOST" --model "$MODEL" --model-digest "$MODEL_DIGEST"
+```
+
+### Installed coding evidence
+
+One macOS arm64 Native AOT run used .NET 11.0.101, Ollama 0.40.24 and `qwen4:35b` at digest `a6ea9e374c39046922154cfe03772610b8b22ad245155809f066b0467efb9a65`. Each arm used a fresh Session with a 32,768-token context, 1,024 output limit, temperature zero and seed 452. The observer counted actual provider requests and checked token totals against host records. The grader separately checked native calls, committed results and each claimed callback.
+
+| Task and strategy | Results visible before each send | Certified omissions | Total tokens | Turn ms |
+| --- | --- | ---: | ---: | ---: |
+| Inspect, serial | 0, 1, 2, 3 | 0 | 13,419 | 5,046 |
+| Inspect, independent batch | 0, 3 | 0 | 6,682 | 5,611 |
+| Inspect, single-use plan | 0, 2, 3 | 1 | 11,924 | 6,055 |
+| Inspect, persistent plan | 0, 3 | 2 | 7,952 | 5,344 |
+| Build, required test fails | 0, 2 | 1 | 8,202 | 51,440 |
+| Build, both tests pass | 0, 3 | 2 | 8,951 | 72,995 |
+
+All inspection arms returned `left - right`. The legal batch used the fewest tokens. The persistent plan saved two sends relative to serial inspection and took slightly longer in this sample. Earlier, less specific prompts produced extra narration or calls and failed the strict comparison. The successful prompts specify the strategy and exact calls, so these numbers demonstrate execution under instruction. They cannot establish autonomous plan selection, a latency improvement or a deployment recommendation.
+
+For the dependent checks, Qwen4 returned `FAIL` after the required failure with no Debug invocation, and `PASS` only after all three checks succeeded. The scripted controls for that same successful project required four serial sends, three with the first guard and two with both guards. Only the two guarded build cases in the table used live inference. There is no eager batch control for dependent checks.
 
 ## Paired evaluation
 

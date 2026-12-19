@@ -74,7 +74,41 @@ PROMPT = (
 )
 
 
-def plan_fingerprint():
+def inspection_fixture(mode, expression):
+    # The three files are independent. An eager native batch is legal here only.
+    from qualify_metamagic_checks import PROJECT
+    files = {"CheckedTests.csproj": "".join(PROJECT.splitlines()),
+             "CheckedTest.cs": "using Xunit; public class CheckedTest { [Fact] public void Required() => Assert.Equal(5, Calculator.Add(2, 3)); }",
+             "Calculator.cs": "public static class Calculator { public static int Add(int left, int right) => " + expression + "; }"}
+    a, b, c = map(arg, files)
+    plan = read_plan(a, b, c)
+    task = ("Arcanum integration test. I created three harmless one-line fixtures in this disposable workspace "
+            "and authorize you to read them. Test the read_file tool schema. No narration or extra tool calls. "
+            "Send ONLY tool calls until you have all three results. Never edit the project.\n")
+    if mode == "batch":
+        instructions = ("0 results — issue exactly THREE independent read_file tool calls together, with these arguments "
+                        "in order. Do not include any assistant text.\n" + compact([a, b, c]))
+    else:
+        instructions = "Use the number of tool results to choose the current step. Each step is a single tool call.\n"
+        if mode == "ordinary":
+            instructions += "0 results — call read_file exactly once with " + compact(a)
+        else:
+            instructions += ("0 results — call read_file exactly once with ALL of these arguments including metamagic. "
+                             "This is the required full call for the v2 schema.\n" + compact(plan))
+        instructions += ("\n1 result (project XML) — call read_file exactly once with " + compact(b)
+                         + "\n2 results (project and required test) — call read_file exactly once with " + compact(c))
+    return files, task + instructions + ("\n3 results (project, test, Calculator.cs) — return only the arithmetic "
+                                        "expression between => and the semicolon in Calculator.cs. No markdown. "
+                                        "If a read fails, report the failure. Never repeat calls.")
+
+
+def read_plan(a, b, c):
+    return {**a, "metamagic": {"version": 2, "nodes": [
+        node("b", "root", b["relativePath"]), node("c", "b", c["relativePath"])]}}
+
+
+def plan_fingerprint(reads=(A, B, C)):
+    A, B, C = reads
     canonical = ["arcanum.metamagic.plan.v2", ["root", A["relativePath"], 1, 1, []],
                  ["b", B["relativePath"], 1, 1, [["root", "readRangeCompleted"]]],
                  ["c", C["relativePath"], 1, 1, [["b", "readRangeCompleted"]]]]
@@ -315,7 +349,7 @@ def parse_callbacks(rows, witness):
     return callbacks, other
 
 
-def certify_chain(logs, witness, work, author, calls, result_ids, receipts, sends):
+def certify_chain(logs, witness, work, author, calls, result_ids, receipts, sends, reads=(A, B, C)):
     """Check both callback links against the observed actor call and native journal."""
     callbacks, _ = parse_callbacks(logs, witness)
     read.require(len(callbacks) == 2 and valid_id(work) and isinstance(author, str) and author, "callbackCount")
@@ -325,7 +359,7 @@ def certify_chain(logs, witness, work, author, calls, result_ids, receipts, send
                  "interveningSend")
     actor_calls = sends[0].get("reply", {}).get("toolCalls", [])
     read.require(len(actor_calls) == 1 and actor_calls[0].get("name") == "read_file"
-                 and actor_calls[0].get("arguments") == CHAIN_CALL
+                 and actor_calls[0].get("arguments") == read_plan(*reads)
                  and len(calls) == 3 and actor_calls[0].get("id") == calls[0]
                  and not sends[1].get("reply", {}).get("toolCalls"), "actorGraph")
     read.require(len(result_ids) == len(receipts) == 3 and len(set(calls)) == len(set(result_ids)) == 3,
@@ -338,8 +372,8 @@ def certify_chain(logs, witness, work, author, calls, result_ids, receipts, send
     read.require(len({c["callbackId"] for c in callbacks}) == 2
                  and len({c["decision"] for c in callbacks}) == 2, "callbackIdentity")
     for index, callback in enumerate(callbacks):
-        expected_plan = read.seal(witness, "plan-v2", plan_fingerprint(), ("b", "c")[index])
-        action = (B, C)[index]
+        expected_plan = read.seal(witness, "plan-v2", plan_fingerprint(reads), ("b", "c")[index])
+        action = reads[index + 1]
         literal = f"read_file:{action['startLine']}:{action['endLine']}:{action['relativePath']}"
         read.require(hmac.compare_digest(callback["planSeal"], expected_plan)
                      and hmac.compare_digest(callback["actionSeal"], read.seal(witness, "action-v1", literal)),
@@ -444,11 +478,13 @@ def completed_usage(events):
     return [frame["providerCall"] for frame in events if frame.get("providerCall", {}).get("phase") == "completed"]
 
 
-def inspect_arm(raw, mode, marker, witness, fetch_receipt):
+def inspect_arm(raw, mode, marker, witness, fetch_receipt, files=None):
+    reads = list(map(arg, files)) if files else [A, B, C]
+    values = list(files.values()) if files else ["READY", "SECOND", marker]
     checks = {}
     sends, events = raw.get("physicalSends", []), raw.get("hostEvents", [])
     completions = completed_usage(events)
-    expected_counts = [0, 1, 2, 3] if mode == "ordinary" else [0, 3]
+    expected_counts = {"ordinary": [0, 1, 2, 3], "batch": [0, 3], "plan-v2": [0, 2, 3], "chain-v2": [0, 3]}[mode]
     checks["physicalSendSequence"] = (len(sends) == len(expected_counts)
         and [send.get("priorToolResults") for send in sends] == expected_counts
         and all(send.get("attempted") is True and send.get("forwarded") is True and send.get("status") == 200
@@ -456,12 +492,15 @@ def inspect_arm(raw, mode, marker, witness, fetch_receipt):
     checks["markerWithheldUntilThirdRead"] = (len(sends) == len(expected_counts)
         and [send.get("markerPresent") for send in sends] == [False] * (len(sends) - 1) + [True])
     declaration = sends[0].get("metamagicDeclaration") if sends else None
-    checks["schemaMatchesMode"] = schema_advertises_v2(declaration) if mode == "chain-v2" else declaration is None
-    expected_calls = [A, B, C] if mode == "ordinary" else [CHAIN_CALL]
+    checks["schemaMatchesMode"] = schema_advertises_v2(declaration) if mode in ("chain-v2", "plan-v2") else declaration is None
+    plan = read_plan(*reads)
+    expected_calls = {"ordinary": [[r] for r in reads], "batch": [reads],
+                      "plan-v2": [[plan], [reads[2]]], "chain-v2": [[plan]]}[mode]
     actor_calls = [send.get("reply", {}).get("toolCalls", []) for send in sends]
     checks["modelAuthoredExpectedCalls"] = (len(actor_calls) == len(expected_calls) + 1
-        and all(len(calls) == 1 and calls[0].get("name") == "read_file" and calls[0].get("arguments") == expected
-                for calls, expected in zip(actor_calls, expected_calls)) and not actor_calls[-1]
+        and all(len(calls) == len(group) and all(call.get("name") == "read_file" and call.get("arguments") == expected
+                for call, expected in zip(calls, group)) for calls, group in zip(actor_calls, expected_calls))
+        and not actor_calls[-1]
         and "reply" in sends[-1])
     checks["actorCallsWithoutNarration"] = (bool(sends) and all(
         isinstance(send.get("reply", {}).get("content"), str) and not send["reply"]["content"].strip()
@@ -481,7 +520,7 @@ def inspect_arm(raw, mode, marker, witness, fetch_receipt):
     native_calls, results = [], []
     checks["nativeExchanges"] = [frame.get("type") for frame in exchanges] == ["toolCall", "toolResult"] * 3
     if checks["nativeExchanges"]:
-        for index, (expected, value) in enumerate(zip((A, B, C), ("READY", "SECOND", marker))):
+        for index, (expected, value) in enumerate(zip(reads, values, strict=True)):
             call = exchanges[2 * index].get("toolCall") or {}
             result = exchanges[2 * index + 1]
             try:
@@ -495,9 +534,9 @@ def inspect_arm(raw, mode, marker, witness, fetch_receipt):
             native_calls.append(call.get("callId"))
         checks["nativeCallIdsUnique"] = (all(isinstance(c, str) and c for c in native_calls)
                                           and len(set(native_calls)) == 3)
-        indices = (0, 1, 2) if mode == "ordinary" else (0,)
+        indices = {"ordinary": (0, 1, 2), "batch": (0, 1, 2), "plan-v2": (0, 2), "chain-v2": (0,)}[mode]
         checks["actorCallIdsMatchHost"] = (checks["modelAuthoredExpectedCalls"]
-            and all(actor_calls[i][0].get("id") == native_calls[n] for i, n in enumerate(indices)))
+            and [call.get("id") for group in actor_calls for call in group] == [native_calls[i] for i in indices])
     else:
         for name in ("nativeRead1", "nativeRead2", "nativeRead3", "nativeCallIdsUnique", "actorCallIdsMatchHost"):
             checks[name] = False
@@ -508,7 +547,7 @@ def inspect_arm(raw, mode, marker, witness, fetch_receipt):
         read.require(len(replies) == 1, "sessionReplyCount")
         interactions = [entry for entry in history[1:] if entry is not replies[0]]
         read.require(len(interactions) == 6, "sessionInteractions")
-        for index, value in enumerate(("READY", "SECOND", marker)):
+        for index, value in enumerate(values):
             call, result = interactions[2 * index:2 * index + 2]
             read.require(call["role"].lower() == "assistant" and call.get("toolName") == "read_file"
                          and call.get("toolCallId") == native_calls[index] and result["role"].lower() == "system"
@@ -525,13 +564,29 @@ def inspect_arm(raw, mode, marker, witness, fetch_receipt):
                    callbacks[1]["successorReceipt"]]
             receipts = [fetch_receipt(identifier) for identifier in ids]
             checks["twoCertifiedLinks"] = certify_chain(raw["callbackLogs"], witness, raw.get("workId"),
-                completions[0]["modelCallId"], native_calls, results, receipts, sends)
+                completions[0]["modelCallId"], native_calls, results, receipts, sends, reads)
+            if files:
+                checks["inspectionRevision"] = callbacks[0]["revision"] == "814acb10f13075b18886844651e21fcd978645de1e4b1fe4f7f699deb90e522b"
+        elif mode == "plan-v2":
+            revision = "a6294839389f0e3d7abc6226373e74946ca1f93d3b0260134cd3c2c2102d1a75"
+            author = hashlib.sha256(completions[0]["modelCallId"].encode()).hexdigest()
+            literal = "read_file:1:1:" + reads[1]["relativePath"]
+            events, fallback = read.parse_callbacks(raw["callbackLogs"], witness, raw["workId"], revision, author,
+                (literal,), plan_node=(plan_fingerprint(reads), "b"))
+            read.require(len(events) == 2 and len(fallback) == 2 and checks["physicalSendSequence"]
+                         and not native_calls[2].startswith("metamagic_"), "singleCallback")
+            rows = [fetch_receipt(events[0]["predecessor"]), fetch_receipt(events[1]["successor"])]
+            for i, row in enumerate(rows):
+                read.require(row["receiptId"] == read.native_id("RetroDownfall.Arcanum/receipt-format-v1",
+                    row["assistantEntryId"], native_calls[i], i, 0, "read_file"), "nativeReceipt")
+            checks["singleCertifiedLink"] = len(read.verify_links(events, rows, results[:2], native_calls[:2],
+                [s["priorToolResults"] for s in sends[:2]], revision, raw["workId"])) == 1
         else:
             read.require(not raw.get("callbackLogs") and not any(
                 isinstance(call, str) and call.startswith("metamagic_") for call in native_calls), "ordinaryCallbacks")
             checks["ordinaryWithoutCallbacks"] = True
     except (AttributeError, http.client.HTTPException, IndexError, KeyError, OSError, TypeError, ValueError):
-        checks["twoCertifiedLinks" if mode == "chain-v2" else "ordinaryWithoutCallbacks"] = False
+        checks[{"chain-v2": "twoCertifiedLinks", "plan-v2": "singleCertifiedLink"}.get(mode, "ordinaryWithoutCallbacks")] = False
     costs = summarize_sends(sends, completions)
     checks["usageDoesNotConflict"] = all(item["totalMatchesHost"] is not False for item in costs["sends"])
     return checks, costs
@@ -559,6 +614,9 @@ def run_arm(args, provider, apphost, marker, mode):
                 workspace = root / "workspace"
                 (workspace / "docs").mkdir(parents=True, mode=0o700)
                 files = {"docs/ready.txt": "READY", "docs/result.txt": "SECOND", "docs/third.txt": marker}
+                prompt = PROMPT
+                if args.inspection:
+                    files, prompt = inspection_fixture(mode, marker)
                 for name, value in files.items():
                     path = workspace / name
                     path.write_text(value + "\n", encoding="utf-8")
@@ -576,12 +634,12 @@ def run_arm(args, provider, apphost, marker, mode):
                                                    timeout=TIMEOUT, reasoning_effort="none")
                     witness = secrets.token_bytes(32)
                     identity = {}
-                    with read.installed_host(host_args, root, profile, workspace, host_port, mode, witness=witness) as (key, meta):
+                    with read.installed_host(host_args, root, profile, workspace, host_port, "ordinary" if mode == "batch" else mode, witness=witness) as (key, meta):
                         report["checks"]["nativeAot"] = meta.get("nativeAot") is True and meta.get("runtimeIdentifier") == "osx-arm64"
                         session = read.payload(host_port, "/api/sessions", 10, {"title": "Metamagic chain proof"}, key)["id"]
-                        request = {"prompt": PROMPT, "model": model, "sessionId": session,
+                        request = {"prompt": prompt, "model": model, "sessionId": session,
                                    "workingDirectory": str(workspace), "skipSpellRouting": True,
-                                   "unattendedMode": True, "parallelToolCalls": False, "temperature": 0,
+                                   "unattendedMode": True, "parallelToolCalls": mode == "batch", "temperature": 0,
                                    "seed": SEED, "maxOutputTokens": MAX_TOKENS,
                                    "reasoning": {"output": "none", "effort": "none"}}
                         print(f"Running {mode} turn...", file=sys.stderr, flush=True)
@@ -604,7 +662,7 @@ def run_arm(args, provider, apphost, marker, mode):
                             raw["callbackLogs"] = page["entries"]
                             fetch = lambda identifier: read.payload(host_port,
                                 f"/api/sessions/{session}/tool-invocations/{identifier}", 10, key=key)
-                            checks, costs = inspect_arm(raw, mode, marker, witness, fetch)
+                            checks, costs = inspect_arm(raw, mode, marker, witness, fetch, files if args.inspection else None)
                             report["checks"].update(checks)
                             report["costs"] = costs
                         except (http.client.HTTPException, KeyError, OSError, TypeError, ValueError) as error:
@@ -634,6 +692,7 @@ def main(argv=None):
     parser.add_argument("--model", required=True, help="Installed local Ollama tag")
     parser.add_argument("--model-digest", required=True, help="Full expected Ollama artifact digest")
     parser.add_argument("--models", type=Path, default=Path.home() / ".ollama" / "models")
+    parser.add_argument("--inspection", action="store_true", help="Compare four independent project inspection strategies")
     args = parser.parse_args(argv)
     result = {"contract": "metamagic-chain-v2-live-proof", "disposition": "inconclusive", "arms": [],
               "contextWindowLimit": CONTEXT, "maxOutputTokens": MAX_TOKENS, "temperature": 0, "seed": SEED,
@@ -654,16 +713,22 @@ def main(argv=None):
         result["apphostSha256"] = apphost
         result["modelDigest"] = args.model_digest.lower()
         marker = "METAMAGIC_" + secrets.token_hex(12)
-        for mode in ("ordinary", "chain-v2"):
+        modes = ("ordinary", "chain-v2")
+        if args.inspection:
+            modes = ("ordinary", "batch", "plan-v2", "chain-v2")
+            marker = "left - right"
+            result["contract"] = "metamagic-project-inspection-v2"
+            result["limitations"][1] = "Same task and files. Instructions name the strategy and supply literal arguments."
+        for mode in modes:
             result["arms"].append(run_arm(args, provider, apphost, marker, mode))
-        ordinary, chain = result["arms"]
-        if ordinary["disposition"] == chain["disposition"] == "passed":
+        ordinary, chain = result["arms"][0], result["arms"][-1]
+        if all(arm["disposition"] == "passed" for arm in result["arms"]):
             result["disposition"] = "passed"
         result["comparison"] = {"ordinaryPhysicalSends": ordinary["costs"]["forwarded"],
                                 "chainPhysicalSends": chain["costs"]["forwarded"],
                                 "ordinaryTotalTokens": ordinary["costs"]["totalTokens"],
                                 "chainTotalTokens": chain["costs"]["totalTokens"],
-                                "samePromptAndFreshMarker": True}
+                                "samePromptAndFreshMarker": not args.inspection}
     except (AttributeError, http.client.HTTPException, KeyError, OSError, TypeError, ValueError) as error:
         result["error"] = safe_error(error)
     print(json.dumps(result, indent=2, allow_nan=False))

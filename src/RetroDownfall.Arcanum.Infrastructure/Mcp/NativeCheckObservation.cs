@@ -19,6 +19,20 @@ internal sealed record NativeCheckEvidence(
 {
     internal Guid DecisionId { get; init; }
 
+    private static readonly string RequiredTest = Convert.ToHexStringLower(
+        SHA256.HashData("CheckedTest.Required|Passed"u8));
+
+    internal string Configuration { get; init; } = "release";
+
+    internal bool CompleteOutput { get; init; }
+
+    internal bool AllowsVerification(NativeCheckEvidence build) =>
+        build.AllowsTest(DecisionId, Binding.Snapshot) && build.CompleteOutput && build.Configuration == "release"
+        && build.Binding == Binding && build.Receipt != Receipt && build.Run != Run
+        && Receipt != Guid.Empty && Run != Guid.Empty && Profile == "dotnet-test" && Configuration == "release"
+        && CompleteOutput && Status == "ok" && Exit == 0 && Total == 1 && Passed == 1 && Failed == 0 && Skipped == 0
+        && Identity == RequiredTest;
+
     internal bool AllowsTest(Guid decisionId, string snapshot) =>
         decisionId != Guid.Empty && DecisionId == decisionId && Receipt != Guid.Empty
         && Profile == "dotnet-build" && Status == "ok" && Exit == 0 && Binding.Snapshot == snapshot;
@@ -37,7 +51,13 @@ internal sealed record NativeCheckEvidence(
 
         return new(receipt, binding, runId, result.ProfileId!, result.Status, run.ExitCode,
             result.TotalTestCount ?? 0, result.PassedTestCount ?? 0,
-            result.FailedTestCount ?? 0, result.SkippedTestCount ?? 0, identity);
+            result.FailedTestCount ?? 0, result.SkippedTestCount ?? 0, identity)
+        {
+            CompleteOutput = !result.Truncated && result.EvidenceComplete != false && result.OmittedDiagnosticCount == 0
+                && !run.Stdout.Truncated && !run.Stderr.Truncated
+                && (result.ProfileId == "dotnet-build" || result is
+                    { TotalTestCount: not null, PassedTestCount: not null, FailedTestCount: not null, SkippedTestCount: not null }),
+        };
     }
 }
 
@@ -58,6 +78,10 @@ internal sealed class NativeCheckObservation(string snapshot, NativeCheckBinding
 
     internal string Source => snapshot;
 
+    internal string Configuration { get; init; } = "release";
+
+    internal Func<bool>? BindingCurrent { get; init; }
+
     internal string TestIdentity { get; set; } = "none";
 
     internal Guid DecisionId { get; init; }
@@ -75,7 +99,7 @@ internal sealed class NativeCheckObservation(string snapshot, NativeCheckBinding
 
     internal bool Admit(NativeCheckBinding current, bool authority, bool jail, CancellationToken cancellation) =>
         Interlocked.Exchange(ref _admitted, 1) == 0 && !cancellation.IsCancellationRequested && authority && jail
-        && current.Host.ImmutableOwnershipValidated && current.Sdk.MajorVersion == 11
+        && BindingCurrent?.Invoke() != false && current.Host.ImmutableOwnershipValidated && current.Sdk.MajorVersion == 11
         && current.Snapshot == snapshot && (expected is null || current == expected);
 
     internal bool Matches(WorkspaceCheckRuntimeRequest request, WorkspaceCheckResolvedProfile profile, string? target)
@@ -88,10 +112,11 @@ internal sealed class NativeCheckObservation(string snapshot, NativeCheckBinding
         };
 
         return verb is not null && profile.Operator is null && profile.ProfileId == request.ProfileId
-            && profile.Arguments.SequenceEqual([verb, "--no-restore", "--configuration", "Release"])
+            && (Configuration == "release" || Configuration == "debug" && verb == "test")
+            && profile.Arguments.SequenceEqual([verb, "--no-restore", "--configuration", Configuration == "debug" ? "Debug" : "Release"])
             && target == Path.Combine(request.WorkspaceRoot, Target)
             && request.Options.Count == 1 && request.Options.TryGetValue("configuration", out var value)
-            && value == "release" && IsCurrent(request.WorkspaceRoot);
+            && value == Configuration && IsCurrent(request.WorkspaceRoot);
     }
 
     internal bool IsCurrent(string workspace) => Snapshot(workspace) == snapshot;
@@ -100,7 +125,7 @@ internal sealed class NativeCheckObservation(string snapshot, NativeCheckBinding
         WorkspaceCheckToolResultEnvelope result, string identity)
     {
         if (NativeCheckEvidence.Capture(Receipt, binding, runId, run, result, identity) is { } evidence)
-            _completed = evidence with { DecisionId = DecisionId };
+            _completed = evidence with { DecisionId = DecisionId, Configuration = Configuration };
     }
 
     // Only the disposable qualification fixture is supported. The fixture owner seals

@@ -315,7 +315,7 @@ def write_configuration(profile, upstream_port, host_port, model, workspace, con
 
 
 @contextmanager
-def installed_host(args, temporary, profile, workspace, port, mode, *, witness=None):
+def installed_host(args, temporary, profile, workspace, port, mode, *, witness=None, fixture_snapshot=None):
     environment = {
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": str(temporary),
         "DOTNET_ENVIRONMENT": "Testing", "ASPNETCORE_ENVIRONMENT": "Testing",
@@ -324,6 +324,8 @@ def installed_host(args, temporary, profile, workspace, port, mode, *, witness=N
     }
     if witness is not None:
         environment["ARCANUM_METAMAGIC_WITNESS_KEY"] = witness.hex()
+    if fixture_snapshot is not None:
+        environment["ARCANUM_METAMAGIC_FIXTURE_SNAPSHOT"] = fixture_snapshot
     if getattr(args, "grader_public_key", None):
         environment["ARCANUM_METAMAGIC_GRADER_PUBLIC_KEY"] = args.grader_public_key
     if mode != "ordinary":
@@ -520,7 +522,7 @@ def seal(key, *values):
     return hmac.digest(key, "\0".join(values).encode(), "sha256").hex()
 
 
-def parse_callbacks(entries, witness, work, revision, author, literals):
+def parse_callbacks(entries, witness, work, revision, author, literals, *, following=None, plan_node=None):
     """Authentication is scoped to one disposable observer. No session content enters logs."""
     events, pending, fallback = [], None, []
     registered = set()
@@ -550,8 +552,11 @@ def parse_callbacks(entries, witness, work, revision, author, literals):
             binding, tag = data.rsplit("|", 1)
             require(hmac.compare_digest(tag, seal(witness, "register", callback, binding)), "omissionBinding")
             w, attempt, rev, source, slot, decision, prior, plan, args = binding.split("|")
+            if following is not None and events:
+                require(len(events) == 2, "omissionCount")
+                literals = following
             require(int(slot) == len(events)//2 + 1 and author == hashlib.sha256(source.encode()).hexdigest()
-                    and plan == seal(witness, "plan-v1", *literals)
+                    and plan == (seal(witness, "plan-v2", *plan_node) if plan_node else seal(witness, "plan-v1", *literals))
                     and args == seal(witness, "action-v1", literals[-1]), "omissionBinding")
             events.append(dict(work=w, attempt=attempt, revision=rev, decision=decision,
                                predecessor=prior, callback=callback, plan=plan, arguments=args,
@@ -578,13 +583,24 @@ def confirm_callbacks(port, key, session, mode, result_ids, *, witness, work, ca
     require(not page.get("hasMore"), "omissionCount")
     entries = page["entries"]
     revision = ev.policy()["graphs"].get("baseline" if mode == "build-serial" else mode)
-    check = mode == "build-test"
+    check = mode in ("build-test", "build-verify")
+    following = None
+    if mode == "build-verify":
+        revision = "d561c1867a5c946390aae35e15de88ee42a04c6221cb29f4a8d8f84425f9524c"
+        following = ("workspace_check:dotnet-test:release", "requiredTestPassed:CheckedTest.Required",
+                     "workspace_check:dotnet-test:debug")
     literals = (("workspace_check:dotnet-build:release", "buildSucceeded:CheckedTests.csproj",
                  "workspace_check:dotnet-test:release") if check else
                 ("read_file:1:1:docs/ready.txt", "readRangeCompleted", "read_file:1:1:docs/result.txt"))
-    events, fallback = parse_callbacks(entries, witness, work, revision, author, literals)
-    require(not events or len(fallback) <= 1, "omissionCount")
-    guarded = mode in ("guarded", "combined", "build-test")
+    events, fallback = parse_callbacks(entries, witness, work, revision, author, literals, following=following)
+    if mode == "build-test" and sends == [0, 2, 3]:
+        # Single-use control. A separate actor call authored the last verification.
+        require(len(events) == 2 and len(fallback) == 2 and len(calls) == len(result_ids) == 3
+                and not calls[2].startswith("metamagic_"), "singleUse")
+        calls, result_ids, sends = calls[:2], result_ids[:2], sends[:2]
+    else:
+        require(not events or len(fallback) <= 1, "omissionCount")
+    guarded = mode in ("guarded", "combined", "build-test", "build-verify")
     if not events:
         require(optional or not guarded, "omissionCount")
         require(not any(c.startswith("metamagic_") for c in calls), "omissionBinding")

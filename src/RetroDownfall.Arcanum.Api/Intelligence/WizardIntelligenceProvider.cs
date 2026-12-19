@@ -4766,9 +4766,9 @@ public sealed partial class WizardIntelligenceProvider(
                                 if (confirmedCheck is { } check)
                                 {
                                     logger.LogInformation(
-                                        "Metamagic check {Profile} receipt {Receipt} run {Run} sdk {Sdk} snapshot {Snapshot} status {Status} exit {Exit} tests {Total} passed {Passed} failed {Failed} skipped {Skipped} identity {Identity}",
+                                        "Metamagic check {Profile} receipt {Receipt} run {Run} sdk {Sdk} snapshot {Snapshot} status {Status} exit {Exit} tests {Total} passed {Passed} failed {Failed} skipped {Skipped} identity {Identity} configuration {Configuration} complete {Complete}",
                                         check.Profile, check.Receipt, check.Run, check.Binding.Sdk.Version, check.Binding.Snapshot,
-                                        check.Status, check.Exit, check.Total, check.Passed, check.Failed, check.Skipped, check.Identity);
+                                        check.Status, check.Exit, check.Total, check.Passed, check.Failed, check.Skipped, check.Identity, check.Configuration, check.CompleteOutput);
                                 }
 
                                 if (askHumanReservation is not null) liveRecoveryQuestion = null;
