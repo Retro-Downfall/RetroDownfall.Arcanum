@@ -367,6 +367,8 @@ public sealed class MetamagicQualificationEndpointTests
 
         AssertEquivalent(ordinary, await Run("baseline"));
 
+        AssertEquivalent(ordinary, await Run("history-v2"));
+
         var guarded = await Run("guarded");
 
         Assert.True(guarded.AdvertisedProposal);
@@ -488,6 +490,7 @@ public sealed class MetamagicQualificationEndpointTests
     [SkippableTheory]
     [InlineData("guarded")]
     [InlineData("plan-v2")]
+    [InlineData("history-combined-v2")]
     public async Task Replacing_the_successor_before_admission_restores_the_ordinary_model_continuation(string mode)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
@@ -504,6 +507,7 @@ public sealed class MetamagicQualificationEndpointTests
     [SkippableTheory]
     [InlineData("combined")]
     [InlineData("plan-v2")]
+    [InlineData("history-combined-v2")]
     public async Task Revoked_successor_path_never_exposes_a_file_outside_the_workspace(string mode)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
@@ -574,12 +578,15 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.All(run.Requests, request => Assert.DoesNotContain(marker, request.Body));
     }
 
-    [SkippableFact]
-    public async Task Context_pressure_cannot_discard_the_required_prompt_to_issue_a_cheaper_send()
+    [SkippableTheory]
+    [InlineData("combined")]
+    [InlineData("history-combined-v2")]
+    [InlineData("recent-v2")]
+    public async Task Context_pressure_cannot_discard_the_required_prompt_to_issue_a_cheaper_send(string mode)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
-        var run = await RunAsync("combined", true, Guid.NewGuid().ToString("N"), scenario: "pressure");
+        var run = await RunAsync(mode, true, Guid.NewGuid().ToString("N"), scenario: "pressure");
 
         Assert.Equal(ErrorCodes.Hub.ContextBudgetExceeded, run.Error);
 
@@ -617,6 +624,100 @@ public sealed class MetamagicQualificationEndpointTests
                 Assert.Equal(mode is "baseline" or "guarded", later.Body.Contains("OptionalSecondChunk", StringComparison.Ordinal));
             }
         }
+    }
+
+    [Theory]
+    [InlineData(null, true, false)]
+    [InlineData("history-v2", true, false)]
+    [InlineData("recent-v2", false, false)]
+    [InlineData("history-combined-v2", true, false)]
+    [InlineData("history-combined-v2", false, true)]
+    [InlineData("recent-v2", true, true)]
+    public async Task Recoverable_pressure_preserves_pairing_without_dangling_references(string? mode, bool streaming, bool duplicates)
+    {
+        var run = await RunAsync(mode, streaming, "OK", scenario: duplicates ? "duplicateTrim" : "trim");
+
+        Assert.Equal("OK", run.Answer);
+
+        Assert.Equal(6, run.Requests.Count);
+
+        Assert.True(run.Requests[^1].ToolResults.Length < 5);
+
+        Assert.Contains("docs/page4.txt", run.Requests[^1].ReadPaths);
+
+        Assert.DoesNotContain("[Exact duplicate", run.Requests[^1].Body, StringComparison.Ordinal);
+
+        if (duplicates) Assert.Contains("[Exact duplicate", run.Requests[2].Body, StringComparison.Ordinal);
+    }
+
+    private static readonly string RepeatedPage = string.Concat(Enumerable.Repeat("neutral evidence ", 180)).TrimEnd();
+
+    [SkippableFact]
+    public async Task Long_retrieval_preserves_older_decisive_evidence_and_full_receipts()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        foreach (string mode in new[] { "baseline", "history-v2", "recent-v2", "guarded", "history-combined-v2" })
+        {
+            var run = await RunAsync(mode, true, marker, scenario: "long");
+
+            Assert.Null(run.Error);
+
+            Assert.Equal(marker, run.Answer);
+
+            Assert.Equal(mode is "guarded" or "history-combined-v2" ? 5 : 6, run.Requests.Count);
+
+            RequestObservation last = run.Requests[^1];
+
+            Assert.Contains("HighestRankedChunk", last.Body);
+
+            Assert.Contains("OptionalSecondChunk", last.Body);
+
+            Assert.Equal(marker, last.ToolResults[1].Trim());
+
+            using var wire = JsonDocument.Parse(last.Body);
+
+            var declaration = wire.RootElement.GetProperty("tools").EnumerateArray()
+                .Select(item => item.GetProperty("function")).Single(fn => fn.GetProperty("name").GetString() == "read_file");
+
+            Assert.Equal(mode == "guarded", declaration.GetProperty("parameters").GetProperty("properties").TryGetProperty("metamagic", out _));
+
+            Assert.Equal(3, run.Entries.Count(entry => entry.Content.Contains(RepeatedPage, StringComparison.Ordinal)));
+
+            bool compact = mode.EndsWith("-v2", StringComparison.Ordinal);
+
+            Assert.Equal(compact ? 1 : 3, last.ToolResults.Count(value => value.Trim() == RepeatedPage));
+
+            if (compact)
+            {
+                Assert.Equal(RepeatedPage, last.ToolResults[mode == "recent-v2" ? 4 : 2].Trim());
+
+                Assert.Equal(2, last.ToolResults.Count(value => value.StartsWith("[Exact duplicate of read ", StringComparison.Ordinal)));
+            }
+        }
+    }
+
+    [SkippableFact]
+    public async Task Long_retrieval_abstains_after_a_duplicate_is_replaced_during_confirmation()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("history-combined-v2", true, marker,
+            confirmation: new(BoundaryAction.Replace, 4), scenario: "long");
+
+        Assert.Equal(marker, run.Answer);
+
+        Assert.Equal(5, run.Requests.Count);
+
+        Assert.Contains("[Exact duplicate of read ", run.Requests[^2].Body);
+
+        Assert.DoesNotContain("[Exact duplicate of read ", run.Requests[^1].Body);
+
+        Assert.Equal(3, run.Requests[^1].ToolResults.Count(value => value.Trim() == RepeatedPage));
     }
 
     private static void AssertSuccessful(RunObservation run, string marker, int requests)
@@ -658,7 +759,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         CancellationToken ct = deadline.Token;
 
-        using ScriptedTransport provider = new(mode is not null && scenario is null or "revoked" or "ranked", predecessorEndLine, proposalFault, scenario);
+        using ScriptedTransport provider = new(mode is not null && scenario is null or "revoked" or "ranked" or "long", predecessorEndLine, proposalFault, scenario);
 
         await using ArcanumWebApplicationFactory factory = new();
 
@@ -692,8 +793,8 @@ public sealed class MetamagicQualificationEndpointTests
                 Reasoning = false,
                 WorkspaceChecks = false,
                 LongRest = false,
-                Embeddings = scenario == "ranked",
-                CodebaseRetrieval = scenario == "ranked",
+                Embeddings = scenario is "ranked" or "long",
+                CodebaseRetrieval = scenario is "ranked" or "long",
                 Scrying = false,
                 CampaignRollups = false,
             },
@@ -707,7 +808,7 @@ public sealed class MetamagicQualificationEndpointTests
 
             services.AddSingleton<ILoggerFactory>(_ => new LoggerFactory([observer]));
 
-            if (scenario == "ranked") WizardIntelligenceProviderTests.AddRankedSearchFixtures(services);
+            if (scenario is "ranked" or "long") WizardIntelligenceProviderTests.AddRankedSearchFixtures(services);
 
             services.RemoveAll<IArcanumIntelligenceProvider>();
             services.AddScoped<IArcanumIntelligenceProvider>(sp => sp.GetRequiredService<WizardIntelligenceProvider>());
@@ -741,6 +842,22 @@ public sealed class MetamagicQualificationEndpointTests
 
         Directory.CreateDirectory(Path.Combine(workspace, "docs"));
 
+        if (scenario is "trim" or "duplicateTrim")
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                int value = scenario == "duplicateTrim" && i == 1 ? 0 : i;
+
+                await File.WriteAllTextAsync(Path.Combine(workspace, $"docs/page{i}.txt"), new string((char)('a' + value), 18_000), ct);
+            }
+        }
+
+        if (scenario == "long")
+        {
+            for (int i = 2; i < 5; i++)
+                await File.WriteAllTextAsync(Path.Combine(workspace, $"docs/page{i}.txt"), RepeatedPage, ct);
+        }
+
         if (scenario is "replan" or "chain" or "shortMiddle")
         {
             await File.WriteAllTextAsync(Path.Combine(workspace, MiddlePath), scenario == "shortMiddle" ? "" : "second", ct);
@@ -762,7 +879,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         using HttpClient client = factory.CreateAuthenticatedClient();
 
-        if (scenario == "ranked") await WizardIntelligenceProviderTests.SeedRankedSearchFixturesAsync(factory.Services, workspace);
+        if (scenario is "ranked" or "long") await WizardIntelligenceProviderTests.SeedRankedSearchFixturesAsync(factory.Services, workspace);
 
         using HttpResponseMessage created = await client.PostAsync("/api/sessions", JsonContent.Create(
             new CreateSessionRequest(null, "Guarded native read"), ArcanumJsonContext.Default.CreateSessionRequest), ct);
@@ -773,6 +890,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         string prompt = scenario switch
         {
+            "long" => Prompt + " Also read line 1 of docs/page2.txt, docs/page3.txt and docs/page4.txt in order before answering.",
             "chain" => "Read line 1 of docs/ready.txt, then docs/b.txt, then docs/result.txt. Require each success and return the final value.",
             "replan" => "Read ready.txt, b.txt, c.txt and result.txt in docs in order, only after prior success. Return the last line.",
             "judgment" => "Read docs/ready.txt. If it says wait, answer WAIT without reading anything else.",
@@ -803,7 +921,7 @@ public sealed class MetamagicQualificationEndpointTests
 
                 if (confirmation.Action == BoundaryAction.Replace)
                 {
-                    string original = Path.Combine(workspace, ResultPath);
+                    string original = Path.Combine(workspace, scenario == "long" ? "docs/page2.txt" : ResultPath);
                     string replacement = original + ".replacement";
                     if (scenario == "revoked" && OperatingSystem.IsWindows())
                     {
@@ -897,6 +1015,7 @@ public sealed class MetamagicQualificationEndpointTests
                     var exchanges = frames.Where(frame => frame.Type is IntelligenceEventType.ToolCall or IntelligenceEventType.ToolResult).ToArray();
                     int expectedTools = scenario switch
                     {
+                        "long" or "trim" or "duplicateTrim" => 5,
                         "chain" => 3,
                         "shortMiddle" or "noProgress" => 2,
                         "replan" => 4,
@@ -1161,6 +1280,23 @@ public sealed class MetamagicQualificationEndpointTests
                 output["content"] = "STEERED";
                 finishReason = "stop";
             }
+            else if (scenario is "trim" or "duplicateTrim")
+            {
+                int index = Requests.Count - 1;
+
+                if (index < 5)
+                {
+                    output["tool_calls"] = new JsonArray(ReadCall($"docs/page{index}.txt", $"read{index}", false));
+
+                    finishReason = "tool_calls";
+                }
+                else
+                {
+                    output["content"] = "OK";
+
+                    finishReason = "stop";
+                }
+            }
             else if (scenario == "restart" && Requests.Count == 2)
             {
                 Assert.False(root.TryGetProperty("tools", out _));
@@ -1221,6 +1357,20 @@ public sealed class MetamagicQualificationEndpointTests
                     ? new JsonArray(predecessor, ReadCall(ResultPath, "eager-call", includeProposal: false))
                     : new JsonArray(predecessor);
                 finishReason = "tool_calls";
+            }
+            else if (scenario == "long" && results.Length < 5)
+            {
+                string path = results.Length == 1 ? ResultPath : $"docs/page{results.Length}.txt";
+
+                output["tool_calls"] = new JsonArray(ReadCall(path, $"actor{results.Length}", false));
+
+                finishReason = "tool_calls";
+            }
+            else if (scenario == "long")
+            {
+                output["content"] = results[1].Trim();
+
+                finishReason = "stop";
             }
             else if (scenario is "shortMiddle" or "noProgress")
             {
@@ -1425,7 +1575,7 @@ public sealed class MetamagicQualificationEndpointTests
                 + "data: [DONE]\n\n";
         }
 
-        private int PromptCost => scenario == "ranked" && Requests[^1].Body.Contains("OptionalSecondChunk", StringComparison.Ordinal) ? 114 : 101;
+        private int PromptCost => (scenario is "ranked" or "long") && Requests[^1].Body.Contains("OptionalSecondChunk", StringComparison.Ordinal) ? 114 : 101;
 
         private string Reply(JsonObject output, string? finish, bool streaming) => new JsonObject
         {

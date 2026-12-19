@@ -3599,6 +3599,7 @@ R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheck
 R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckRuntime.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckSdkResolver.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckTrxParser.cs
+R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceCheckWindows.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspaceFileFingerprint.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspacePatchPlanner.cs
 R	src/RetroDownfall.Arcanum.Infrastructure/Workspaces/CodingTools/WorkspacePathGlob.cs

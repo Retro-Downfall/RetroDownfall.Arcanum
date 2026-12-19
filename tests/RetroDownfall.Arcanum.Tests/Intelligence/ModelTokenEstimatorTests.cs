@@ -19,6 +19,30 @@ public sealed class ModelTokenEstimatorTests
 
     private const string OrnithDigest = "f0df8c3e9efc1c5a583b03d4885a55a9695fef5a96e5eebca1e6abeb65ae3e0a";
 
+    [Fact]
+    public void EstimateContext_ReportsWhyOllamaFallsBackInSerializedBreakdown()
+    {
+        ProviderSettings provider = Provider("unqualified") with { LocalRuntimeId = "local-ollama" };
+        ModelTokenizationRequest request = new(provider, "unqualified", [new(ChatRole.User, "hello")], new ChatOptions(), 0, 0);
+        ModelTokenEstimator estimator = CreateEstimator();
+
+        ContextTokenBreakdown missing = estimator.EstimateContext(request);
+        Assert.True(missing.Profile.UsesUtf8ByteFloor);
+        Assert.Equal("ollamaQualificationUnavailable", missing.FallbackReason);
+
+        ContextTokenBreakdown unsupported = estimator.EstimateContext(request with
+        {
+            Messages = [new(ChatRole.User, [new DataContent(new byte[] { 1 }, "image/png")])],
+        });
+        Assert.Equal("ollamaUnsupportedRequest", unsupported.FallbackReason);
+
+        ContextTokenBreakdown unrelated = estimator.EstimateContext(request with { Provider = Provider("unqualified") });
+        Assert.Null(unrelated.FallbackReason);
+
+        string json = JsonSerializer.Serialize(missing, RetroDownfall.Arcanum.Api.Serialization.ArcanumJsonContext.Default.ContextTokenBreakdown);
+        Assert.Contains("\"fallbackReason\":\"ollamaQualificationUnavailable\"", json, StringComparison.Ordinal);
+    }
+
     [SkippableFact]
     public void EstimateContext_QualifiedOrnithKeepsToolEvidenceUntilThePhysicalBoundary()
     {
@@ -135,12 +159,14 @@ public sealed class ModelTokenEstimatorTests
         ContextTokenBreakdown breakdown = estimator.EstimateContext(request);
 
         Assert.Equal(OllamaQwenTokenizer.OrnithEncodingId, breakdown.Profile.TokenizerId);
+        Assert.Null(breakdown.FallbackReason);
         Assert.InRange(breakdown.InputTokens, observedPromptTokens, maximumEstimate);
 
         messages.Add(new(ChatRole.Assistant, [new FunctionCallContent("fixture_unsupported", "read_example",
             new Dictionary<string, object?> { ["part"] = new { name = "Source" } })]));
 
         Assert.True(estimator.ResolveEffectiveProfile(request).UsesUtf8ByteFloor);
+        Assert.Equal("ollamaUnsupportedRequest", estimator.EstimateContext(request).FallbackReason);
     }
 
     private static ProviderSettings OrnithProvider() => Provider(OrnithModel) with

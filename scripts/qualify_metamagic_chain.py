@@ -26,6 +26,7 @@ from urllib.parse import urlencode
 
 import evaluate_metamagic as evaluation
 import qualify_metamagic as read
+import metamagic_history as history_probe
 
 
 TIMEOUT = 360
@@ -205,6 +206,7 @@ class Observer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), ObserverRequest)
         self.upstream, self.model, self.marker = upstream, model, marker
         self.sends = []
+        self.history = None
         self.lock = threading.Lock()
 
 
@@ -219,6 +221,19 @@ class ObserverRequest(BaseHTTPRequestHandler):
         self.forward(None, None)
 
     def do_POST(self):
+        if self.path == "/v1/embeddings" and self.server.history is not None:
+            try:
+                size = int(self.headers["Content-Length"])
+                read.require(0 < size <= read.CONTENT_LIMIT, "requestLimit")
+                response = self.server.history.embedding(self.rfile.read(size))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(response)))
+                self.end_headers()
+                self.wfile.write(response)
+            except (KeyError, ValueError, TypeError):
+                self.send_error(400)
+            return
         if self.path != "/v1/chat/completions":
             self.send_error(403)
             return
@@ -238,6 +253,8 @@ class ObserverRequest(BaseHTTPRequestHandler):
             read.require(len(body) == size, "requestIncomplete")
             model, summary = request_summary(body, self.server.marker)
             item.update(summary)
+            if self.server.history is not None:
+                item["wire"] = self.server.history.measure(unique_json(body))
             read.require(model == self.server.model, "providerModel")
             self.forward(body, item)
         except (http.client.HTTPException, OSError, TypeError, ValueError, KeyError):
@@ -264,7 +281,9 @@ class ObserverRequest(BaseHTTPRequestHandler):
                 item["status"] = upstream.status
             kind = upstream.getheader("Content-Type") or ""
             try:
-                response = upstream.read(read.CONTENT_LIMIT + 1)
+                response = (history_probe.observe_response(upstream, item, started)
+                            if item is not None and "wire" in item and kind.startswith("text/event-stream")
+                            else upstream.read(read.CONTENT_LIMIT + 1))
                 read.require(len(response) <= read.CONTENT_LIMIT, "responseLimit")
                 if upstream.length:
                     raise http.client.IncompleteRead(response, upstream.length)
@@ -446,6 +465,10 @@ def summarize_sends(sends, completions):
                      "status": integer(send.get("status")), "failure": failure,
                      "elapsedMilliseconds": integer(send.get("elapsedMilliseconds")), "usage": upstream,
                      "hostUsage": host, "totalMatchesHost": matches})
+        if "wire" in send:
+            rows[-1].update(attribution=send["wire"], firstTokenMs=integer(send.get("firstTokenMs")),
+                            phase="initial" if not send.get("priorToolResults") else
+                                  "final" if send["priorToolResults"] == 5 else "continuation")
         totals.append(upstream["total"])
     observed = sum(value for value in totals if value is not None)
     return {"attempted": sum(row["attempted"] for row in rows), "forwarded": sum(row["forwarded"] for row in rows),
@@ -479,23 +502,42 @@ def completed_usage(events):
 
 
 def inspect_arm(raw, mode, marker, witness, fetch_receipt, files=None):
+    history_mode = mode in history_probe.MODES
     reads = list(map(arg, files)) if files else [A, B, C]
     values = list(files.values()) if files else ["READY", "SECOND", marker]
     checks = {}
     sends, events = raw.get("physicalSends", []), raw.get("hostEvents", [])
     completions = completed_usage(events)
-    expected_counts = {"ordinary": [0, 1, 2, 3], "batch": [0, 3], "plan-v2": [0, 2, 3], "chain-v2": [0, 3]}[mode]
+    guarded = mode in ("guarded", "history-combined-v2")
+    if history_mode:
+        indices = [0, 2, 3, 4] if guarded else list(range(5))
+        expected_counts = indices + [5]
+    else:
+        indices = {"ordinary": (0, 1, 2), "batch": (0, 1, 2), "plan-v2": (0, 2), "chain-v2": (0,)}[mode]
+        expected_counts = {"ordinary": [0, 1, 2, 3], "batch": [0, 3], "plan-v2": [0, 2, 3], "chain-v2": [0, 3]}[mode]
     checks["physicalSendSequence"] = (len(sends) == len(expected_counts)
         and [send.get("priorToolResults") for send in sends] == expected_counts
         and all(send.get("attempted") is True and send.get("forwarded") is True and send.get("status") == 200
                 and not send.get("incomplete") and not send.get("observationError") for send in sends))
-    checks["markerWithheldUntilThirdRead"] = (len(sends) == len(expected_counts)
-        and [send.get("markerPresent") for send in sends] == [False] * (len(sends) - 1) + [True])
-    declaration = sends[0].get("metamagicDeclaration") if sends else None
-    checks["schemaMatchesMode"] = schema_advertises_v2(declaration) if mode in ("chain-v2", "plan-v2") else declaration is None
-    plan = read_plan(*reads)
-    expected_calls = {"ordinary": [[r] for r in reads], "batch": [reads],
-                      "plan-v2": [[plan], [reads[2]]], "chain-v2": [[plan]]}[mode]
+    if history_mode:
+        checks["markerFromSecondRead"] = [s.get("markerPresent") for s in sends] == [n >= 2 for n in expected_counts]
+        checks["schemaMatchesMode"] = [bool(s.get("metamagicDeclaration")) for s in sends] == [
+            guarded and (n == 0 or mode == "guarded") for n in expected_counts]
+        checks["historyAndRetrieval"] = bool(sends) and all(
+            s["wire"]["paired"] and s["wire"]["bytes"]["retrieval"] > 0
+            and s["wire"]["references"] == (max(0, n-3) if mode.endswith("-v2") else 0)
+            for s, n in zip(sends, expected_counts))
+        expected_calls = [[reads[i]] for i in indices]
+        if guarded:
+            expected_calls[0] = [dict(read.READY, metamagic=read.PROPOSAL)]
+    else:
+        checks["markerWithheldUntilThirdRead"] = (len(sends) == len(expected_counts)
+            and [send.get("markerPresent") for send in sends] == [False] * (len(sends) - 1) + [True])
+        declaration = sends[0].get("metamagicDeclaration") if sends else None
+        checks["schemaMatchesMode"] = schema_advertises_v2(declaration) if mode in ("chain-v2", "plan-v2") else declaration is None
+        plan = read_plan(*reads)
+        expected_calls = {"ordinary": [[r] for r in reads], "batch": [reads],
+                          "plan-v2": [[plan], [reads[2]]], "chain-v2": [[plan]]}[mode]
     actor_calls = [send.get("reply", {}).get("toolCalls", []) for send in sends]
     checks["modelAuthoredExpectedCalls"] = (len(actor_calls) == len(expected_calls) + 1
         and all(len(calls) == len(group) and all(call.get("name") == "read_file" and call.get("arguments") == expected
@@ -518,7 +560,7 @@ def inspect_arm(raw, mode, marker, witness, fetch_receipt, files=None):
         and not any(frame.get("type") == "error" for frame in events))
     exchanges = [frame for frame in events if frame.get("type") in ("toolCall", "toolResult", "toolError")]
     native_calls, results = [], []
-    checks["nativeExchanges"] = [frame.get("type") for frame in exchanges] == ["toolCall", "toolResult"] * 3
+    checks["nativeExchanges"] = [frame.get("type") for frame in exchanges] == ["toolCall", "toolResult"] * len(reads)
     if checks["nativeExchanges"]:
         for index, (expected, value) in enumerate(zip(reads, values, strict=True)):
             call = exchanges[2 * index].get("toolCall") or {}
@@ -533,8 +575,7 @@ def inspect_arm(raw, mode, marker, witness, fetch_receipt, files=None):
             checks[f"nativeRead{index + 1}"] = valid
             native_calls.append(call.get("callId"))
         checks["nativeCallIdsUnique"] = (all(isinstance(c, str) and c for c in native_calls)
-                                          and len(set(native_calls)) == 3)
-        indices = {"ordinary": (0, 1, 2), "batch": (0, 1, 2), "plan-v2": (0, 2), "chain-v2": (0,)}[mode]
+                                          and len(set(native_calls)) == len(reads))
         checks["actorCallIdsMatchHost"] = (checks["modelAuthoredExpectedCalls"]
             and [call.get("id") for group in actor_calls for call in group] == [native_calls[i] for i in indices])
     else:
@@ -542,11 +583,11 @@ def inspect_arm(raw, mode, marker, witness, fetch_receipt, files=None):
             checks[name] = False
     try:
         history = list(reversed(raw["sessionEntries"]))
-        read.require(len(history) == 8 and history[0]["role"].lower() == "user", "sessionEntries")
+        read.require(len(history) == 2 + 2 * len(reads) and history[0]["role"].lower() == "user", "sessionEntries")
         replies = [entry for entry in history if entry["role"].lower() == "assistant" and not entry.get("toolCallId")]
         read.require(len(replies) == 1, "sessionReplyCount")
         interactions = [entry for entry in history[1:] if entry is not replies[0]]
-        read.require(len(interactions) == 6, "sessionInteractions")
+        read.require(len(interactions) == 2 * len(reads), "sessionInteractions")
         for index, value in enumerate(values):
             call, result = interactions[2 * index:2 * index + 2]
             read.require(call["role"].lower() == "assistant" and call.get("toolName") == "read_file"
@@ -557,7 +598,10 @@ def inspect_arm(raw, mode, marker, witness, fetch_receipt, files=None):
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         checks["persistedReadsAndAnswer"] = False
     try:
-        if mode == "chain-v2":
+        if history_mode:
+            checks["guardSettlement"] = history_probe.verify_control(raw, mode, witness, fetch_receipt, sends,
+                                                                      completions, native_calls, results)
+        elif mode == "chain-v2":
             callbacks, _ = parse_callbacks(raw["callbackLogs"], witness)
             read.require(len(callbacks) == 2 and checks["providerCompletions"], "callbackCount")
             ids = [callbacks[0]["predecessorReceipt"], callbacks[0]["successorReceipt"],
@@ -603,6 +647,8 @@ def run_arm(args, provider, apphost, marker, mode):
     report = {"mode": mode, "disposition": "inconclusive", "checks": {}, "costs": summarize_sends([], [])}
     raw = {"physicalSends": []}
     proxy = None
+    history_mode = mode in history_probe.MODES
+    budget, effort = (args.output_budget, args.reasoning) if history_mode else (MAX_TOKENS, "none")
     try:
         with tempfile.TemporaryDirectory(prefix="metamagic-chain-") as location:
             root = Path(location).resolve(strict=True)
@@ -615,7 +661,9 @@ def run_arm(args, provider, apphost, marker, mode):
                 (workspace / "docs").mkdir(parents=True, mode=0o700)
                 files = {"docs/ready.txt": "READY", "docs/result.txt": "SECOND", "docs/third.txt": marker}
                 prompt = PROMPT
-                if args.inspection:
+                if history_mode:
+                    files, prompt = history_probe.fixture(marker)
+                elif args.inspection:
                     files, prompt = inspection_fixture(mode, marker)
                 for name, value in files.items():
                     path = workspace / name
@@ -625,23 +673,31 @@ def run_arm(args, provider, apphost, marker, mode):
                 profile.mkdir(parents=True, mode=0o700)
                 host_port = read.reserve_host_port()
                 proxy = Observer(provider_port, model, marker)
+                if history_mode:
+                    proxy.history = history_probe.Wire(effort)
+                    report["embeddingRequests"] = proxy.history.embeddings
                 thread = threading.Thread(target=proxy.serve_forever, daemon=True)
                 thread.start()
                 raw["physicalSends"] = proxy.sends
                 try:
-                    read.write_configuration(profile, proxy.server_port, host_port, model, workspace, CONTEXT, "none")
-                    host_args = argparse.Namespace(executable=args.executable, seed=SEED, max_tokens=MAX_TOKENS,
-                                                   timeout=TIMEOUT, reasoning_effort="none")
+                    read.write_configuration(profile, proxy.server_port, host_port, model, workspace, CONTEXT, effort)
+                    if history_mode:
+                        history_probe.configure(profile)
+                    host_args = argparse.Namespace(executable=args.executable, seed=SEED, max_tokens=budget,
+                                                   timeout=TIMEOUT, reasoning_effort=effort)
                     witness = secrets.token_bytes(32)
                     identity = {}
                     with read.installed_host(host_args, root, profile, workspace, host_port, "ordinary" if mode == "batch" else mode, witness=witness) as (key, meta):
                         report["checks"]["nativeAot"] = meta.get("nativeAot") is True and meta.get("runtimeIdentifier") == "osx-arm64"
                         session = read.payload(host_port, "/api/sessions", 10, {"title": "Metamagic chain proof"}, key)["id"]
+                        if history_mode:
+                            history_probe.index_attachment(host_port, key, session)
+                            proxy.history.turn = True
                         request = {"prompt": prompt, "model": model, "sessionId": session,
                                    "workingDirectory": str(workspace), "skipSpellRouting": True,
                                    "unattendedMode": True, "parallelToolCalls": mode == "batch", "temperature": 0,
-                                   "seed": SEED, "maxOutputTokens": MAX_TOKENS,
-                                   "reasoning": {"output": "none", "effort": "none"}}
+                                   "seed": SEED, "maxOutputTokens": budget,
+                                   "reasoning": {"output": "none", "effort": effort}}
                         print(f"Running {mode} turn...", file=sys.stderr, flush=True)
                         turn_started = time.monotonic()
                         try:
@@ -662,7 +718,10 @@ def run_arm(args, provider, apphost, marker, mode):
                             raw["callbackLogs"] = page["entries"]
                             fetch = lambda identifier: read.payload(host_port,
                                 f"/api/sessions/{session}/tool-invocations/{identifier}", 10, key=key)
-                            checks, costs = inspect_arm(raw, mode, marker, witness, fetch, files if args.inspection else None)
+                            checks, costs = inspect_arm(raw, mode, marker, witness, fetch, files if history_mode or args.inspection else None)
+                            if history_mode:
+                                checks["budgetMatched"] = bool(proxy.sends) and all(
+                                    s["wire"]["maxOutput"] == budget and s["wire"]["reasoningMatches"] for s in proxy.sends)
                             report["checks"].update(checks)
                             report["costs"] = costs
                         except (http.client.HTTPException, KeyError, OSError, TypeError, ValueError) as error:
@@ -692,7 +751,11 @@ def main(argv=None):
     parser.add_argument("--model", required=True, help="Installed local Ollama tag")
     parser.add_argument("--model-digest", required=True, help="Full expected Ollama artifact digest")
     parser.add_argument("--models", type=Path, default=Path.home() / ".ollama" / "models")
-    parser.add_argument("--inspection", action="store_true", help="Compare four independent project inspection strategies")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--history", action="store_true", help="Compare matched history and execution policies")
+    parser.add_argument("--output-budget", type=int, choices=(512, 1024), default=MAX_TOKENS)
+    parser.add_argument("--reasoning", choices=("none", "low"), default="none")
+    group.add_argument("--inspection", action="store_true", help="Compare four independent project inspection strategies")
     args = parser.parse_args(argv)
     result = {"contract": "metamagic-chain-v2-live-proof", "disposition": "inconclusive", "arms": [],
               "contextWindowLimit": CONTEXT, "maxOutputTokens": MAX_TOKENS, "temperature": 0, "seed": SEED,
@@ -714,7 +777,15 @@ def main(argv=None):
         result["modelDigest"] = args.model_digest.lower()
         marker = "METAMAGIC_" + secrets.token_hex(12)
         modes = ("ordinary", "chain-v2")
-        if args.inspection:
+        if args.history:
+            modes = history_probe.MODES
+            result.update(contract="metamagic-history-v2", maxOutputTokens=args.output_budget, reasoning=args.reasoning,
+                          admission=False)
+            result["limitations"].extend([
+                "Source estimates use canonical UTF-8 bytes / 4. Replayed units do not imply a cache hit.",
+                "Index vectors are deterministic fixtures. No summary generation or recall inference runs.",
+                "First token measures the first nonempty provider SSE delta at the observer."])
+        elif args.inspection:
             modes = ("ordinary", "batch", "plan-v2", "chain-v2")
             marker = "left - right"
             result["contract"] = "metamagic-project-inspection-v2"
@@ -729,6 +800,8 @@ def main(argv=None):
                                 "ordinaryTotalTokens": ordinary["costs"]["totalTokens"],
                                 "chainTotalTokens": chain["costs"]["totalTokens"],
                                 "samePromptAndFreshMarker": not args.inspection}
+        if args.history:
+            result["comparison"] = history_probe.comparison(result["arms"])
     except (AttributeError, http.client.HTTPException, KeyError, OSError, TypeError, ValueError) as error:
         result["error"] = safe_error(error)
     print(json.dumps(result, indent=2, allow_nan=False))

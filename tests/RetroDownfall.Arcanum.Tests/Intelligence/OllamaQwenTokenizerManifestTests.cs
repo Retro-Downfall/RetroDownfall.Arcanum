@@ -117,6 +117,47 @@ public sealed class OllamaQwenTokenizerManifestTests
     }
 
     [SkippableFact]
+    public void HfTagRequiresExactPathAndAuthenticatesTheTarget()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Creating synthetic Ollama tag symlinks requires a Windows developer setting.");
+
+        using ModelStore store = new();
+
+        string digest = store.AddBlob(DirectManifest);
+
+        store.SetHfTag(digest);
+
+        const string model = "hf.co/ornith-ai/Ornith-1.5-122B-GGUF:Q6_K";
+
+        Assert.Equal(digest, new OllamaQwenTokenizer().FindQualifiedManifestDigest(model));
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest("hf.co/ornith-ai/ornith-1.5-122b-gguf:Q6_K"));
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest("hf.co/ornith-ai/Ornith-1.5-122B-GGUF:q6_k"));
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest("other.example/ornith-ai/Ornith-1.5-122B-GGUF:Q6_K"));
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest("hf.co/../ornith-ai/Ornith-1.5-122B-GGUF:Q6_K"));
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest("hf.co/ornith-ai/Ornith-1.5-122B-GGUF/extra:Q6_K"));
+
+        File.AppendAllText(store.BlobPath(digest), " ");
+
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest(model));
+    }
+
+    [SkippableFact]
+    public void HfTagRejectsSymlinkedNamespace()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Creating synthetic Ollama tag symlinks requires a Windows developer setting.");
+
+        using ModelStore store = new();
+
+        string digest = store.AddBlob(DirectManifest);
+
+        store.SetHfTag(digest);
+
+        store.SymlinkHfNamespace();
+
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest("hf.co/ornith-ai/Ornith-1.5-122B-GGUF:Q6_K"));
+    }
+
+    [SkippableFact]
     public void InstalledOrnithTokenizerRequiresTheLoadedChildDigestAndQualifiedRuntime()
     {
         Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_TOKENIZER") == "1",
@@ -214,6 +255,25 @@ public sealed class OllamaQwenTokenizerManifestTests
 
         public void SetTag(string digest) => File.CreateSymbolicLink(
             Path.Combine(_root, "manifests-v2", "ollama.com", "local-fixtures", "unrelated-name", "local-tag"), BlobPath(digest));
+
+        public void SetHfTag(string digest)
+        {
+            string modelDirectory = Path.Combine(_root, "manifests-v2", "hf.co", "ornith-ai", "Ornith-1.5-122B-GGUF");
+
+            Directory.CreateDirectory(modelDirectory);
+
+            File.CreateSymbolicLink(Path.Combine(modelDirectory, "Q6_K"), BlobPath(digest));
+        }
+
+        public void SymlinkHfNamespace()
+        {
+            string registry = Path.Combine(_root, "manifests-v2", "hf.co");
+            string namespacePath = Path.Combine(registry, "ornith-ai");
+            string moved = Path.Combine(_root, "relocated-namespace");
+
+            Directory.Move(namespacePath, moved);
+            Directory.CreateSymbolicLink(namespacePath, moved);
+        }
 
         public void Dispose()
         {

@@ -2605,10 +2605,29 @@ public sealed partial class WizardIntelligenceProvider(
             ToolLoopProgressDetector toolLoopProgressDetector = new(
                 operationalNotices.FirstOrDefault(static notice => notice.Code == InferenceNoticeCode.ToolEvidenceTrimmed)?.ToolEvidenceEviction);
 
-            ToolStrategyRecovery strategyRecovery = new(ProviderWorkClientIdentity.Lookup(chatClient)?.Ollama == true);
+            bool ollama = ProviderWorkClientIdentity.Lookup(chatClient)?.Ollama == true;
+
+            ToolStrategyRecovery strategyRecovery = new(ollama);
+
+            // The isolated runner owns exactly one instruction and one user message.
+            // Fold only that instruction into the counted document, including every rebuild.
+            string? childInstruction = ollama && SubagentExecutionAmbient.IsIsolated
+                && request.StatelessMessages is
+                    [{ Role: "system", Content: { Length: > 0 } instruction, ContentParts: null, ToolCalls: null }, { Role: "user" }]
+                ? instruction : null;
+
+            SystemPromptDocument CompleteDocument(SystemPromptDocument document)
+            {
+                document = MemoryDelegationMaterializer.Append(document, covenantScope?.MemorySources);
+
+                return childInstruction is null ? document : new SystemPromptDocument(
+                    [.. document.OrderedSegments, new PromptSegment(PromptSegmentKind.AdditionalInstructions,
+                        PromptSegmentStability.Stable, "\n\n" + childInstruction)]);
+            }
 
             PingRequest streamContextRequest = request with
             {
+                StatelessMessages = childInstruction is null ? request.StatelessMessages : [request.StatelessMessages![1]],
                 AttachedFiles = streamAcceptedAttachedFiles,
                 ScryingFoci = request.ScryingFoci is null
                     ? null
@@ -2644,7 +2663,8 @@ public sealed partial class WizardIntelligenceProvider(
                 prompt,
                 preserveToolHistory: covenantScope?.HistoryTainted is true,
                 recoveryQuestionEntryId: recoveryQuestionEntryId,
-                restoreNativeRecoveryQuestion: !request.ConfirmRecoveryRouteChange);
+                restoreNativeRecoveryQuestion: !request.ConfirmRecoveryRouteChange,
+                useOllamaHistoryRoles: ollama);
 
             string? streamCodexContent = await CodexReader
                 .ReadCodexAsync(
@@ -2822,7 +2842,7 @@ public sealed partial class WizardIntelligenceProvider(
                     campaignRollup: campaignTurn?.Artifact?.Content,
                     enableCampaignRollups: settings.Value.ResolveIntelligence().EnableCampaignRollups,
                     campaignRollupSensitive: campaignTurn?.Artifact?.Sensitivity is ContentSensitivity.CovenantDerived);
-            baseSystemPromptDocument = MemoryDelegationMaterializer.Append(baseSystemPromptDocument, covenantScope?.MemorySources);
+            baseSystemPromptDocument = CompleteDocument(baseSystemPromptDocument);
 
             SystemPromptDocument streamSystemPromptDocument = baseSystemPromptDocument;
 
@@ -2875,7 +2895,7 @@ public sealed partial class WizardIntelligenceProvider(
                     enableCampaignRollups: settings.Value.ResolveIntelligence().EnableCampaignRollups,
                     campaignRollupSensitive: campaignTurn?.Artifact?.Sensitivity is ContentSensitivity.CovenantDerived);
 
-                streamSystemPromptDocument = MemoryDelegationMaterializer.Append(streamSystemPromptDocument, covenantScope?.MemorySources);
+                streamSystemPromptDocument = CompleteDocument(streamSystemPromptDocument);
 
                 ordinarySystemPromptDocument = streamSystemPromptDocument;
 
@@ -3351,7 +3371,7 @@ public sealed partial class WizardIntelligenceProvider(
                     enableCampaignRollups: settings.Value.ResolveIntelligence().EnableCampaignRollups,
                     campaignRollupSensitive: campaignTurn?.Artifact?.Sensitivity is ContentSensitivity.CovenantDerived);
 
-                        admissionSystemPrompt = MemoryDelegationMaterializer.Append(admissionSystemPrompt, covenantScope?.MemorySources);
+                        admissionSystemPrompt = CompleteDocument(admissionSystemPrompt);
 
                         if (preparedAdmissionMessages.Count > 0
                             && preparedAdmissionMessages[0].Role == ChatRole.System)
@@ -3493,7 +3513,8 @@ public sealed partial class WizardIntelligenceProvider(
                         prompt,
                         preserveToolHistory: covenantScope?.HistoryTainted is true,
                         recoveryQuestionEntryId: recoveryQuestionEntryId,
-                        restoreNativeRecoveryQuestion: !request.ConfirmRecoveryRouteChange);
+                        restoreNativeRecoveryQuestion: !request.ConfirmRecoveryRouteChange,
+                        useOllamaHistoryRoles: ollama);
 
                     InferenceContextBuilder.PrependDynamicSystemMessage(chatMessages, streamBuiltSystemPrompt);
 
@@ -3720,7 +3741,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                         metamagic?.Prepare(streamMaterializationLedger, streamToolRoundCount);
 
-                        if (metamagic?.PlanBudgetSpent == true) providerChatOptions = streamChatOptions;
+                        if (metamagic?.RetireDeclaration == true) providerChatOptions = streamChatOptions;
 
                         List<ChatResponseUpdate> roundUpdates = [];
 
@@ -3734,20 +3755,44 @@ public sealed partial class WizardIntelligenceProvider(
 
                         ReconcileSuppressedSemanticContext();
 
+                        // Scope substitutions to this physical provider pass, including cache binding,
+                        // budget attribution and disclosure. Restore on every exit, including retries.
+                        using var historyProjection = metamagic?.History?.Project(chatMessages, request.Prompt,
+                            !streamTurnContext.ProtectedContent && workAttempt is { WasSteered: false }, inferenceToken);
+
                         await RefreshCacheLayoutAsync(providerChatOptions, inferenceToken).ConfigureAwait(false);
 
-                        Result streamContextGate = EnsureContextBudgetWithMaterializations(
+                        Result AdmitProviderPass(out ContextTokenBreakdown breakdown) => EnsureContextBudgetWithMaterializations(
                             chatMessages,
                             providerChatOptions,
                             lease,
                             request,
                             streamMaterializationLedger,
                             RemoveSemanticMaterialization,
-                            out ContextTokenBreakdown callBreakdown,
+                            out breakdown,
                             systemPromptAttribution: () => selectedSystemPromptBuild.Attribution,
                             progress: toolLoopProgressDetector,
                             discloseWorkspaceMutations: CanDiscloseWorkspaceMutations(),
                             strategyRecovery: strategyRecovery);
+
+                        Result streamContextGate = AdmitProviderPass(out ContextTokenBreakdown callBreakdown);
+
+                        // Eviction notices are cumulative. Only a change to this projection's
+                        // actual tool sequence can invalidate its ordinal references.
+                        if (historyProjection is { IsIntact: false })
+                        {
+                            historyProjection.Dispose();
+
+                            // Prepare already retired the prior plan. No callback or new proposal
+                            // may rely on a lost observation. Rebind the surviving ordinary view.
+                            metamagic = null;
+
+                            providerChatOptions = streamChatOptions;
+
+                            await RefreshCacheLayoutAsync(providerChatOptions, inferenceToken).ConfigureAwait(false);
+
+                            streamContextGate = AdmitProviderPass(out callBreakdown);
+                        }
 
                         if (CaptureToolEvidenceEviction(callBreakdown) is { } evictionNotice && streaming)
                             yield return new IntelligenceEvent(IntelligenceEventType.Status, evictionNotice.Message) { Notices = [evictionNotice] };
@@ -4675,6 +4720,7 @@ public sealed partial class WizardIntelligenceProvider(
                                             Ancestors = hostAction.Ancestors,
                                         }
                                         : deferredAction is MetamagicAttempt.ReadDecision or MetamagicAttempt.AuthoredPlan
+                                            || (metamagic?.History is not null && invokeFcc.Name == "read_file")
                                             ? new NativeReadFileObservation() : null;
 
                                     streamTurnContext.CheckObservation = metamagic?.Observe(invokeFcc, deferredAction, hostAction);
@@ -4822,6 +4868,9 @@ public sealed partial class WizardIntelligenceProvider(
                                     processed.ModelResultText ?? processed.ResultText,
                                     toolCallIndex == 0 ? rawRoundReasoning : null,
                                     toolCallIndex == 0 ? roundText : null);
+
+                                if (confirmedRead is not null && roundCompletedSuccessfully)
+                                    metamagic?.History?.Observe(confirmedRead, chatMessages[^1]);
 
                                 if (CanDiscloseWorkspaceMutations())
                                     toolLoopProgressDetector.WorkspaceMutations.Associate(chatMessages[^1], processed.CommittedWorkspaceMutations);

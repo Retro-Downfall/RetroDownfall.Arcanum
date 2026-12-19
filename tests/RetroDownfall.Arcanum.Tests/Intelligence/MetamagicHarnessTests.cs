@@ -43,8 +43,10 @@ public sealed class MetamagicHarnessTests
         Assert.True(attempt.Decode([], [], 1).IsSuccess);
     }
 
-    [Fact]
-    public async Task Only_one_receipt_can_consume_a_literal_and_a_fresh_attempt_cannot_replay_it()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_one_receipt_can_consume_a_literal_and_a_fresh_attempt_cannot_replay_it(bool compact)
     {
         TempWorkspace workspace = new();
 
@@ -62,7 +64,7 @@ public sealed class MetamagicHarnessTests
 
             McpBridgeTool read = new("read_file", "read", schema.RootElement, client, 4096);
 
-            var selection = new MetamagicSelection(MetamagicHarness.Guarded, workspace.Root);
+            var selection = new MetamagicSelection(compact ? MetamagicHarness.HistoryCombined : MetamagicHarness.Guarded, workspace.Root);
 
             MetamagicAttempt attempt = new(read, workspace.Root, selection);
 
@@ -88,6 +90,19 @@ public sealed class MetamagicHarnessTests
             ToolExecutionPipeline.ConfirmedNativeRead receipt = new(Guid.NewGuid(), new(first, 1, 1));
 
             Assert.Null(attempt.Settle(1, receipt, true));
+
+            Assert.Equal(compact, attempt.RetireDeclaration);
+
+            // A stale summary and even the original proposal do not stand in for the receipt.
+            var missing = new MetamagicAttempt(read, workspace.Root, new(selection.Harness, workspace.Root));
+
+            missing.Prepare(ledger, 0);
+
+            Assert.NotNull(missing.Decode([call], [], 0).Value);
+
+            Assert.Null(missing.Settle(0, null, true));
+
+            Assert.Null(missing.Settle(0, receipt, true));
 
             TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

@@ -47,6 +47,7 @@ internal static class CliSurfaceExamples
         ["completion install"] = ["arcanum completion install zsh"],
 
         // Context and selection
+        ["metamagic status"] = ["arcanum metamagic status --json"],
         ["context current"] = ["arcanum context current"],
         ["context inspect"] = ["arcanum context inspect \"Explain the Ward model\""],
         ["context tools"] = ["arcanum context tools"],
@@ -403,6 +404,10 @@ internal static class CliSurfaceExamples
     /// </summary>
     private static readonly Dictionary<string, string> NoSafeExample = new(StringComparer.Ordinal)
     {
+        ["metamagic activate"] = "Requires an approved qualification, the current generation and a fresh command ID.",
+        ["metamagic rollback"] = "Changes the selected revision and requires a fresh command ID for the current generation.",
+        ["metamagic ordinary"] = "Changes selection for new work and requires a fresh command ID for the current generation.",
+        ["metamagic revoke"] = "Erases the selected qualification evidence and invalidates pending actions.",
         ["key show"] = "Prints a secret; an example invites running it with output redirected.",
         ["key set"] = "Writes a credential; a paste-ready form invites putting a real key in shell history.",
         ["key provider set"] = "Writes a provider credential from stdin or a secure prompt.",

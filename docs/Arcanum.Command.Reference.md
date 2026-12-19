@@ -1180,7 +1180,7 @@ arcanum metamagic ordinary --expected-generation <n> --command-id <uuid>
 arcanum metamagic revoke --qualification <uuid> --expected-generation <n> --command-id <uuid>
 ```
 
-Use `--json` for the typed [status result](Arcanum.API.md#metamagic-qualification-and-selection). Check `qualifications` for independently approved revisions. Rollback requires an eligible previous revision. Ordinary Wizard is always available. Revocation removes the selected evidence, invalidates its pending actions and clears retained command responses. It leaves a record that the workload was consumed. The CLI has no authority to certify a revision.
+Use `--json` for the typed [status result](Arcanum.API.md#metamagic-qualification-and-selection). Check `qualifications` for independently approved revisions. Copy the current generation from status and generate a fresh command UUID for each change. Reuse the UUID only to retry the identical command. Help offers a runnable status example and leaves changes to the operator. Rollback requires an eligible previous revision. Ordinary Wizard is always available. Revocation removes the selected evidence, invalidates its pending actions and clears retained command responses. It leaves a record that the workload was consumed. The CLI has no authority to certify a revision.
 
 ### `arcanum operation`
 

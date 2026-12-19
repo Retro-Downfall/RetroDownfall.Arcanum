@@ -188,7 +188,7 @@ public sealed class ChatClientFactory(
             || !string.Equals(entry?.Name, model, StringComparison.Ordinal)
             || !Uri.TryCreate(provider.Endpoint, UriKind.Absolute, out Uri? endpoint)
             || !IPAddress.TryParse(endpoint.IdnHost.Trim('[', ']'), out IPAddress? address) || !IPAddress.IsLoopback(address)
-            || endpoint.Scheme != Uri.UriSchemeHttp || endpoint.Port != 11434 || endpoint.AbsolutePath.TrimEnd('/') != "/v1"
+            || endpoint.Scheme != Uri.UriSchemeHttp || endpoint.Port <= 0 || endpoint.AbsolutePath.TrimEnd('/') != "/v1"
             || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
         {
             return null;
@@ -200,7 +200,9 @@ public sealed class ChatClientFactory(
         if (!LocalRuntimeAdapterCatalog.TryGetManagementUri(runtime, out Uri? management)
             || management!.AbsolutePath != "/" || management.Scheme != endpoint.Scheme || management.Port != endpoint.Port
             || !string.Equals(management.IdnHost, endpoint.IdnHost, StringComparison.Ordinal)
-            || tokenizerResolver.FindQualifiedOllamaManifestDigest(model) is not { } manifestDigest)
+            || tokenizerResolver.FindQualifiedOllamaManifestDigest(model) is not { } manifestDigest
+            // The pinned Ornith GGUF has also been measured on isolated loopback listeners.
+            || (endpoint.Port != 11434 && manifestDigest != OllamaQwenTokenizer.OrnithGgufManifestDigest))
         {
             return null;
         }

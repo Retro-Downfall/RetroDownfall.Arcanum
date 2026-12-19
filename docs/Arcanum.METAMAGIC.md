@@ -12,7 +12,7 @@ The [HarnessMM integration guide](https://github.com/microsoft/HarnessMinusMinus
 
 The [continuation witness](#verifying-skipped-continuations) verifies the original guarded action. The isolated [version 2 plan](#version-2-read-plans) adds bounded graphs, replanning and [repeated guarded reads](#repeated-guarded-reads). The following experiments remain open.
 
-- Optimize repeated context and tool history across long turns.
+- Extend the [bounded read history](#bounded-read-history) experiment to additional task families.
 - Evaluate typed selection and abstention when several actions qualify.
 - Search composed harness edits across generations on real Wizard runs.
 - Ground visual decisions in fresh observations on supported surfaces.
@@ -395,7 +395,7 @@ The live read driver exercises the disabled, retained and guarded arms. The endp
 | Recovery | Existing progress, correction and effect state | An authorized continuation or the owning terminal result |
 | Completion | Existing validated final reply or documented handoff | A request for ordinary finalization |
 
-The v1 compiler binds every strategy name to one immutable implementation contract. The pass starts at `ContextV1` or `CompactWorkspaceV1`. `Prepared` selects `WizardV1`, `WizardWithReadProposalV1`, `WizardWithBuildProposalV1`, `WizardWithBuildVerificationV2`, `WizardWithReadPlanV2` or `WizardWithReadChainV2`. An `Answer` selects `CompleteV1` for ordinary validation and finalization. `Calls` selects `NativeBatchV1`. Only a settled round reaches `RecoveryV1`, and only host-authorized continuation takes `Continue` to `FallbackV1` or a matching guard. The read program pairs `ConfirmedRangeV1` with `LiteralReadV1`. The build program pairs `ConfirmedBuildV1` with `LiteralTestV1`. The compiler rejects mixed pairs. Each guard routes `Abstain` to fallback and `Eligible` to its literal action. Fallback ends this pass and prepares a new send. A literal action ends it at native admission. Host failures and stops take precedence over all ports.
+The v1 compiler binds every strategy name to one immutable implementation contract. The pass starts at `ContextV1`, `CompactWorkspaceV1`, `RelevantHistoryV2` or `RecentHistoryV2`. `Prepared` selects `WizardV1`, `WizardWithReadProposalV1`, `WizardWithBuildProposalV1`, `WizardWithBuildVerificationV2`, `WizardWithReadPlanV2` or `WizardWithReadChainV2`. An `Answer` selects `CompleteV1` for ordinary validation and finalization. `Calls` selects `NativeBatchV1`. Only a settled round reaches `RecoveryV1`, and only host-authorized continuation takes `Continue` to `FallbackV1` or a matching guard. The read program pairs `ConfirmedRangeV1` with `LiteralReadV1`. The build program pairs `ConfirmedBuildV1` with `LiteralTestV1`. The compiler rejects mixed pairs. Each guard routes `Abstain` to fallback and `Eligible` to its literal action. Fallback ends this pass and prepares a new send. A literal action ends it at native admission. Host failures and stops take precedence over all ports.
 
 The version 1 attempt graph has at most one dependency, from the sole call in round R to its fully specified successor in R+1. The interpreter atomically consumes the batch for R once. A mismatched round cannot take the slot. A missing or incomplete observation consumes the opportunity and returns to Wizard. No callback can author another callback. The host rechecks both input identities before dispatch and the native owner checks them again at read or process launch time. A repeated call ID cannot authorize another operation in the same selected Work.
 
@@ -429,6 +429,58 @@ An edit contains a format version, exact parent digest and ordered operations. S
 4. Freeze the chosen revision at Work admission. Recheck live capabilities when used. A provider change invalidates outstanding decisions. If the new provider lacks the contract, continue only at a safe ordinary boundary. An incompatible selection for new work resolves to ordinary Wizard.
 
 The graph may select among approved context policies within the existing planner. Preserve protected labels and attribution, instruction priority, required inputs, complete tool pairs and provider capacity. Include the actual final tool surface in cache planning. A change to a provider definition must invalidate an incompatible cached plan. Preview and `run --dry-run` never execute pending decisions.
+
+## Bounded read history
+
+The #455 experiment asks how much repeated input a provider needs after the model has already made its decision. It is available only through the isolated Testing owner. The five arms share a caller prompt, five files, a fresh answer in the second file, a retrieved guide and the same output constraints. A full answer requires all five native reads and the exact earlier value. The last three pages have identical contents.
+
+| Qualification arm | Provider view | Native continuation |
+| --- | --- | --- |
+| `baseline` | Full | Model decides each read |
+| `history-v2` | Keep the duplicate whose literal path appears first in the caller prompt, breaking ties by original order | Model decides each read |
+| `recent-v2` | Keep the newest duplicate | Model decides each read |
+| `guarded` | Full | One guarded literal successor |
+| `history-combined-v2` | Same as `history-v2`, retiring the proposal field once the attempt has issued its one decision | Same guarded successor |
+
+### Execution and recovery
+
+1. Core compiles the context strategy into the revision digest. The graph edits leave the guard, native tools, recovery and model routing intact. The prior workspace policy and all v1 admission thresholds retain their original identities.
+2. `ToolExecutionPipeline` confirms a fresh, successful native read with a receipt. Wizard gives `MetamagicHistory` the tool message only. The index is local to one attempt, limited to 32 observations of 512 through 65,536 UTF-8 bytes each. It holds message references and identity metadata. It never copies the assistant message or private reasoning.
+3. `MetamagicAttempt.Settle` and callback consumption run on authoritative evidence before context selection. An ordinary retry cannot reissue a retired action. A missing receipt, a summary, a projected reference and a recovered exchange confer no authority.
+4. When another model call is needed, resolve each candidate by private receipt in the same transcript. Require the original result object, adjacent read call, matching IDs, a current workspace input, the original SHA-256 and ordinal text equality across the group. File identity, size and write time are freshness checks. The digest covers the admitted observation. There is no new disk-content read or inference for recall. A missing page, invalid pair, altered text, changed input or unavailable authorization disables substitution. Existing disclosure controls continue to govern every send.
+5. Keep every unique result and one full copy of each duplicate. Each shortened tool message retains its original call ID and names the one-based ordinal of the retained tool result. Count all tool results in transmission order. Compute cache identity and apply the normal budget to that view. The eviction notice is cumulative. If no references are active, honor ordinary admission after trimming eligible pairs. If the tool sequence changes while references are active, discard the view, restore surviving originals, retire the attempt’s reuse path and rebind the ordinary tool catalog and cache. Recompute admission on those survivors before disclosure and dispatch. Preserve ordinary bounded reacquisition, protected pairs and the original work identity. Never reconstruct an evicted result or replay a side effect. A genuine overflow still fails before egress with `Hub.ContextBudgetExceeded`. No reference crosses attempts or enters storage.
+
+### Reproduce the comparison
+
+Use the shipping publish verifier with `--retain-publish-dir` on macOS ARM64 and supply the local model tag and full Ollama digest. Run from the repository root.
+
+```sh
+python3.14 -B scripts/qualify_metamagic_chain.py --live --history \
+  --executable "$PUBLISHED_APPHOST" --model "$MODEL" --model-digest "$DIGEST" \
+  --output-budget 1024 --reasoning low
+```
+
+Repeat with `--output-budget 512` or `--reasoning none` to change one constraint at a time. Reject a mismatched wire budget. Each fresh Global Session indexes a disposable attachment using fixed fixture vectors through the normal embedding interface. This avoids binding the Session to a Campaign. The scripted endpoint suite separately seeds ranked workspace chunks. The guide contains no answer. The actor must return the original marker. Independent checks cover the model artifact, provider requests, native call IDs, signed callback observations, confirmed journal receipts, full session results and terminal answer.
+
+Read the per-send rows alongside the comparison. Provider input, cached input, output, reasoning and totals are reported separately from host usage. Missing fields stay unknown. Cached input is a subset of input and reasoning can be part of output. Never sum them twice. Count all attempts, including failed sends. An ungraded turn or unknown total cannot yield a saving. Same-call comparisons isolate context effects from the effect of omitting a call.
+
+Attribution uses canonical UTF-8 units and estimates one token per four bytes rounded up per category. Categories distinguish tool declarations, instructions, caller content, retrieved guide text, compressed summary sections, tool exchanges and other messages. Reuse compares units with the previous request. Prefix length and explicit cache controls describe replay opportunities. Only reported cached tokens establish cache hits. Timing separates first nonempty upstream streaming delta, provider duration, turn duration and whole-arm elapsed time. Fixture embedding inputs are counted separately. Local recall and indexing time remain in elapsed costs. This fixture performs no summarization inference. No prompts, arguments, result text, reasoning or reusable fingerprints belong in diagnostic output.
+
+The comparison is exploratory. An admission rule for a same-call gain would require a separately frozen population and protocol. Keep the #448 scorer, deployment selection and ordinary Wizard behavior unchanged.
+
+### Observed history comparison
+
+One macOS ARM64 Native AOT run with Qwen4 35B, low reasoning effort, a 1,024-token output limit and a 32,768-token window completed the exact task in all five arms. These are provider totals for that controlled example. Turn time includes observer overhead.
+
+| Arm | Calls | Input | Cached input | Output | Total | Turn time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 6 | 31,151 | 23,983 | 356 | 31,507 | 9.16 s |
+| Relevance | 6 | 27,954 | 22,868 | 349 | 28,303 | 8.92 s |
+| Recency | 6 | 27,981 | 20,531 | 352 | 28,333 | 10.30 s |
+| Guarded | 5 | 28,417 | 16,656 | 370 | 28,787 | 11.44 s |
+| Combined | 5 | 24,179 | 14,777 | 351 | 24,530 | 12.34 s |
+
+Relevance saved 3,204 tokens with the same six calls. Combined saved 4,257 relative to guarded at five calls. The combined run took longer than baseline and used more uncached input. Reasoning-token counts were unavailable. With low effort and 512 output tokens the baseline missed the required answer. With effort set to none at 1,024 tokens two arms added narration. Those failures prevent a complete five-way comparison for those runs. Report failures alongside successful samples. This experiment establishes neither a speedup nor a deployment decision.
 
 ## Build and test
 

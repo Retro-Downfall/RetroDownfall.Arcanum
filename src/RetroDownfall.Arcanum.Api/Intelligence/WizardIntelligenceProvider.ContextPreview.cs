@@ -241,7 +241,9 @@ public sealed partial class WizardIntelligenceProvider
 
             turn.Prompt,
 
-            preserveToolHistory: previewCovenantScope.HistoryTainted);
+            preserveToolHistory: previewCovenantScope.HistoryTainted,
+
+            useOllamaHistoryRoles: ProviderWorkClientIdentity.Lookup(lease.ChatClient)?.Ollama == true);
 
         SessionContextPinMaterialization pins =
 

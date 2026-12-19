@@ -1,5 +1,7 @@
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 using RetroDownfall.Arcanum.Api.Intelligence;
+using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Storage.Entities;
 
@@ -53,6 +55,82 @@ public sealed partial class InferenceContextBuilderTests
             Assert.Equal(preserveTools ? 0 : 1, TurnContextGuards.HistoricalToolCallCount(messages[call]));
 
         Assert.Equal(physical, thread.Entries);
+    }
+
+    [Fact]
+    public void Ollama_history_retains_tool_evidence_and_an_orphan_as_plain_assistant_text()
+    {
+        Session thread = new() { Id = Guid.NewGuid() };
+
+        var user = AppendHistoryEntry(thread, 1, MessageRole.User, "first question");
+
+        var (call, result) = AppendHistoryExchange(thread, 2, "read");
+
+        var orphan = AppendHistoryEntry(thread, 4, MessageRole.System, "[ToolResult: orphan]");
+
+        PingRequest request = new("correction", SessionId: thread.Id);
+
+        var messages = InferenceContextBuilder.BuildInitialMeAiChatMessages(request, thread, request.Prompt,
+            useOllamaHistoryRoles: true);
+
+        Assert.Equal(new[] { user.Content, call.Content, result.Content, orphan.Content, request.Prompt },
+            messages.Select(message => message.Text));
+
+        Assert.Equal(new[] { ChatRole.User, ChatRole.Assistant, ChatRole.Assistant, ChatRole.Assistant, ChatRole.User },
+            messages.Select(message => message.Role));
+
+        Assert.All(messages, message => Assert.IsType<TextContent>(Assert.Single(message.Contents)));
+
+        Assert.True(TurnContextGuards.IsHistoricalToolExchange(messages[1], messages[2], requireEvictable: true));
+
+        Assert.False(TurnContextGuards.IsHistoricalToolExchange(messages[1], messages[3]));
+
+        Assert.Equal(MessageRole.System, orphan.Role);
+    }
+
+    [SkippableFact]
+    public void Ollama_projected_history_qualifies_for_the_Ornith_Gguf_tokenizer()
+    {
+        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_GGUF") == "1",
+            "Set ARCANUM_TEST_OLLAMA_GGUF=1 to use the installed Ornith GGUF tokenizer without contacting Ollama.");
+
+        const string model = "ornith1.5:122b";
+
+        const string digest = "6ae936bc186a0c5cdcbb7c1b4268a34979610cba71eed44529b73d1c4cf0c2db";
+
+        Session thread = new() { Id = Guid.NewGuid() };
+
+        _ = AppendHistoryEntry(thread, 1, MessageRole.User, "Read both files.");
+
+        _ = AppendHistoryExchange(thread, 2, "first");
+
+        _ = AppendHistoryExchange(thread, 4, "second");
+
+        PingRequest request = new("Continue with correction.", SessionId: thread.Id);
+
+        var messages = InferenceContextBuilder.BuildInitialMeAiChatMessages(request, thread, request.Prompt,
+            useOllamaHistoryRoles: true);
+
+        InferenceContextBuilder.PrependDynamicSystemMessage(messages, "Leading instructions");
+
+        ProviderSettings provider = new()
+        {
+            Name = "ollama",
+            Type = AiProviderKind.OpenAICompatible,
+            Endpoint = "http://127.0.0.1:11434/v1",
+            LocalRuntimeId = "ollama",
+            LoadedOllamaModel = new(model, digest),
+        };
+
+        var estimator = new ModelTokenEstimator(new InferenceTokenizerResolver(NullLogger<InferenceTokenizerResolver>.Instance));
+
+        var context = estimator.EstimateContext(new(provider, model, messages, new ChatOptions(), 0, 0));
+
+        Assert.Equal(OllamaQwenTokenizer.OrnithGgufEncodingId, context.Profile.TokenizerId);
+
+        Assert.False(context.Profile.UsesUtf8ByteFloor);
+
+        Assert.True(Assert.Single(context.Components, component => component.Source == ContextTokenSource.Tools).Estimate.TokenCount > 0);
     }
 
     [Theory]

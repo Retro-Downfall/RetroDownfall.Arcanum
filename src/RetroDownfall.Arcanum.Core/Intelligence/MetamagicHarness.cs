@@ -32,6 +32,8 @@ internal enum MetamagicStrategy
     WizardWithReadPlanV2,
     WizardWithReadChainV2,
     WizardWithBuildVerificationV2,
+    RelevantHistoryV2,
+    RecentHistoryV2,
 }
 
 [JsonConverter(typeof(StringOnlyJsonStringEnumConverter<MetamagicOutcome>))]
@@ -243,7 +245,7 @@ internal sealed class MetamagicHarness
                 return Invalid;
         }
 
-        if (!nodes.TryGetValue(definition.Entry, out var entry) || entry.Strategy is not (ContextV1 or CompactWorkspaceV1))
+        if (!nodes.TryGetValue(definition.Entry, out var entry) || entry.Strategy is not (ContextV1 or CompactWorkspaceV1 or RelevantHistoryV2 or RecentHistoryV2))
             return Invalid;
 
         Dictionary<(string, MetamagicOutcome), MetamagicNode> routes = [];
@@ -308,7 +310,7 @@ internal sealed class MetamagicHarness
     private static bool Compatible(MetamagicStrategy source, MetamagicOutcome output, MetamagicStrategy target) =>
         (source, output, target) switch
         {
-            (ContextV1 or CompactWorkspaceV1, Prepared, WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2) => true,
+            (ContextV1 or CompactWorkspaceV1 or RelevantHistoryV2 or RecentHistoryV2, Prepared, WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2) => true,
             (WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2, Answer, CompleteV1) => true,
             (WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2, Calls, NativeBatchV1) => true,
             (NativeBatchV1, Settled, RecoveryV1) => true,
@@ -369,6 +371,16 @@ internal sealed class MetamagicHarness
         FlowEdits.SetItem(0, new(OrdinaryModel, new("model", WizardWithReadPlanV2), null, null)));
 
     internal static MetamagicHarness Combined { get; } = FromBaseline([ContextEdit, .. FlowEdits]);
+
+    private static readonly MetamagicEdit HistoryEdit =
+        new(Baseline.Entry, new("context", RelevantHistoryV2), null, null);
+
+    internal static MetamagicHarness History { get; } = FromBaseline([HistoryEdit]);
+
+    internal static MetamagicHarness Recent { get; } = FromBaseline(
+        [new(Baseline.Entry, new("context", RecentHistoryV2), null, null)]);
+
+    internal static MetamagicHarness HistoryCombined { get; } = FromBaseline([HistoryEdit, .. FlowEdits]);
 
     internal static MetamagicHarness BuildTest { get; } = BuildProgram(WizardWithBuildProposalV1);
 

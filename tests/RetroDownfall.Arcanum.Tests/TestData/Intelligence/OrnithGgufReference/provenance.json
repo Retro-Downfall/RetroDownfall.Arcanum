@@ -1,0 +1,26 @@
+{
+  "source": "synthetic fixture, no benchmark prompts or outputs",
+  "ollamaRelease": "v0.40.22",
+  "ollamaArchive": "ollama-darwin.tgz",
+  "ollamaArchiveSha256": "52d17a0e4611b998c30aab437361a93503e0a9d0c9dc89e8f7eec21794aaa042",
+  "llamaCppTag": "b13085",
+  "modelManifestSha256": "6ae936bc186a0c5cdcbb7c1b4268a34979610cba71eed44529b73d1c4cf0c2db",
+  "modelBlobSha256": "93335cdb8ddf658ad1891a41b13e7b0d91c4590e1a9a3d5b8d4f2fce1eff1f5c",
+  "vocabularyOnlySha256": "e03fef543dec024541479ba468948b0236bc37d650fb82554675790baafac0b4",
+  "inputsSha256": "8a882f1bb0882dab89eef7fbd3a37d1a429be21bc37b2a27104c76eca264b013",
+  "outputsSha256": "dce4f1fd5dac2b63221695a53c86d22d68453bd8f32d7a6ca0d953fcc827c795",
+  "limitation": "Offline native template and tokenizer measurements; this is not a measurement of an Ollama API response or remote caching.",
+  "adversarialInputsSha256": "a3bfc1d81d8fe934acecb5e21176116accda1cd26f5ca2bfe2fef61d87775618",
+  "adversarialOutputsSha256": "a13eda0346ced6ff41ba480b3a06da70507453a815dbdf0d5d0c94fe3f58c052",
+  "additionalQualifiedRelease": {
+    "ollamaRelease": "v0.40.23",
+    "ollamaArchive": "ollama-darwin.tgz",
+    "ollamaArchiveSha256": "db9a87f4340ab65a2231d728f15a44cb63532c6882994dc3bdb16469e53093ed",
+    "llamaCppTag": "b13269",
+    "comparison": "All reference case outputs are byte-identical across both releases."
+  },
+  "codingCatalogInputsSha256": "a6313027501b1dd6f936a3a3deea47f679bf27368f035aa9eaa94910b334974f",
+  "codingCatalogOutputsSha256": "a1b6adecb5c62e45fe65026b69928f3336fd9b2d757982e18f812741c92ea498",
+  "reasoningProjectedInputsSha256": "0edea8f29b974c7891fc718029d19ef0d31af11fe625f145ab42a3495fd1e567",
+  "reasoningProjectedOutputsSha256": "430498613728ca933e8dfea78a1ab2541869a60873c28882a9106b1c8a60944d"
+}

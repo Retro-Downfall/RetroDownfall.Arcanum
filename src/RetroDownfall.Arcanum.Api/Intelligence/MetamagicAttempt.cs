@@ -118,6 +118,9 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
             "plan-v2" => MetamagicHarness.ReadPlan,
             "chain-v2" => MetamagicHarness.ReadChain,
             "combined" => MetamagicHarness.Combined,
+            "history-v2" => MetamagicHarness.History,
+            "recent-v2" => MetamagicHarness.Recent,
+            "history-combined-v2" => MetamagicHarness.HistoryCombined,
             _ => null,
         };
 
@@ -194,6 +197,15 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     private bool _issued;
 
     internal string Revision => _harness.Digest;
+
+    internal MetamagicHistory? History { get; } = selection.Harness.Entry.Strategy switch
+    {
+        RelevantHistoryV2 => new(false),
+        RecentHistoryV2 => new(true),
+        _ => null,
+    };
+
+    internal bool RetireDeclaration => PlanBudgetSpent || (History is not null && _issued);
 
     internal bool PlanBudgetSpent => _authors >= MaxAuthors || _plannedReads > MaxPlannedReads - 2;
 

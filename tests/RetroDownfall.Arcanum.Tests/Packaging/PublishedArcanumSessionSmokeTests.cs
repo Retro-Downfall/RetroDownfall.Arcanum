@@ -1386,6 +1386,10 @@ public sealed partial class PublishedArcanumSessionSmokeTests
 
         internal bool InvalidOutput;
 
+        internal TaskCompletionSource? OrdinaryToolContinuationStarted;
+
+        internal bool RejectMisplacedSystemMessages;
+
         internal ProviderRequest[] Requests => _requests.ToArray();
 
         private FakeOpenAiProvider(
@@ -1525,8 +1529,27 @@ public sealed partial class PublishedArcanumSessionSmokeTests
                 provider._requests.Enqueue(captured);
                 _ = provider._request.TrySetResult(captured);
 
+                if (provider.RejectMisplacedSystemMessages && request.RootElement.GetProperty("messages")
+                    .EnumerateArray().Skip(1).Any(message => message.GetProperty("role").GetString() == "system"))
+                {
+                    context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                    context.Response.ContentType = "application/json";
+                    await context.Response.WriteAsync("""{"error":{"message":"System message must be at the beginning."}}""",
+                        context.RequestAborted);
+                    return;
+                }
+
                 if (ordinaryPhase is { } ordinaryToolPhase)
                 {
+                    if (ordinaryToolPhase == 1 && provider.OrdinaryToolContinuationStarted is { } ready)
+                    {
+                        context.Response.ContentType = "text/event-stream";
+                        await context.Response.StartAsync(context.RequestAborted);
+                        ready.TrySetResult();
+                        await Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted);
+                        return;
+                    }
+
                     await WriteDelegationAsync(context, ordinaryToolPhase, streaming, ordinary: true);
                     return;
                 }
