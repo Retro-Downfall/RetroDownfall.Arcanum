@@ -3729,6 +3729,9 @@ public sealed partial class WizardIntelligenceProvider(
                     {
                         InferenceWorkAttempt.ThrowIfDispatchCancelled(inferenceToken);
 
+                        logger.LogInformation("Metamagic handoff {Attempt} {Round} {Outcome}",
+                            workAttempt!.Id, hostAction.Decision.Round, "consumed");
+
                         hostToolRoundCount++;
 
                         toolCalls = [hostAction.Decision.CreateCall()];
@@ -4433,11 +4436,12 @@ public sealed partial class WizardIntelligenceProvider(
                             ? Result<MetamagicAttempt.Proposal?>.Success(null)
                             : metamagic.Decode(toolCalls, roundUpdates, streamToolRoundCount);
 
+                        if (metamagic is not null && toolCalls.Count != 0)
+                            logger.LogInformation("Metamagic proposal {Attempt} {Round} {Outcome}",
+                                workAttempt!.Id, streamToolRoundCount, metamagic.ProposalOutcome);
+
                         if (proposal.IsFailure)
                         {
-                            logger.LogInformation("Metamagic proposal rejected for Work {WorkId} attempt {AttemptId}",
-                                workAttempt!.Work.Id, workAttempt.Id);
-
                             inferenceTypedError = proposal.Error;
 
                             inferenceError = proposal.Error.Message;
@@ -5101,12 +5105,49 @@ public sealed partial class WizardIntelligenceProvider(
                         break;
                     }
 
-                    scheduledAction = metamagic?.Settle(streamToolRoundCount - 1, confirmedRead,
-                        !repeatedRound && !offeredGuidance && roundCompletedSuccessfully && workAttempt is { WasSteered: false },
-                        confirmedCheck);
+                    if (metamagic is not null)
+                    {
+                        int round = streamToolRoundCount - 1;
 
-                    metamagicMiss = metamagic?.PlanOutcome
-                        ?? (deferredAction is not null && scheduledAction is null ? "guardMiss" : null);
+                        bool mayReuse = !repeatedRound && !offeredGuidance && roundCompletedSuccessfully
+                            && workAttempt is { WasSteered: false };
+
+                        if (metamagic.SupportsSelection)
+                        {
+                            var selection = workAttempt!.Work.Metamagic!;
+
+                            MetamagicSelectorResult? measurement = null;
+
+                            try
+                            {
+                                scheduledAction = await metamagic.SettleSelectionAsync(round, confirmedRead, mayReuse,
+                                    (first, second, token) => MetamagicSelector.SelectAsync(ModelCallExecutor,
+                                        chatClientFactory, settings.Value, lease, first, second,
+                                        selection.DisplacedTokens, selection.FallbackTokens, token),
+                                    result => measurement = result, inferenceToken,
+                                    () => logger.LogInformation("Metamagic boundary {Attempt} {Round} {Work} {Revision} {Author}",
+                                        workAttempt.Id, round, workAttempt.Work.Id, metamagic.Revision, metamagicAuthor))
+                                    .ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                if (measurement is not null && await RecordSelectionAsync(measurement, workAttempt.Id,
+                                    round, streamAccountingLocal, lease.Provider.Name).ConfigureAwait(false) is { } charged)
+                                    streamAccumulatedUsage = AccumulateUsage(streamAccumulatedUsage, charged);
+                            }
+                        }
+                        else
+                        {
+                            scheduledAction = metamagic.Settle(round, confirmedRead, mayReuse, confirmedCheck);
+                        }
+
+                        metamagicMiss = metamagic.PlanOutcome
+                            ?? (deferredAction is not null && scheduledAction is null ? "guardMiss" : null);
+
+                        logger.LogInformation("Metamagic settlement {Attempt} {Round} {Eligible} {Outcome}",
+                            workAttempt!.Id, round, metamagic.EligibleCount ?? -1,
+                            scheduledAction is not null ? "reserved" : metamagicMiss ?? metamagic.FallbackReason);
+                    }
                 }
 
                 if (streamOuterRestart)
@@ -9463,6 +9504,29 @@ public sealed partial class WizardIntelligenceProvider(
         return protection?.WithUsageCommit(usageCommit);
     }
 
+    // A cancelled or declined selection can still incur a provider charge. Retain
+    // the fast role's own model for pricing, independently of Wizard's next call.
+    private async Task<ChatCompletionUsage?> RecordSelectionAsync(MetamagicSelectorResult result,
+        Guid attemptId, int round, TurnAccountingHandle accounting, string provider)
+    {
+        logger.LogInformation(
+            "Metamagic selection {Attempt} {Round} {Eligible} {Outcome} {Sends} {InputTokens} {OutputTokens} {Milliseconds} {Bound}",
+            attemptId, round, 2, result.Outcome, result.Sends, result.InputTokens ?? -1,
+            result.OutputTokens ?? -1, result.ElapsedMilliseconds, result.CostBound ?? -1);
+
+        if (result.Sends == 0) return null;
+
+        logger.LogInformation("Metamagic charge {Attempt} {Round} {Call}",
+            attemptId, round, result.ModelCallId ?? "unknown");
+
+        if (result.Model is not { } model || MapUsageDetails(result.Usage) is not { } usage) return null;
+
+        await RecordProviderCallUsageAsync(accounting, usage, provider, model, ModelCallPurpose.MetamagicSelection,
+            CancellationToken.None).ConfigureAwait(false);
+
+        return usage;
+    }
+
     private async Task RecordProviderCallUsageAsync(
         TurnAccountingHandle accounting,
         ChatCompletionUsage? usage,
@@ -9494,6 +9558,7 @@ public sealed partial class WizardIntelligenceProvider(
         string purpose = callPurpose switch
         {
             ModelCallPurpose.ToolContinuation => "tool-continuation",
+            ModelCallPurpose.MetamagicSelection => "metamagic-selection",
             ModelCallPurpose.StructuredOutputRetry => "structured-output-retry",
             ModelCallPurpose.ToolCompatibilityRetry => "tool-compatibility-retry",
             _ => "chat",

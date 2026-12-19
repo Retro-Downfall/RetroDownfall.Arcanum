@@ -190,6 +190,7 @@ def request_summary(body, marker):
                     if (tool.get("function") or {}).get("name") == "read_file"]
     properties = ((declarations[0].get("parameters") or {}).get("properties") or {}) if declarations else {}
     return request.get("model"), {
+        "requestBytes": len(body),
         "priorToolResults": sum(message.get("role") == "tool" for message in messages),
         "markerPresent": marker.encode() in body, "metamagicDeclaration": properties.get("metamagic"),
     }
@@ -207,6 +208,7 @@ class Observer(ThreadingHTTPServer):
         self.upstream, self.model, self.marker = upstream, model, marker
         self.sends = []
         self.history = None
+        self.observe_request = None
         self.lock = threading.Lock()
 
 
@@ -253,6 +255,8 @@ class ObserverRequest(BaseHTTPRequestHandler):
             read.require(len(body) == size, "requestIncomplete")
             model, summary = request_summary(body, self.server.marker)
             item.update(summary)
+            if self.server.observe_request:
+                item.update(self.server.observe_request(unique_json(body), self.server.marker))
             if self.server.history is not None:
                 item["wire"] = self.server.history.measure(unique_json(body))
             read.require(model == self.server.model, "providerModel")
@@ -381,6 +385,12 @@ def certify_chain(logs, witness, work, author, calls, result_ids, receipts, send
                  and actor_calls[0].get("arguments") == read_plan(*reads)
                  and len(calls) == 3 and actor_calls[0].get("id") == calls[0]
                  and not sends[1].get("reply", {}).get("toolCalls"), "actorGraph")
+    return verify_read_receipts(callbacks, witness, work, author, calls, result_ids, receipts,
+                                reads, plan_fingerprint(reads), ("b", "c"))
+
+
+def verify_read_receipts(callbacks, witness, work, author, calls, result_ids, receipts, reads, fingerprint, order):
+    # Caller must separately verify every intervening physical send and the authored graph.
     read.require(len(result_ids) == len(receipts) == 3 and len(set(calls)) == len(set(result_ids)) == 3,
                  "receiptCount")
     read.require(all(isinstance(call, str) and call for call in calls), "callIdentity")
@@ -391,7 +401,7 @@ def certify_chain(logs, witness, work, author, calls, result_ids, receipts, send
     read.require(len({c["callbackId"] for c in callbacks}) == 2
                  and len({c["decision"] for c in callbacks}) == 2, "callbackIdentity")
     for index, callback in enumerate(callbacks):
-        expected_plan = read.seal(witness, "plan-v2", plan_fingerprint(reads), ("b", "c")[index])
+        expected_plan = read.seal(witness, "plan-v2", fingerprint, order[index])
         action = reads[index + 1]
         literal = f"read_file:{action['startLine']}:{action['endLine']}:{action['relativePath']}"
         read.require(hmac.compare_digest(callback["planSeal"], expected_plan)
@@ -501,43 +511,9 @@ def completed_usage(events):
     return [frame["providerCall"] for frame in events if frame.get("providerCall", {}).get("phase") == "completed"]
 
 
-def inspect_arm(raw, mode, marker, witness, fetch_receipt, files=None):
-    history_mode = mode in history_probe.MODES
-    reads = list(map(arg, files)) if files else [A, B, C]
-    values = list(files.values()) if files else ["READY", "SECOND", marker]
-    checks = {}
-    sends, events = raw.get("physicalSends", []), raw.get("hostEvents", [])
-    completions = completed_usage(events)
-    guarded = mode in ("guarded", "history-combined-v2")
-    if history_mode:
-        indices = [0, 2, 3, 4] if guarded else list(range(5))
-        expected_counts = indices + [5]
-    else:
-        indices = {"ordinary": (0, 1, 2), "batch": (0, 1, 2), "plan-v2": (0, 2), "chain-v2": (0,)}[mode]
-        expected_counts = {"ordinary": [0, 1, 2, 3], "batch": [0, 3], "plan-v2": [0, 2, 3], "chain-v2": [0, 3]}[mode]
-    checks["physicalSendSequence"] = (len(sends) == len(expected_counts)
-        and [send.get("priorToolResults") for send in sends] == expected_counts
-        and all(send.get("attempted") is True and send.get("forwarded") is True and send.get("status") == 200
-                and not send.get("incomplete") and not send.get("observationError") for send in sends))
-    if history_mode:
-        checks["markerFromSecondRead"] = [s.get("markerPresent") for s in sends] == [n >= 2 for n in expected_counts]
-        checks["schemaMatchesMode"] = [bool(s.get("metamagicDeclaration")) for s in sends] == [
-            guarded and (n == 0 or mode == "guarded") for n in expected_counts]
-        checks["historyAndRetrieval"] = bool(sends) and all(
-            s["wire"]["paired"] and s["wire"]["bytes"]["retrieval"] > 0
-            and s["wire"]["references"] == (max(0, n-3) if mode.endswith("-v2") else 0)
-            for s, n in zip(sends, expected_counts))
-        expected_calls = [[reads[i]] for i in indices]
-        if guarded:
-            expected_calls[0] = [dict(read.READY, metamagic=read.PROPOSAL)]
-    else:
-        checks["markerWithheldUntilThirdRead"] = (len(sends) == len(expected_counts)
-            and [send.get("markerPresent") for send in sends] == [False] * (len(sends) - 1) + [True])
-        declaration = sends[0].get("metamagicDeclaration") if sends else None
-        checks["schemaMatchesMode"] = schema_advertises_v2(declaration) if mode in ("chain-v2", "plan-v2") else declaration is None
-        plan = read_plan(*reads)
-        expected_calls = {"ordinary": [[r] for r in reads], "batch": [reads],
-                          "plan-v2": [[plan], [reads[2]]], "chain-v2": [[plan]]}[mode]
+def inspect_read_turn(raw, checks, sends, completions, reads, values, marker, expected_calls, indices):
+    """Reconcile actor-only observations, native exchanges and persisted pairs."""
+    events = raw.get("hostEvents", [])
     actor_calls = [send.get("reply", {}).get("toolCalls", []) for send in sends]
     checks["modelAuthoredExpectedCalls"] = (len(actor_calls) == len(expected_calls) + 1
         and all(len(calls) == len(group) and all(call.get("name") == "read_file" and call.get("arguments") == expected
@@ -597,6 +573,48 @@ def inspect_arm(raw, mode, marker, witness, fetch_receipt, files=None):
         checks["persistedReadsAndAnswer"] = replies[0].get("content", "").strip() == marker
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         checks["persistedReadsAndAnswer"] = False
+    return native_calls, results
+
+
+def inspect_arm(raw, mode, marker, witness, fetch_receipt, files=None):
+    history_mode = mode in history_probe.MODES
+    reads = list(map(arg, files)) if files else [A, B, C]
+    values = list(files.values()) if files else ["READY", "SECOND", marker]
+    checks = {}
+    sends, events = raw.get("physicalSends", []), raw.get("hostEvents", [])
+    completions = completed_usage(events)
+    guarded = mode in ("guarded", "history-combined-v2")
+    if history_mode:
+        indices = [0, 2, 3, 4] if guarded else list(range(5))
+        expected_counts = indices + [5]
+    else:
+        indices = {"ordinary": (0, 1, 2), "batch": (0, 1, 2), "plan-v2": (0, 2), "chain-v2": (0,)}[mode]
+        expected_counts = {"ordinary": [0, 1, 2, 3], "batch": [0, 3], "plan-v2": [0, 2, 3], "chain-v2": [0, 3]}[mode]
+    checks["physicalSendSequence"] = (len(sends) == len(expected_counts)
+        and [send.get("priorToolResults") for send in sends] == expected_counts
+        and all(send.get("attempted") is True and send.get("forwarded") is True and send.get("status") == 200
+                and not send.get("incomplete") and not send.get("observationError") for send in sends))
+    if history_mode:
+        checks["markerFromSecondRead"] = [s.get("markerPresent") for s in sends] == [n >= 2 for n in expected_counts]
+        checks["schemaMatchesMode"] = [bool(s.get("metamagicDeclaration")) for s in sends] == [
+            guarded and (n == 0 or mode == "guarded") for n in expected_counts]
+        checks["historyAndRetrieval"] = bool(sends) and all(
+            s["wire"]["paired"] and s["wire"]["bytes"]["retrieval"] > 0
+            and s["wire"]["references"] == (max(0, n-3) if mode.endswith("-v2") else 0)
+            for s, n in zip(sends, expected_counts))
+        expected_calls = [[reads[i]] for i in indices]
+        if guarded:
+            expected_calls[0] = [dict(read.READY, metamagic=read.PROPOSAL)]
+    else:
+        checks["markerWithheldUntilThirdRead"] = (len(sends) == len(expected_counts)
+            and [send.get("markerPresent") for send in sends] == [False] * (len(sends) - 1) + [True])
+        declaration = sends[0].get("metamagicDeclaration") if sends else None
+        checks["schemaMatchesMode"] = schema_advertises_v2(declaration) if mode in ("chain-v2", "plan-v2") else declaration is None
+        plan = read_plan(*reads)
+        expected_calls = {"ordinary": [[r] for r in reads], "batch": [reads],
+                          "plan-v2": [[plan], [reads[2]]], "chain-v2": [[plan]]}[mode]
+    native_calls, results = inspect_read_turn(raw, checks, sends, completions, reads, values, marker,
+                                               expected_calls, indices)
     try:
         if history_mode:
             checks["guardSettlement"] = history_probe.verify_control(raw, mode, witness, fetch_receipt, sends,
@@ -642,13 +660,13 @@ def safe_error(error):
     return type(error).__name__
 
 
-def run_arm(args, provider, apphost, marker, mode):
+def run_arm(args, provider, apphost, marker, mode, *, selection=None):
     started = time.monotonic()
     report = {"mode": mode, "disposition": "inconclusive", "checks": {}, "costs": summarize_sends([], [])}
     raw = {"physicalSends": []}
     proxy = None
     history_mode = mode in history_probe.MODES
-    budget, effort = (args.output_budget, args.reasoning) if history_mode else (MAX_TOKENS, "none")
+    budget, effort = (args.output_budget, args.reasoning) if history_mode or selection else (MAX_TOKENS, "none")
     try:
         with tempfile.TemporaryDirectory(prefix="metamagic-chain-") as location:
             root = Path(location).resolve(strict=True)
@@ -663,6 +681,8 @@ def run_arm(args, provider, apphost, marker, mode):
                 prompt = PROMPT
                 if history_mode:
                     files, prompt = history_probe.fixture(marker)
+                elif selection:
+                    files, prompt = selection.fixture(marker)
                 elif args.inspection:
                     files, prompt = inspection_fixture(mode, marker)
                 for name, value in files.items():
@@ -673,6 +693,8 @@ def run_arm(args, provider, apphost, marker, mode):
                 profile.mkdir(parents=True, mode=0o700)
                 host_port = read.reserve_host_port()
                 proxy = Observer(provider_port, model, marker)
+                if selection:
+                    proxy.observe_request = selection.observe
                 if history_mode:
                     proxy.history = history_probe.Wire(effort)
                     report["embeddingRequests"] = proxy.history.embeddings
@@ -685,6 +707,8 @@ def run_arm(args, provider, apphost, marker, mode):
                         history_probe.configure(profile)
                     host_args = argparse.Namespace(executable=args.executable, seed=SEED, max_tokens=budget,
                                                    timeout=TIMEOUT, reasoning_effort=effort)
+                    if selection:
+                        selection.configure(profile, host_args, model)
                     witness = secrets.token_bytes(32)
                     identity = {}
                     with read.installed_host(host_args, root, profile, workspace, host_port, "ordinary" if mode == "batch" else mode, witness=witness) as (key, meta):
@@ -718,7 +742,15 @@ def run_arm(args, provider, apphost, marker, mode):
                             raw["callbackLogs"] = page["entries"]
                             fetch = lambda identifier: read.payload(host_port,
                                 f"/api/sessions/{session}/tool-invocations/{identifier}", 10, key=key)
-                            checks, costs = inspect_arm(raw, mode, marker, witness, fetch, files if history_mode or args.inspection else None)
+                            if selection:
+                                query = urlencode({"search": "Metamagic ", "limit": 200})
+                                page = read.payload(host_port, f"/api/logs?{query}", 10, key=key)
+                                read.require(not page.get("hasMore"), "selectionPage")
+                                selection.capture_stages(raw, page["entries"])
+                                checks, costs = selection.inspect_arm(raw, mode, marker, witness, fetch)
+                            else:
+                                checks, costs = inspect_arm(raw, mode, marker, witness, fetch,
+                                                           files if history_mode or args.inspection else None)
                             if history_mode:
                                 checks["budgetMatched"] = bool(proxy.sends) and all(
                                     s["wire"]["maxOutput"] == budget and s["wire"]["reasoningMatches"] for s in proxy.sends)
@@ -744,18 +776,21 @@ def run_arm(args, provider, apphost, marker, mode):
     return report
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, selection=None):
+    parser = argparse.ArgumentParser(description=selection.__doc__ if selection else __doc__)
     parser.add_argument("--live", action="store_true", required=True)
     parser.add_argument("--executable", type=Path, required=True)
     parser.add_argument("--model", required=True, help="Installed local Ollama tag")
     parser.add_argument("--model-digest", required=True, help="Full expected Ollama artifact digest")
     parser.add_argument("--models", type=Path, default=Path.home() / ".ollama" / "models")
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--history", action="store_true", help="Compare matched history and execution policies")
+    if selection:
+        parser.set_defaults(history=False, inspection=False)
+    else:
+        group = parser.add_mutually_exclusive_group()
+        group.add_argument("--history", action="store_true", help="Compare matched history and execution policies")
+        group.add_argument("--inspection", action="store_true", help="Compare four independent project inspection strategies")
     parser.add_argument("--output-budget", type=int, choices=(512, 1024), default=MAX_TOKENS)
     parser.add_argument("--reasoning", choices=("none", "low"), default="none")
-    group.add_argument("--inspection", action="store_true", help="Compare four independent project inspection strategies")
     args = parser.parse_args(argv)
     result = {"contract": "metamagic-chain-v2-live-proof", "disposition": "inconclusive", "arms": [],
               "contextWindowLimit": CONTEXT, "maxOutputTokens": MAX_TOKENS, "temperature": 0, "seed": SEED,
@@ -777,7 +812,12 @@ def main(argv=None):
         result["modelDigest"] = args.model_digest.lower()
         marker = "METAMAGIC_" + secrets.token_hex(12)
         modes = ("ordinary", "chain-v2")
-        if args.history:
+        if selection:
+            modes = selection.MODES
+            marker = "L" + secrets.token_hex(4) + " R" + secrets.token_hex(4)
+            result.update(contract="metamagic-selection-v2", maxOutputTokens=args.output_budget,
+                          reasoning=args.reasoning, admission=False, training=selection.TRAINING)
+        elif args.history:
             modes = history_probe.MODES
             result.update(contract="metamagic-history-v2", maxOutputTokens=args.output_budget, reasoning=args.reasoning,
                           admission=False)
@@ -791,7 +831,7 @@ def main(argv=None):
             result["contract"] = "metamagic-project-inspection-v2"
             result["limitations"][1] = "Same task and files. Instructions name the strategy and supply literal arguments."
         for mode in modes:
-            result["arms"].append(run_arm(args, provider, apphost, marker, mode))
+            result["arms"].append(run_arm(args, provider, apphost, marker, mode, selection=selection))
         ordinary, chain = result["arms"][0], result["arms"][-1]
         if all(arm["disposition"] == "passed" for arm in result["arms"]):
             result["disposition"] = "passed"
@@ -800,6 +840,8 @@ def main(argv=None):
                                 "ordinaryTotalTokens": ordinary["costs"]["totalTokens"],
                                 "chainTotalTokens": chain["costs"]["totalTokens"],
                                 "samePromptAndFreshMarker": not args.inspection}
+        if selection:
+            result["comparison"] = selection.comparison(result["arms"])
         if args.history:
             result["comparison"] = history_probe.comparison(result["arms"])
     except (AttributeError, http.client.HTTPException, KeyError, OSError, TypeError, ValueError) as error:

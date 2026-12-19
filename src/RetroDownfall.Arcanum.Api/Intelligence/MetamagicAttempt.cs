@@ -31,6 +31,10 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
 
     internal bool ObserveChecks { get; } = observeChecks;
 
+    internal int? DisplacedTokens { get; private init; }
+
+    internal int? FallbackTokens { get; private init; }
+
     internal string? FixtureSnapshot { get; } = fixtureSnapshot;
 
     internal async Task<bool> IsValidAsync(ChatClientLease lease, LocalRuntimeInspector? inspector,
@@ -117,6 +121,9 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
             "guarded" => MetamagicHarness.Guarded,
             "plan-v2" => MetamagicHarness.ReadPlan,
             "chain-v2" => MetamagicHarness.ReadChain,
+            "selector-abstain-v2" => MetamagicHarness.SelectionAbstain,
+            "selector-fixed-v2" => MetamagicHarness.SelectionFixed,
+            "selector-fast-v2" => MetamagicHarness.SelectionFast,
             "combined" => MetamagicHarness.Combined,
             "history-v2" => MetamagicHarness.History,
             "recent-v2" => MetamagicHarness.Recent,
@@ -135,7 +142,15 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
 
         return harness is null ? null : new(harness, root, mode is "build-serial" or "build-test" or "build-verify",
             witnessKey: key is { Length: 64 } && key.All(char.IsAsciiHexDigit) ? Convert.FromHexString(key) : null,
-            fixtureSnapshot: pin);
+            fixtureSnapshot: pin)
+        {
+            DisplacedTokens = TrainingEstimate("ARCANUM_METAMAGIC_TRAINING_DISPLACED_TOKENS"),
+            FallbackTokens = TrainingEstimate("ARCANUM_METAMAGIC_TRAINING_FALLBACK_TOKENS"),
+        };
+
+        int? TrainingEstimate(string name) =>
+            int.TryParse(configuration[name], System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out int value) && value > 0 ? value : null;
     }
 }
 
@@ -216,7 +231,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     {
         if (selection.CheckAuthority is { } check && !await check(token).ConfigureAwait(false)) return false;
 
-        return bindingCurrent?.Invoke() == true;
+        return bindingCurrent?.Invoke() == true && _selectorCurrent?.Invoke() != false;
     }
 
     internal string FallbackReason => _harness.Next(_harness.Entry, Prepared).Strategy == WizardV1
@@ -262,7 +277,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         if (!ReferenceEquals(reservation?.Action, callback)) return false;
 
-        bool current = bindingCurrent?.Invoke() != false && InputsCurrent(callback);
+        bool current = bindingCurrent?.Invoke() != false && _selectorCurrent?.Invoke() != false && InputsCurrent(callback);
 
         lock (_settlement)
         {
@@ -344,6 +359,8 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         // One interpreter per actual lease. Do not transfer a proposal to a new Work,
         // retry, tool negotiation or policy, even if the provider/model names coincide.
+        var claim = context.ClaimLease;
+
         string endpointName = lease.Provider.Endpoint;
 
         string tools = PromptCachePlanner.ComputeToolSchemaDigest(options.Tools);
@@ -351,6 +368,8 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         bool Live() => ReferenceEquals(owner.Work.Metamagic, selection) && !owner.WasSteered
             && !owner.Work.StopToken.IsCancellationRequested && !owner.Token.IsCancellationRequested
             && !context.ProtectedContent && lease.Provider.Endpoint == endpointName
+            && (selection.Harness.Selection == MetamagicSelectionPolicy.None ||
+                (ReferenceEquals(claim, context.ClaimLease) && claim.IsExecutable && claim.HoldsActiveExecution == true))
             && ReferenceEquals(native, ToolExecutionPipeline.ResolveRegisteredFunction(options, selection.ObserveChecks ? Check : Read))
             && tools == PromptCachePlanner.ComputeToolSchemaDigest(options.Tools);
 
@@ -371,7 +390,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         provider.Tools = nativeOptions.Tools!.Select(tool =>
             !ReferenceEquals(tool, nativeTool) ? tool
                 : selection.ObserveChecks ? new CheckDeclaration(nativeTool, _harness.VerifiesBuild)
-                : _harness.UsesReadPlans ? new PlanDeclaration(nativeTool, _harness.RepeatsReads)
+                : _harness.UsesReadPlans ? new PlanDeclaration(nativeTool, _harness.RepeatsReads, SupportsSelection)
                 : new ReadDeclaration(nativeTool)).ToList();
 
         return provider;
@@ -390,9 +409,17 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
                 _pending = null;
 
+                _choice = null;
+
+                _selectorCurrent = null;
+
                 PlanOutcome = null;
             }
         }
+
+        ProposalOutcome = "unknown";
+
+        EligibleCount = null;
 
         _model = _harness.Next(_harness.Entry, Prepared);
     }
@@ -406,7 +433,14 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
             _batch = null;
 
-            return SettleBatch(batch, receipt, mayReuse, check);
+            EligibleCount = 0;
+
+            var callback = SettleBatch(batch, receipt, mayReuse, check);
+
+            if (callback is not null) EligibleCount = 1;
+            else if (SupportsSelection && batch.Proposal is null) PlanOutcome = ProposalOutcome;
+
+            return callback;
         }
     }
 
@@ -494,7 +528,12 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         if (next.Strategy == CompleteV1) return Result<Proposal?>.Success(null);
 
+        ProposalOutcome = model.Strategy == WizardV1 || RetireDeclaration ? "notOffered" : "absent";
+
         var proposal = DecodeBatch(model, next, calls, updates, round);
+
+        if (proposal.IsFailure) ProposalOutcome = "rejected";
+        else if (proposal.Value is not null) ProposalOutcome = "authored";
 
         if (proposal.IsSuccess) Volatile.Write(ref _batch, new Batch(round, next, proposal.Value));
 
@@ -514,12 +553,14 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         if (index < 0) return Result<Proposal?>.Success(null);
 
+        ProposalOutcome = "inputUnavailable";
+
         FunctionCallContent call = calls[index];
 
         if (model.Strategy is WizardWithBuildProposalV1 or WizardWithBuildVerificationV2)
             return DecodeBuild(calls, call, updates, index, round);
 
-        if (model.Strategy is not (WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2)
+        if ((model.Strategy != WizardWithReadProposalV1 && !_harness.UsesReadPlans)
             || calls.Count != 1 || call.Name != Read || !TryReadWireArguments(call, updates, out var bytes))
             return Invalid(index);
 

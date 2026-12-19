@@ -13,7 +13,7 @@ The [HarnessMM integration guide](https://github.com/microsoft/HarnessMinusMinus
 The [continuation witness](#verifying-skipped-continuations) verifies the original guarded action. The isolated [version 2 plan](#version-2-read-plans) adds bounded graphs, replanning and [repeated guarded reads](#repeated-guarded-reads). The following experiments remain open.
 
 - Extend the [bounded read history](#bounded-read-history) experiment to additional task families.
-- Evaluate typed selection and abstention when several actions qualify.
+- Extend [typed selection](#selecting-independent-reads) evidence beyond a coached read pair.
 - Search composed harness edits across generations on real Wizard runs.
 - Ground visual decisions in fresh observations on supported surfaces.
 - Qualify sustained savings across representative task families.
@@ -24,7 +24,7 @@ Freeze the test design before tuning. Compare the same model, tools and budgets 
 
 ## Architecture decision for sustained reuse
 
-The [version 1 contract](#authoring-contract) admits a single literal successor. Version 2 supports both a single callback per actor response and repeated settlement in the same attempt. The selector and broader task families remain future work. Keep one Wizard loop. A separate graph runner would have to reproduce provider admission, Session claims, cancellation, disclosure, persistence and recovery. Instead, change only how the existing loop chooses its next step.
+The [version 1 contract](#authoring-contract) admits a single literal successor. Version 2 supports both a single callback per actor response and repeated settlement in the same attempt. The [selection experiment](#selecting-independent-reads) compares three policies for a pair of required reads. Keep one Wizard loop. A separate graph runner would have to reproduce provider admission, Session claims, cancellation, disclosure, persistence and recovery. Instead, change only how the existing loop chooses its next step.
 
 ### Owners and lifetimes
 
@@ -121,7 +121,7 @@ The [host observer](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicConti
 1. Before routing a pending action, register the Work, attempt, revision, author model call, next native round, decision, predecessor receipt and separate commitments to the normalized plan and literal successor. The one-edge language has exactly one predecessor. Rejected proposals have no authority. Ordinary continuations record why reuse was unavailable. An input or authority change can retire a registration without dispatch.
 2. Only the existing tool pipeline can return the confirmed native receipt. The observer links it once to its registration. An interrupted, suppressed or unconfirmed handoff provides no proof. A completed test process can have failing tests. A certified substitution does not imply task success.
 3. The [isolated read driver](../scripts/qualify_metamagic.py) and [build driver](../scripts/qualify_metamagic_checks.py) check the Work response header, ordered exchanges, original provider author, expected graph revision, registered plan and observed literal arguments. Reconstruct receipt and result IDs independently from the transcript and invocation journal. Require matching assistant identity, native slot, completed state and exact result entry. A missing registration, truncated page, reused callback, intervening request or unmatched result cannot earn credit.
-4. The ordered verifier can check successive links sharing a confirmed middle receipt. This is evidence support for chains. The shipping v1 grammar and the two-action fixtures still allow at most one substitution. Both witnesses currently require **zero** intervening requests for credit. A future fast-selector path will need a separate measured disposition.
+4. The ordered verifier can check successive links sharing a confirmed middle receipt. This is evidence support for chains. The shipping v1 grammar and the two-action fixtures still allow at most one substitution. Both witnesses currently require **zero** intervening requests for credit. The [selection experiment](#selecting-independent-reads) measures paid selection separately.
 5. The isolated observer supplies a fresh 32-byte key in `ARCANUM_METAMAGIC_WITNESS_KEY` only to a disposable Testing host with in-memory credentials. Regular selections use a fresh host-only key. HMAC-SHA256 tags keep low-entropy paths and arguments out of supplemental logs. The observer compares independent observations while the key is live. The report retains ordered opaque commitments, never the key. These tags do not confer publication authority or replace the independent grader signature.
 
 The read report `metamagic-guarded-read-v2` separates `attemptedActions`, `callbackEvidence`, `certifiedOmissions`, `zeroInferenceIntervals`, `physicalAttempts`, observed usage and `independentlyVerified`. Count retries even when billing is unknown. A mode with no callback proof never earns a hit from a scalar count. The final evaluator cross-checks commitments against independent facts, rejects reuse across assignments and retains them in the existing protected report. Revocation, erasure and restoration use the same evidence owner. Archived v1 diagnostics remain readable with `metamagic_protocol.read_v1`.
@@ -249,7 +249,7 @@ For a reproducible plan identity, write compact UTF-8 JSON. The array begins wit
 | 16,384 UTF-8 bytes and JSON depth 8 | Complete original function arguments, including streamed fragments |
 | 8 reads, 12 edges and dependency depth 6 | One plan, counting the implicit root |
 | 4 authoring rounds and 16 planned reads | One interpreter, including proposals that fail input binding |
-| 1 uniquely ready action | Ambiguity returns control to Wizard |
+| 1 uniquely ready action | Ambiguity returns control to Wizard except for the explicitly independent pair in [selection modes](#selecting-independent-reads) |
 
 The exclusive guards are `readRangeCompleted` and `readRangeEmpty`. Only the first has a native witness today. A missing file, short read, empty output, failed invocation or absent receipt cannot satisfy the second. Invalid syntax, duplicate fields, conflicting dependencies and unsupported actions fail the entire response before dispatch. An unavailable root binding or exhausted reuse budget leaves only the ordinary root. In `plan-v2` every input must bind. In `chain-v2` a missing alternative cannot prevent another valid branch from running, but the missing input stays unavailable for the life of that proposal. An exhausted budget also removes the optional declaration before the next request. Neither path can release a stale decision.
 
@@ -296,6 +296,53 @@ On the macOS arm64 Native AOT build, Ollama 0.40.24 served `qwen4:35b` with dige
 
 The last two pairs each saved 5,770 tokens and took longer. The larger initial plan cost more generation tokens. Treat these as prompted examples. Use a frozen population for any performance claim or deployment decision.
 
+### Selecting independent reads
+
+The [selection driver](../scripts/qualify_metamagic_selection.py) compares returning to Wizard, following a fixed order and paying for a constrained choice. All three revisions are isolated experiments. They cannot publish through the v1 verifier. Neither a selector nor an embedding model maintains the decision graph. The actor must already have decided both reads. For example, after a successful readiness check, the task may require both a version file and a build manifest. When the version determines **which** manifest to open, Wizard must see the result first.
+
+Only the three selection modes accept the optional `order` field on the [v2 proposal](#version-2-read-plans). The implicit root is the surrounding native read. Both leaves must explicitly require a completed root, have no other dependencies and name distinct inputs. The field means that **both** reads are required and either order is allowed.
+
+```json
+{
+  "version": 2,
+  "order": "independent",
+  "nodes": [
+    {
+      "id": "version",
+      "requires": [{"id": "root", "when": "readRangeCompleted"}],
+      "action": {"tool": "read_file", "arguments": {"relativePath": "VERSION", "startLine": 1, "endLine": 1}}
+    },
+    {
+      "id": "manifest",
+      "requires": [{"id": "root", "when": "readRangeCompleted"}],
+      "action": {"tool": "read_file", "arguments": {"relativePath": "build.txt", "startLine": 1, "endLine": 2}}
+    }
+  ]
+}
+```
+
+1. [Core](../src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicPlan.cs) checks the closed shape and commits to the independent order under the fingerprint domain `arcanum.metamagic.plan.v2.independent`. The existing v2 fingerprint stays unchanged for ordinary graphs. Missing or conflicting evidence returns control to Wizard. Declaring a different operation or malformed graph fails proposal validation.
+2. [The attempt](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicAttempt.Plans.cs) binds three distinct native regular-file identities beneath one workspace root. It requires a confirmed root receipt and successful ordinary settlement. An implicit fork, failed guard, missing binding or new judgment cannot reach a selector. A unique successor goes directly to the existing single-use reservation.
+3. With two proven siblings, the abstention arm returns to Wizard. Fixed order takes the first ordinal node ID. The [fast arm](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicSelector.cs) maps the sorted positions to temporary labels `a` and `b`. It provides just the requested line counts and a fixed preference for shorter reads. File names, actor IDs, caller instructions, tool output, receipts and reasoning never enter the ranking request. Equal lengths skip inference. A strict one-field reply may identify an offered label or abstain. Invalid replies, extra arguments, unavailability, timeout and stale results leave the ordinary continuation available. A stop or steering signal still belongs to the Work owner.
+4. [Settlement](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicAttempt.Selection.cs) releases the lock during inference, rechecks the exact pending choice, eligibility, live claim and input identities, then reserves the original literal. The host rechecks at consumption and the native owner checks again before use. Completion of the first leaf requires its own fresh receipt before the second becomes the unique remaining read. Neither order bypasses native policy, progress checks, tool slots, persistence or confirmation.
+
+#### Cost and evidence
+
+Use the configured fast role through the existing Microsoft.Extensions.AI client and `IModelCallExecutor` on the same loopback Ollama provider. A new selector lease gets a 10-second deadline and 32 output tokens. Its transport policy allows one send. Only the isolated Testing owner can supply the positive training estimates `ARCANUM_METAMAGIC_TRAINING_DISPLACED_TOKENS` and `ARCANUM_METAMAGIC_TRAINING_FALLBACK_TOKENS`. Require serialized UTF-8 request bytes plus 256 framing tokens, the 32-token output cap and the fallback allowance to be strictly below the displaced estimate. Missing estimates disable selection. The controlled fixture rounds a 4,091-token training continuation down to 4,000 and reserves 2,048 for a synthetic 50% fallback assumption. This exercises the paid path. There is no measured fallback probability yet. A full fallback may cost more. Use an independently measured conservative estimate before evaluating economics. Charge actual sends independently, including declined and failed requests.
+
+Correlate content-free events by attempt and zero-based tool round. A boundary event binds the Work, revision and original author before ranking. A paid selection gets a separate charge event with its model call ID. Wizard adds reported usage to the turn and prices it against the actual fast model. Proposal decoding distinguishes absence, rejection, failed input binding and authorship. Settlement records the eligible count and reason. Only a proven pair has a selection event with the disposition, physical sends, reported input and output, elapsed milliseconds and admission estimate. A missing measurement uses `-1`. Missing events remain unknown. Handoff records consumption. The existing callback witnesses separately require a confirmed native result. A selector send counts as inference even when the slow Wizard callback disappeared.
+
+Run the three arms with the same retained native binary, model digest, prompt and marker pair in separate workspaces. The [independent driver](../scripts/qualify_metamagic_selection.py) checks ordered physical sends, request shape, stored exchanges, both answer markers, callback bindings and usage. It separates slow callbacks displaced from intervals with zero inference. The built-in ranking preference is also computable directly from line counts. This controlled example tests whether the selector respects its contract. It cannot establish a need for inference.
+
+```sh
+python3.14 -B scripts/qualify_metamagic_selection.py --live --executable "$APPHOST" \
+  --model "$MODEL" --model-digest "$MODEL_DIGEST" --reasoning low --output-budget 1024
+```
+
+Read `offered`, `rootProposal`, `rootEligible` and `rootSettlement` together, even for an inconclusive arm. A missing observation stays null. `lengthLimitedSends` lists zero-based requests that the provider explicitly ended for length. An absent proposal has no selector decision. An abstention requires evidence that the host reached two eligible reads. No incomplete trace earns omission credit.
+
+A selector cannot improve a task that supplied no usable proposal. The scripted comparison supplies the plan explicitly. Test uncoached authoring and generalization on disjoint tasks before considering broader use. Keep the simpler policy unless a frozen, independent whole-task evaluation supports paying for selection.
+
 ### Decision records
 
 These are semantic fields for a typed implementation. Only the applicable owner may produce each fact.
@@ -324,7 +371,9 @@ if Work is stopped or the attempt is retiring
 if fresh judgment, correction or recovery guidance is required
     retire stale decisions and continue through provider admission
 select unconsumed decisions with matching predecessors and complete owner evidence
-if the number of eligible decisions differs from one
+if two independently authorized leaves qualify under a selection revision
+    apply the frozen ordering policy and recheck the exact choice
+if there is no single current decision
     retire the unresolved choice and continue through provider admission
 reserve the selected decision once under the current attempt
 submit its fixed action through normal tool admission and settlement
@@ -377,6 +426,9 @@ For an isolated host set the fixture workspace described [above](#the-guarded-re
 | `guarded` | `Guarded` | Ordinary | Declare, validate and check the guard |
 | `plan-v2` | `ReadPlan` | Ordinary | Return to the actor after one callback |
 | `chain-v2` | `ReadChain` | Ordinary | Reevaluate a bounded plan after each confirmed read |
+| `selector-abstain-v2` | `SelectionAbstain` | Ordinary | Return an independent pair to Wizard |
+| `selector-fixed-v2` | `SelectionFixed` | Ordinary | Use ordinal order for an independent pair |
+| `selector-fast-v2` | `SelectionFast` | Ordinary | Allow one bounded fast-role request for an independent pair |
 | `combined` | `Combined` | Keep the first ranked chunk | Declare, validate and check the guard |
 | `build-serial` | `Baseline` | Ordinary | Observe the two checks chosen by separate provider calls |
 | `build-test` | `BuildTest` | Ordinary | Declare the Release test and check the build receipt |
@@ -697,7 +749,7 @@ freeze the shortlist and apply the declared validation selection rule
 emit one inactive finalist with lineage and evidence, or no selection
 ```
 
-Retain a reason for every disposition, including invalid patches, failed trials, stale parents and tied scores. Charge all proposer work. Freeze tie and multiple-comparison handling before validation. Withhold validation feedback from subsequent search. A changed candidate requires fresh independent evaluation. Optional future selectors may choose among eligible IDs or abstain. Embeddings may retrieve authorized examples. Neither can create authority or rewrite active decisions.
+Retain a reason for every disposition, including invalid patches, failed trials, stale parents and tied scores. Charge all proposer work. Freeze tie and multiple-comparison handling before validation. Withhold validation feedback from subsequent search. A changed candidate requires fresh independent evaluation. Optional selectors may choose among eligible IDs or abstain. Embeddings may retrieve authorized examples. Neither can create authority or rewrite active decisions.
 
 Give each experiment an explicit stop condition and cancellation scope. Host-managed long-running work uses [the operation coordinator and recovery registry](Arcanum.DESIGN.md#108-durable-operation-ledger-and-restart-reconciliation). Register one descriptor and idempotent handler per new kind. Renew the lease, fence writes by owner and revision, and checkpoint only minimal encrypted identities and progress. After lease loss stop admitting effects. Recover exact durable evidence or reconcile uncertain paid work before proceeding. A restart must never turn an incomplete proposal into an active revision.
 

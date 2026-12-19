@@ -34,6 +34,17 @@ internal enum MetamagicStrategy
     WizardWithBuildVerificationV2,
     RelevantHistoryV2,
     RecentHistoryV2,
+    WizardWithReadAbstentionV2,
+    WizardWithFixedReadOrderV2,
+    WizardWithFastReadOrderV2,
+}
+
+internal enum MetamagicSelectionPolicy
+{
+    None,
+    Abstain,
+    Fixed,
+    Fast,
 }
 
 [JsonConverter(typeof(StringOnlyJsonStringEnumConverter<MetamagicOutcome>))]
@@ -176,11 +187,21 @@ internal sealed class MetamagicHarness
 
     internal MetamagicNode Entry { get; }
 
-    internal bool UsesReadPlans => Next(Entry, Prepared).Strategy is WizardWithReadPlanV2 or WizardWithReadChainV2;
+    private MetamagicStrategy Author => Next(Entry, Prepared).Strategy;
 
-    internal bool VerifiesBuild => Next(Entry, Prepared).Strategy == WizardWithBuildVerificationV2;
+    internal MetamagicSelectionPolicy Selection => Author switch
+    {
+        WizardWithReadAbstentionV2 => MetamagicSelectionPolicy.Abstain,
+        WizardWithFixedReadOrderV2 => MetamagicSelectionPolicy.Fixed,
+        WizardWithFastReadOrderV2 => MetamagicSelectionPolicy.Fast,
+        _ => MetamagicSelectionPolicy.None,
+    };
 
-    internal bool RepeatsReads => Next(Entry, Prepared).Strategy == WizardWithReadChainV2;
+    internal bool UsesReadPlans => IsReadPlan(Author);
+
+    internal bool VerifiesBuild => Author == WizardWithBuildVerificationV2;
+
+    internal bool RepeatsReads => UsesReadPlans && Author != WizardWithReadPlanV2;
 
     internal MetamagicNode Next(MetamagicNode source, MetamagicOutcome outcome) => _routes[(source.Id, outcome)];
 
@@ -284,8 +305,7 @@ internal sealed class MetamagicHarness
 
         bool readGuard = nodes.Values.Any(node => node.Strategy == ConfirmedRangeV1);
 
-        if (readGuard && author is not (WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2)
-            || !readGuard && author is WizardWithReadPlanV2 or WizardWithReadChainV2) return Invalid;
+        if (author != WizardWithReadProposalV1 && readGuard != IsReadPlan(author)) return Invalid;
 
         bool buildGuard = nodes.Values.Any(node => node.Strategy == ConfirmedBuildV1);
 
@@ -300,19 +320,24 @@ internal sealed class MetamagicHarness
         return new MetamagicHarness(canonical, entry, routes, patchDigest);
     }
 
+    private static bool IsReadPlan(MetamagicStrategy strategy) => strategy is WizardWithReadPlanV2
+        or WizardWithReadChainV2 or WizardWithReadAbstentionV2 or WizardWithFixedReadOrderV2 or WizardWithFastReadOrderV2;
+
+    private static bool IsAuthor(MetamagicStrategy strategy) => IsReadPlan(strategy)
+        || strategy is WizardV1 or WizardWithReadProposalV1 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2;
+
     private static int PortCount(MetamagicStrategy strategy) => strategy switch
     {
-        WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2 or ConfirmedRangeV1 or ConfirmedBuildV1 => 2,
+        ConfirmedRangeV1 or ConfirmedBuildV1 => 2,
         CompleteV1 or FallbackV1 or LiteralReadV1 or LiteralTestV1 => 0,
-        _ => 1,
+        _ => IsAuthor(strategy) ? 2 : 1,
     };
 
     private static bool Compatible(MetamagicStrategy source, MetamagicOutcome output, MetamagicStrategy target) =>
         (source, output, target) switch
         {
-            (ContextV1 or CompactWorkspaceV1 or RelevantHistoryV2 or RecentHistoryV2, Prepared, WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2) => true,
-            (WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2, Answer, CompleteV1) => true,
-            (WizardV1 or WizardWithReadProposalV1 or WizardWithReadPlanV2 or WizardWithReadChainV2 or WizardWithBuildProposalV1 or WizardWithBuildVerificationV2, Calls, NativeBatchV1) => true,
+            (ContextV1 or CompactWorkspaceV1 or RelevantHistoryV2 or RecentHistoryV2, Prepared, _) => IsAuthor(target),
+            (_, Answer, CompleteV1) or (_, Calls, NativeBatchV1) => IsAuthor(source),
             (NativeBatchV1, Settled, RecoveryV1) => true,
             (RecoveryV1, Continue, FallbackV1 or ConfirmedRangeV1 or ConfirmedBuildV1) => true,
             (ConfirmedRangeV1, Eligible, LiteralReadV1) => true,
@@ -364,11 +389,18 @@ internal sealed class MetamagicHarness
 
     internal static MetamagicHarness Guarded { get; } = FromBaseline(FlowEdits);
 
-    internal static MetamagicHarness ReadChain { get; } = FromBaseline(
-        FlowEdits.SetItem(0, new(OrdinaryModel, new("model", WizardWithReadChainV2), null, null)));
+    internal static MetamagicHarness ReadChain { get; } = ReadProgram(WizardWithReadChainV2);
 
-    internal static MetamagicHarness ReadPlan { get; } = FromBaseline(
-        FlowEdits.SetItem(0, new(OrdinaryModel, new("model", WizardWithReadPlanV2), null, null)));
+    internal static MetamagicHarness ReadPlan { get; } = ReadProgram(WizardWithReadPlanV2);
+
+    internal static MetamagicHarness SelectionAbstain { get; } = ReadProgram(WizardWithReadAbstentionV2);
+
+    internal static MetamagicHarness SelectionFixed { get; } = ReadProgram(WizardWithFixedReadOrderV2);
+
+    internal static MetamagicHarness SelectionFast { get; } = ReadProgram(WizardWithFastReadOrderV2);
+
+    private static MetamagicHarness ReadProgram(MetamagicStrategy author) => FromBaseline(
+        FlowEdits.SetItem(0, new(OrdinaryModel, new("model", author), null, null)));
 
     internal static MetamagicHarness Combined { get; } = FromBaseline([ContextEdit, .. FlowEdits]);
 

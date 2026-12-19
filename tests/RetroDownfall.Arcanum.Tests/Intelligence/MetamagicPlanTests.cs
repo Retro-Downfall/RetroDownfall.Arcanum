@@ -94,6 +94,152 @@ public sealed class MetamagicPlanTests
         AssertDecision(plan, null, true, ("root", Completed), ("b", Completed));
     }
 
+    [Theory]
+    [InlineData("b", "c")]
+    [InlineData("c", "b")]
+    public void Independent_order_is_explicit_and_only_a_completed_sibling_leaves_one_choice(string chosen, string remaining)
+    {
+        string ambiguous = Graph([After("c", "root"), After("b", "root")]);
+
+        string independent = InEitherOrder(ambiguous);
+
+        Assert.Null(Compile(independent));
+
+        var ordinary = Assert.IsType<MetamagicPlan>(CompileSelection(ambiguous));
+
+        var plan = Assert.IsType<MetamagicPlan>(CompileSelection(independent));
+
+        Assert.True(plan.Independent);
+
+        Assert.False(ordinary.Independent);
+
+        Assert.NotEqual(ordinary.Fingerprint, plan.Fingerprint);
+
+        Assert.Equal(plan.Fingerprint, CompileSelection(InEitherOrder(Graph([After("b", "root"), After("c", "root")])))?.Fingerprint);
+
+        Dictionary<string, MetamagicReadOutcome> facts = new() { ["root"] = Completed };
+
+        Assert.True(ordinary.EvaluateSelection(facts).Fallback);
+
+        Assert.True(plan.Evaluate(facts).Fallback);
+
+        var pair = plan.EvaluateSelection(facts);
+
+        Assert.False(pair.Fallback);
+
+        Assert.False(pair.Retired);
+
+        Assert.Equal<string>(["b", "c"], pair.Eligible);
+
+        facts.Add(chosen, Completed);
+
+        Assert.Equal(remaining, Assert.Single(plan.EvaluateSelection(facts).Eligible));
+
+        facts.Add(remaining, Completed);
+
+        var finished = plan.EvaluateSelection(facts);
+
+        Assert.False(finished.Fallback);
+
+        Assert.True(finished.Retired);
+
+        Assert.Empty(finished.Eligible);
+    }
+
+    [Fact]
+    public void Selection_preserves_normal_unique_dependencies_and_rejects_unordered_alternatives()
+    {
+        var chain = Assert.IsType<MetamagicPlan>(CompileSelection(Chain));
+
+        Assert.Equal(Compile(Chain)?.Fingerprint, chain.Fingerprint);
+
+        Dictionary<string, MetamagicReadOutcome> facts = new() { ["root"] = Completed };
+
+        Assert.Equal("b", Assert.Single(chain.EvaluateSelection(facts).Eligible));
+
+        facts.Add("b", Completed);
+
+        Assert.Equal("c", Assert.Single(chain.EvaluateSelection(facts).Eligible));
+
+        var ambiguous = Assert.IsType<MetamagicPlan>(CompileSelection(Graph([After("b", "root"), After("c", "root")])));
+
+        Assert.True(ambiguous.EvaluateSelection(facts).Fallback);
+    }
+
+    [Fact]
+    public void Explicit_independent_order_cannot_broaden_the_supported_shape_or_alias_paths()
+    {
+        var b = After("b", "root");
+
+        var c = After("c", "root");
+
+        var pair = InEitherOrder(Graph([b, c]));
+
+        Assert.Null(CompileSelection(pair.Replace("independent", "any", StringComparison.Ordinal)));
+
+        Assert.Null(CompileSelection(InEitherOrder(pair)));
+
+        Assert.Null(CompileSelection(InEitherOrder(Chain)));
+
+        Assert.Null(CompileSelection(InEitherOrder(Graph([b]))));
+
+        Assert.Null(CompileSelection(InEitherOrder(Graph([b, c, After("d", "root")]))));
+
+        Assert.Null(CompileSelection(InEitherOrder(Graph([b, After("c", "root", Empty)]))));
+
+        Assert.Null(CompileSelection(InEitherOrder(Graph([b, new("c", [("root", Completed), ("b", Completed)])]))));
+
+        Assert.Null(CompileSelection(pair.Replace("docs/c.txt", "docs/b.txt", StringComparison.Ordinal)));
+
+        Assert.Null(CompileSelection(pair.Replace("docs/c.txt", "docs/B.txt", StringComparison.Ordinal)));
+
+        Assert.Null(CompileSelection(pair.Replace("docs/b.txt", "docs/A.txt", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void Independent_order_rejects_unrecognized_and_unconfirmed_receipts_including_case_aliases()
+    {
+        var pair = InEitherOrder(Graph([After("b", "root"), After("c", "root")]));
+
+        var plan = Assert.IsType<MetamagicPlan>(CompileSelection(pair));
+
+        AssertFallback();
+
+        AssertFallback(("b", Completed));
+
+        AssertFallback(("ROOT", Completed));
+
+        AssertFallback(("root", Empty));
+
+        AssertFallback(("root", Failed));
+
+        AssertFallback(("root", Completed), ("B", Completed));
+
+        AssertFallback(("root", Completed), ("b", Empty));
+
+        AssertFallback(("root", Completed), ("c", Failed));
+
+        AssertFallback(("root", Completed), ("b", Completed), ("other", Completed));
+
+        void AssertFallback(params (string Id, MetamagicReadOutcome Status)[] entries)
+        {
+            var receipts = entries.ToDictionary(e => e.Id, e => e.Status, StringComparer.OrdinalIgnoreCase);
+
+            var result = plan.EvaluateSelection(receipts);
+
+            Assert.True(result.Fallback);
+
+            Assert.True(result.Retired);
+
+            Assert.Empty(result.Eligible);
+        }
+    }
+
+    private static string InEitherOrder(string graph) => graph.Insert(1, "\"order\":\"independent\",");
+
+    private static MetamagicPlan? CompileSelection(string control) =>
+        MetamagicPlan.Compile(JsonElement.Parse(control), Root, allowIndependent: true);
+
     [Fact]
     public void Fingerprint_is_canonical_and_covers_the_root_literals_guards_and_edges()
     {

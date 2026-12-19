@@ -39,7 +39,7 @@ internal sealed partial class MetamagicAttempt
     private Result<Proposal?> DecodePlan(List<FunctionCallContent> calls, int index, int round,
         ReadArguments root, JsonElement control)
     {
-        var graph = MetamagicPlan.Compile(control, new(root.RelativePath, root.StartLine, root.EndLine));
+        var graph = MetamagicPlan.Compile(control, new(root.RelativePath, root.StartLine, root.EndLine), SupportsSelection);
 
         if (graph is null) return Invalid(index);
 
@@ -51,8 +51,12 @@ internal sealed partial class MetamagicAttempt
 
         _plannedReads += graph.Nodes.Length;
 
-        if (_authors > MaxAuthors || _plannedReads > MaxPlannedReads
-            || bindingCurrent?.Invoke() == false) return Result<Proposal?>.Success(null);
+        if (_authors > MaxAuthors || _plannedReads > MaxPlannedReads || bindingCurrent?.Invoke() == false)
+        {
+            ProposalOutcome = "retired";
+
+            return Result<Proposal?>.Success(null);
+        }
 
         Dictionary<string, NativeReadFileInput> inputs = new(StringComparer.Ordinal);
 
@@ -65,13 +69,20 @@ internal sealed partial class MetamagicAttempt
             if (NativeReadFileInput.TryCapture(workspace, path) is not { } input)
             {
                 // An unavailable alternative cannot authorize a read, even if it appears later.
-                if (_harness.RepeatsReads && node.Id != MetamagicPlan.RootId) continue;
+                if (_harness.RepeatsReads && !graph.Independent && node.Id != MetamagicPlan.RootId) continue;
 
                 return Result<Proposal?>.Success(null);
             }
 
             inputs.Add(path, input);
         }
+
+        // A different spelling is insufficient. Each of the three read-only
+        // inputs must be a distinct regular file under the same bound root.
+        if (graph.Independent && (inputs.Count != 3
+            || inputs.Values.Select(input => input.FileIdentity).Distinct().Count() != 3
+            || inputs.Values.Select(input => input.RootIdentity).Distinct().Count() != 1))
+            return Result<Proposal?>.Success(null);
 
         return new AuthoredPlan(round, root, graph, inputs);
     }
@@ -88,12 +99,31 @@ internal sealed partial class MetamagicAttempt
 
         // The native reader only certifies completed ranges. Silence, errors and
         // short reads cannot satisfy an empty-range branch.
-        var result = plan.Graph.Evaluate(plan.Facts);
+        var result = SupportsSelection ? plan.Graph.EvaluateSelection(plan.Facts) : plan.Graph.Evaluate(plan.Facts);
+
+        if (SupportsSelection && plan.Graph.Independent && !result.Fallback && !result.Retired
+            && result.Eligible is [var first, var second])
+        {
+            _choice = new(batch, plan, expected, receipt, plan.Graph.Nodes.Single(n => n.Id == first),
+                plan.Graph.Nodes.Single(n => n.Id == second));
+
+            EligibleCount = 2;
+
+            PlanOutcome = "pending";
+
+            return null;
+        }
 
         PlanOutcome = result.Fallback ? "guardMiss" : "planComplete";
 
         if (result.Retired || result.Fallback || result.Eligible is not [var id]) return null;
 
+        return ReserveRead(batch, plan, expected, receipt, id);
+    }
+
+    private Callback? ReserveRead(Batch batch, AuthoredPlan plan, ReadArguments expected,
+        ToolExecutionPipeline.ConfirmedNativeRead receipt, string id)
+    {
         var read = plan.Graph.Nodes.Single(node => node.Id == id).Read;
 
         PlanOutcome = "inputUnavailable";
@@ -109,7 +139,9 @@ internal sealed partial class MetamagicAttempt
 
         var callback = new Callback(decision, receipt.ReceiptId, receipt.Evidence.Input)
         {
-            Ancestors = plan.ConfirmedInputs.ToArray(),
+            Ancestors = plan.Graph.Independent
+                ? plan.Inputs.Values.Where(candidate => candidate != input && candidate != receipt.Evidence.Input).ToArray()
+                : plan.ConfirmedInputs.ToArray(),
         };
 
         // The next batch is dormant until this exact callback wins TryConsume.
@@ -132,7 +164,7 @@ internal sealed partial class MetamagicAttempt
         return callback;
     }
 
-    private sealed class PlanDeclaration(McpBridgeTool native, bool chain) : AIFunctionDeclaration
+    private sealed class PlanDeclaration(McpBridgeTool native, bool chain, bool selectionMode) : AIFunctionDeclaration
     {
         public override string Name => native.Name;
 
@@ -140,11 +172,12 @@ internal sealed partial class MetamagicAttempt
             " On one read_file call with an exact relativePath, startLine and endLine, optionally include metamagic version 2." +
             " The current read is root. Each additional read requires confirmed predecessor IDs. Use literal paths only." +
             (chain ? " The host may run a unique sequence one confirmed read at a time." : "") +
+            (selectionMode ? " Set order to independent only for two required reads of distinct files after root, safe in either order." : "") +
             " After results, make a fresh decision for any remaining work. Never repeat a completed read.";
 
-        public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema);
+        public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema, selectionMode);
 
-        private static JsonElement Extend(JsonElement schema)
+        private static JsonElement Extend(JsonElement schema, bool selectionMode)
         {
             var tree = JsonNode.Parse(schema.GetRawText())!.AsObject();
 
@@ -182,6 +215,10 @@ internal sealed partial class MetamagicAttempt
                   }
                 }
                 """);
+
+            if (selectionMode)
+                tree["properties"]![Control]!["properties"]!["order"] =
+                    JsonNode.Parse("""{"type":"string","enum":["independent"]}""");
 
             return JsonElement.Parse(tree.ToJsonString());
         }

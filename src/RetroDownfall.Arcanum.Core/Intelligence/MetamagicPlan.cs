@@ -56,23 +56,29 @@ internal sealed class MetamagicPlan
 
     internal string Fingerprint { get; }
 
-    private MetamagicPlan(ImmutableArray<Step> steps)
+    internal bool Independent { get; }
+
+    private MetamagicPlan(ImmutableArray<Step> steps, bool independent)
     {
         _steps = steps;
 
         Nodes = [.. steps.Select(step => step.Node)];
 
-        Fingerprint = FingerprintFor(steps);
+        Independent = independent;
+
+        Fingerprint = FingerprintFor(steps, independent);
     }
 
-    internal static MetamagicPlan? Compile(JsonElement control, MetamagicLiteral root)
+    internal static MetamagicPlan? Compile(JsonElement control, MetamagicLiteral root, bool allowIndependent = false)
     {
         if (control.ValueKind != JsonValueKind.Object || JsonMarshal.GetRawUtf8Value(control).Length > MaxControlBytes
-            || !HasFields(control, "version", "nodes") || ReadInteger(control.GetProperty("version")) != 2
-            || !ValidLiteral(root))
-        {
-            return null;
-        }
+            || !ValidLiteral(root)) return null;
+
+        bool independent = allowIndependent && HasFields(control, "version", "nodes", "order")
+            && ReadString(control.GetProperty("order")) == "independent";
+
+        if ((!independent && !HasFields(control, "version", "nodes"))
+            || ReadInteger(control.GetProperty("version")) != 2) return null;
 
         JsonElement nodes = control.GetProperty("nodes");
 
@@ -95,7 +101,38 @@ internal sealed class MetamagicPlan
 
         var steps = OrderAndCheck(pending, root);
 
-        return steps.IsDefault ? null : new MetamagicPlan(steps);
+        if (steps.IsDefault || (independent && !IndependentPair(steps))) return null;
+
+        return new MetamagicPlan(steps, independent);
+    }
+
+    // The author may explicitly require both leaf reads in either order. Path spelling
+    // is only a prefilter. The host must still prove distinct, current native inputs.
+    private static bool IndependentPair(ImmutableArray<Step> steps) =>
+        steps.Length == 3
+        && steps[1].Requires is [{ Id: RootId, Outcome: MetamagicReadOutcome.Completed }]
+        && steps[2].Requires is [{ Id: RootId, Outcome: MetamagicReadOutcome.Completed }]
+        && steps.Select(step => step.Node.Read.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 3;
+
+    internal MetamagicPlanEvaluation EvaluateSelection(IReadOnlyDictionary<string, MetamagicReadOutcome> receipts)
+    {
+        if (!Independent) return Evaluate(receipts);
+
+        // Only the proven three-node shape reaches this path. Neither operation can
+        // enable the other. Every accepted receipt must identify a completed read.
+        HashSet<string> settled = new(StringComparer.Ordinal);
+
+        foreach (var (id, outcome) in receipts)
+        {
+            if (outcome != MetamagicReadOutcome.Completed || !settled.Add(id)
+                || !Nodes.Any(node => node.Id == id)) return Fallback;
+        }
+
+        if (!settled.Contains(RootId)) return Fallback;
+
+        if (settled.Count == Nodes.Length) return Finished;
+
+        return new([.. Nodes.Where(node => !settled.Contains(node.Id)).Select(node => node.Id)], Retired: false, Fallback: false);
     }
 
     private static ImmutableArray<Step> OrderAndCheck(SortedDictionary<string, Step> pending, MetamagicLiteral root)
@@ -321,7 +358,7 @@ internal sealed class MetamagicPlan
         return true;
     }
 
-    private static string FingerprintFor(ImmutableArray<Step> steps)
+    private static string FingerprintFor(ImmutableArray<Step> steps, bool independent)
     {
         ArrayBufferWriter<byte> buffer = new();
 
@@ -329,7 +366,7 @@ internal sealed class MetamagicPlan
 
         json.WriteStartArray();
 
-        json.WriteStringValue("arcanum.metamagic.plan.v2");
+        json.WriteStringValue(independent ? "arcanum.metamagic.plan.v2.independent" : "arcanum.metamagic.plan.v2");
 
         foreach (Step step in steps)
         {

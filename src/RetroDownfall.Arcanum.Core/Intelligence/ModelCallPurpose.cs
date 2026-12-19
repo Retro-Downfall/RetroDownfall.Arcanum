@@ -9,5 +9,6 @@ public enum ModelCallPurpose
     SpellRouting = 3,
     LexiconExtraction = 4,
     StructuredOutputRetry = 5,
+    MetamagicSelection = 6,
 }
 

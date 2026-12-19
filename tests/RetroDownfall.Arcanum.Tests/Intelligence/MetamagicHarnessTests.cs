@@ -344,6 +344,53 @@ public sealed class MetamagicHarnessTests
         Assert.Null(first.Metamagic);
     }
 
+    [Theory]
+    [InlineData("WizardWithReadAbstentionV2")]
+    [InlineData("WizardWithFixedReadOrderV2")]
+    [InlineData("WizardWithFastReadOrderV2")]
+    public void Read_selection_policies_require_the_chain_authority_and_cannot_use_an_unchecked_route(string strategy)
+    {
+        var chain = MetamagicHarness.ReadChain;
+
+        var revision = MetamagicHarness.Decode(chain.Encode().Replace("WizardWithReadChainV2", strategy, StringComparison.Ordinal));
+
+        Assert.True(revision.IsSuccess);
+
+        Assert.NotEqual(chain.Digest, revision.Value.Digest);
+
+        Assert.True(revision.Value.UsesReadPlans);
+
+        Assert.True(revision.Value.RepeatsReads);
+
+        var uncheckedRoute = MetamagicHarness.Baseline.Encode().Replace("WizardV1", strategy, StringComparison.Ordinal);
+
+        Assert.True(MetamagicHarness.Decode(uncheckedRoute).IsFailure);
+    }
+
+    [Fact]
+    public void Named_selection_revisions_round_trip_exact_policy_and_remain_outside_v1_admission()
+    {
+        Assert.Equal(MetamagicSelectionPolicy.None, MetamagicHarness.ReadChain.Selection);
+
+        (MetamagicHarness Program, MetamagicSelectionPolicy Policy, string Digest)[] revisions = [
+            (MetamagicHarness.SelectionAbstain, MetamagicSelectionPolicy.Abstain, "f907e09413560efb92ab21e9b170de78c184ef1dcc715fc9db026c924492e048"),
+            (MetamagicHarness.SelectionFixed, MetamagicSelectionPolicy.Fixed, "e5734f0f49ad11fcd36034130493d52c6da621723eb4713de8a78a832baafb92"),
+            (MetamagicHarness.SelectionFast, MetamagicSelectionPolicy.Fast, "74d9dfd0bf9ce7d7e45a6734e81b5b57ab32a5af01e6ef8b275da7f13439565b"),
+        ];
+
+        foreach (var (program, policy, digest) in revisions)
+        {
+            Assert.Equal(digest, program.Digest);
+
+            Assert.Equal(policy, MetamagicHarness.Decode(program.Encode()).Value.Selection);
+
+            var binding = new MetamagicBinding(Guid.NewGuid(), "", "", "", "", "", "", "", "", "", "", "",
+                program.Digest, MetamagicHarness.Baseline.Digest, program.PatchDigest!);
+
+            Assert.Null(MetamagicVerifier.Resolve(binding));
+        }
+    }
+
     [Fact]
     public void Canonical_identity_covers_the_program_and_ordered_edits_separately()
     {
