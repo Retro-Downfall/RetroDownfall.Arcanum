@@ -12,15 +12,40 @@ Metamagic adapts [**HarnessMinusMinus (HarnessMM)**](https://github.com/microsof
 
 **Metamagic runs in isolated experiments.** The stable release uses Arcanum’s ordinary agent loop.
 
-### How guarded decision reuse works
+### How Qwen4 planned a build and two tests
 
-1. **The model plans both steps.** It chooses a .NET build and the tests to run if that build succeeds. Arcanum stores the exact tool calls and their dependency in an **Executable Decision Graph** for this attempt.
-2. **Arcanum verifies the build.** A condition called a *guard* requires a successful exit code from the build process. Arcanum also verifies the project snapshot, SDK, and current permissions. A log line saying “build succeeded” can’t trigger the tests. Changed inputs invalidate the pending action.
-3. **The result determines what happens next.** If the checks pass, Arcanum runs the tests without another model call. If compilation fails, the model gets the diagnostics and can decide how to fix the code. You can still stop the run or change your instructions.
+We ran `qwen4:35b` locally with Ollama on Apple Silicon. In one call, Qwen4 chose a .NET Release build, a required Release test, and a second test in Debug. Arcanum stored the exact tool calls and their dependencies in an **Executable Decision Graph** for that attempt.
 
-To show that the stored decision replaced a model call, Arcanum applies HarnessMM’s **Certified Callback Substitution**. It links the skipped request to records of both tool calls. A separate check confirms whether the expected tests actually ran and passed.
+With **guarded decision reuse**, Arcanum checks the process result, project snapshot, SDK, and permissions before each dependent step. A log line saying “build succeeded” can’t trigger the tests. Changed inputs invalidate the decision, and you can still stop the run.
 
-### What one fewer request saved in Arcanum
+Both [build verification cases](docs/Arcanum.METAMAGIC.md#installed-coding-evidence) took **two model calls** each, one to plan the work and one to report the outcome. The macOS rerun confirmed both behaviors.
+
+| Required Release test | What happened next | Qwen4 verdict | Rerun tokens |
+| --- | --- | --- | ---: |
+| Failed | Arcanum skipped the Debug test | `FAIL` | 8,201 |
+| Passed | Arcanum ran the Debug test and it passed | `PASS` | 8,953 |
+
+HarnessMM’s **Certified Callback Substitution** links each skipped model request to the tool records that justified it. An independent check verified which tests actually ran and whether the final answer matched the results.
+
+### When does a plan save tokens?
+
+**Dependent reads.** In [two trials with three files](docs/Arcanum.METAMAGIC.md#installed-fixture-observations), each read required the previous one to succeed. Qwen4 returned the correct value from the final file in four calls with serial execution and two with a persistent plan. Token use fell from 13,675 to 7,905 in one trial and from 13,679 to 7,909 in the other. A follow-up run repeated the second result. Each planned run saved **5,770 tokens (42.2%)** and took 417 to 490 milliseconds longer than its serial counterpart.
+
+**Independent reads.** In a separate [code inspection](docs/Arcanum.METAMAGIC.md#installed-coding-evidence), Qwen4 read a .NET project file, a test, and the implementation. All four strategies identified the faulty expression `left - right`.
+
+| Inspection strategy | Model calls | Reported tokens | Turn time (ms) |
+| --- | ---: | ---: | ---: |
+| Serial | 4 | 13,419 | 5,046 |
+| Independent batch | 2 | 6,682 | 5,611 |
+| Single-use plan | 3 | 11,924 | 6,055 |
+| Persistent plan | 2 | 7,952 | 5,344 |
+
+A single-use plan skipped one return to the model. A persistent plan skipped two and used **40.7% fewer tokens** than serial inspection. Batching used the fewest tokens because all three files could be requested up front. The build and test sequence needed a fresh result at each step.
+
+These trials specified the strategy in the prompt. Earlier, less specific prompts produced extra calls or text. The results demonstrate execution under explicit instructions. They don’t establish that Qwen4 will choose the best strategy on its own or that fewer calls will make a task faster.
+
+<details>
+<summary>Earlier Gemma experiment · Two dependent reads</summary>
 
 In a [live Ollama experiment](https://github.com/Retro-Downfall/RetroDownfall.Arcanum/commit/e8f45ed60728b201fd850072f6bebaea55dd805e) with `gemma4:e4b`, the second file read depended on the first succeeding. All three runs read both files in order and returned the same independently verified answer.
 
@@ -32,9 +57,11 @@ In a [live Ollama experiment](https://github.com/Retro-Downfall/RetroDownfall.Ar
 
 Planning both reads and asking again cost an extra 1,128 tokens. Reusing the decision saved **1,800 tokens (23.3%)** against the ordinary loop on this task, including the cost of planning ahead. When every result calls for a new decision, planning ahead can cost more than it saves.
 
+</details>
+
 ### Improving the agent loop
 
-The *harness* is the software that selects context, calls the model, and runs tools. Following HarnessMM’s approach, Arcanum’s planned offline optimizer will test changes to context selection and tool order together. Each round will use the previous results to refine the next revision while the model’s weights stay fixed.
+The *harness* is the software that selects context, calls the model, and runs tools. Following HarnessMM’s approach, Arcanum’s experimental offline optimizer can test changes to context selection and tool order together. Each round uses the previous results to refine the next revision while the model’s weights stay fixed.
 
 Before activation, a revision must pass a separate evaluation on unseen tasks. Arcanum will check individual outcomes, count requests and tokens across retries, and measure latency. A permission or recovery failure rules out the revision.
 
@@ -43,7 +70,7 @@ Before activation, a revision must pass a separate evaluation on unseen tasks. A
 <details>
 <summary>HarnessMinusMinus research benchmarks and further reading</summary>
 
-The [HarnessMinusMinus team](https://arxiv.org/html/2610.32813v3) evaluated two agent harnesses on the same 98 held-out HumanEval coding tasks. These figures describe the researchers’ configurations. Arcanum’s two-file experiment above measured a different workload.
+The [HarnessMinusMinus team](https://arxiv.org/html/2610.32813v3) evaluated two agent harnesses on the same 98 held-out HumanEval coding tasks. These figures describe the researchers’ configurations. Arcanum’s Qwen4 and Gemma trials above used different tasks.
 
 | Research harness | Reduction in tokens per task | Original success rate | Success rate with HarnessMM |
 | --- | ---: | ---: | ---: |
