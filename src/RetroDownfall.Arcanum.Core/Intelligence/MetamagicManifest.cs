@@ -100,7 +100,7 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
                     next = next with { Scope = value };
                     break;
 
-                case ("prompt", "schema" or "hint" or "conditional" or "precise" or "literal") when value != Prompt:
+                case ("prompt", "schema" or "hint" or "conditional" or "precise" or "literal" or "recovery") when value != Prompt:
                     next = next with { Prompt = value };
                     break;
 
@@ -119,7 +119,7 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         return next;
     }
 
-    internal bool UsesLiteralPair => Prompt == "literal";
+    internal bool UsesLiteralPair => Prompt is "literal" or "recovery";
 
     internal const string LiteralInstruction = """
          When the second read depends only on the first read succeeding, send ONE read_file call. Include the second range in the first call's metamagic argument. Use the two literal paths and ranges in the user's request. Example metamagic value

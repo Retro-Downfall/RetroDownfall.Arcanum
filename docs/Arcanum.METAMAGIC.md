@@ -830,6 +830,7 @@ Use [the generation controller](../tools/RetroDownfall.Arcanum.Metamagic/Search/
 | `prompt:schema`, `prompt:hint` | Use the existing declaration or append a short instruction to propose an exact read only when already known. Both use the same Microsoft.Extensions.AI tool and argument schema. |
 | `prompt:conditional` | Show a generic template for a first-call literal proposal only with `scope:knownPair` and a guarded or retained plan. Remove it after the first result. |
 | `prompt:precise` | Offer the same first-call template. On later requests, use the native schema with a short reminder in the provider's read tool description to follow the requested output format. Apply the same scope restrictions and charge every byte. |
+| `prompt:recovery` | Keep the literal declaration. Honor an explicit failure response after a missing prerequisite and require a confirmed first range before any follow-up tool. |
 | `prompt:literal` | Offer the model an optional, closed successor range on the first call of a recognized success or failure condition. Requires `scope:reads` and a guarded or retained plan. |
 | `context:full`, `context:history`, `context:recent` | Keep the ordinary context or select a bounded read history policy. A reference cannot satisfy a guard. |
 | `scope:always`, `scope:knownPair` | Offer the revision to every eligible request or restrict the declaration to likely conditional read pairs. |
@@ -936,6 +937,17 @@ With `prompt:literal`, the current prompt must identify two distinct relative pa
 The root keeps the native schema. A successor takes only `relativePath`, `startLine` and `endLine`. Both paths and inclusive ranges must agree with the current request in order. A failure-first clause must give a terminal response and explicitly switch to success before the second range. Ambiguous or additional conditions stay on the ordinary path. The model still supplies the complete literal action, subject to the usual wire, input, authority and receipt checks. The guarded and retained arms present identical choices. Remove the extension before the next provider request even if the actor abstained. A valid retained proposal exercises authoring without a callback.
 
 Run `sustain --live --conditional` with the same private state and binary arguments as the [pilot](#sustained-qualification-pilot). The baseline arm is the earlier precise, guarded, known-pair policy with history. Compare the ordinary path, that baseline, the new retained control and the new guarded policy. Keep the two fixed wordings together. Score the unsupported listing separately. Do not replace a failure with a newly worded task or count a retained proposal as execution.
+
+### Terminal read failures
+
+The conditional pilot selects `prompt:recovery` for the guarded and retained arms. The new revision keeps the literal declaration identical on the first send. The scope accepts a terminal response either before an explicit success clause or after the second range. The parser retains only the ranges and a flag for the fallback. The user’s requested answer stays in the prompt.
+
+1. Validate the first range even if the model omitted the extension. A direct second read, multiple calls and a provider call ID in the host namespace are refused before execution.
+2. Request the usual native observation. Only a fresh, confirmed receipt for the complete first range can allow another tool. Both a deferred action and an actor retry must respect this prerequisite. The ordinary authority checks still apply.
+3. On a completed native `NotFound`, the Wizard replaces the generic workspace inspection advice with transient guidance to follow the requested fallback. The actor writes the final response. The guidance includes neither file contents nor a prescribed answer and never changes the persisted tool result.
+4. A missing receipt keeps its reconciliation requirement. Stopping cancels the attempt. Steering starts a fresh decision. Without an explicit terminal fallback, ordinary recovery applies.
+
+The `--conditional` comparison schedules 64 primary and 16 unsupported assignments. Each of the four arms receives the same two wordings in both orders. Compare `proposed` on the provider wire, `authored` after host validation, `eligible`, `guardPassed`, `executed`, `confirmed` and `certified`. The historical `abstentions` field counts any offer without execution. Use `actorAbstentions` for an observed offer with no submitted control, no malformed reply and no refusal. A refusal after a verified missing read distinguishes a read, listing, multiple calls or another operation. It records an attempted response and its cost, never a completed effect. The observer rejects early disclosure of private answers or undiscovered filenames. Keep the public fallback in the unchanged user request.
 
 ## Sustained qualification pilot
 

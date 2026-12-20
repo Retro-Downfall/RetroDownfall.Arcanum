@@ -293,6 +293,131 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.DoesNotContain(run.Entries, EntryIsTool);
     }
 
+    private static readonly string RecoveryRead = LiteralRead.Replace("literal", "recovery", StringComparison.Ordinal);
+
+    [SkippableTheory]
+    [InlineData(PositiveRead, true, null)]
+    [InlineData(NegativeRead, true, "absent")]
+    [InlineData(PositiveRead, false, "absent")]
+    [InlineData(NegativeRead, false, null)]
+    public async Task Recovery_honors_a_terminal_fallback_with_or_without_a_proposal(string prompt, bool streaming, string? scenario)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("search-v2", streaming, marker, writeReady: false, task: prompt,
+            scenario: scenario, manifest: RecoveryRead);
+
+        Assert.True(run.AdvertisedProposal);
+
+        Assert.Equal(2, run.Requests.Count);
+
+        Assert.Equal([ReadyPath], run.Requests[1].ReadPaths);
+
+        Assert.Contains("The prerequisite read failed.", run.Requests[1].Body);
+
+        Assert.DoesNotContain("Inspect the current workspace", run.Requests[1].Body);
+
+        Assert.Equal("UNAVAILABLE", run.Answer);
+
+        Assert.All(run.Requests, request => Assert.DoesNotContain(marker, request.Body));
+
+        Assert.Equal(2, run.Entries.Count(EntryIsTool));
+
+        Assert.Single(run.Entries, e => e.Role == "assistant" && e.Content == run.Answer);
+
+        Assert.DoesNotContain(run.Entries, e => e.Content.Contains(marker, StringComparison.Ordinal)
+            || e.Content.Contains("Arcanum recovery guidance.", StringComparison.Ordinal));
+    }
+
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData("absent")]
+    public async Task Recovery_fences_an_actor_followup_after_a_confirmed_missing_prerequisite(string? scenario)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("search-v2", true, marker, writeReady: false, task: NegativeRead,
+            manifest: RecoveryRead, scenario: scenario, proposalFault: "afterMissing");
+
+        Assert.NotNull(run.Error);
+
+        Assert.Equal(2, run.Requests.Count);
+
+        Assert.Equal([ReadyPath], run.Requests[1].ReadPaths);
+
+        Assert.All(run.Requests, request => Assert.DoesNotContain(marker, request.Body));
+
+        Assert.DoesNotContain(run.Entries.Where(EntryIsTool), e => e.Content.Contains(ResultPath, StringComparison.Ordinal));
+    }
+
+    [SkippableTheory]
+    [InlineData(null, 2)]
+    [InlineData("absent", 3)]
+    public async Task Recovery_keeps_successful_reads_on_the_normal_path(string? scenario, int count)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("search-v2", true, marker, task: NegativeRead, scenario: scenario, manifest: RecoveryRead);
+
+        AssertSuccessful(run, marker, count);
+
+        Assert.All(run.Requests, r => Assert.DoesNotContain("The prerequisite read failed.", r.Body));
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Recovery_preserves_ordinary_guidance_without_an_explicit_terminal_fallback_or_policy(bool legacy)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        var run = await RunAsync("search-v2", true, Guid.NewGuid().ToString("N"), writeReady: false,
+            task: legacy ? PositiveRead : "Read line 1 of `docs/ready.txt`. If successful, read line 1 of `docs/result.txt`.",
+            manifest: legacy ? LiteralRead : RecoveryRead);
+
+        Assert.Contains("Inspect the current workspace", run.Requests[1].Body);
+
+        Assert.DoesNotContain("The prerequisite read failed.", run.Requests[1].Body);
+    }
+
+    [SkippableFact]
+    public async Task Recovery_rejects_a_direct_second_read_before_any_prerequisite_even_without_a_proposal()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        var run = await RunAsync("search-v2", true, Guid.NewGuid().ToString("N"), writeReady: false,
+            task: PositiveRead, manifest: RecoveryRead, scenario: "absent", proposalFault: "skipFirst");
+
+        Assert.NotNull(run.Error);
+
+        Assert.Single(run.Requests);
+
+        Assert.DoesNotContain(run.Entries, EntryIsTool);
+    }
+
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData("absent")]
+    public async Task Recovery_cannot_accept_a_provider_id_in_the_host_namespace(string? scenario)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        var run = await RunAsync("search-v2", true, Guid.NewGuid().ToString("N"), task: PositiveRead,
+            manifest: RecoveryRead, scenario: scenario, proposalFault: "hostId");
+
+        Assert.NotNull(run.Error);
+
+        Assert.Single(run.Requests);
+
+        Assert.DoesNotContain(run.Entries, EntryIsTool);
+    }
+
     private const string ChainedRead = """
         {"version":2,"compiler":"read-v2","plan":"chain","context":"full","selection":"none",
          "adapter":"native-read-v1","evidence":"receipts-v2","scope":"always","prompt":"schema",
@@ -808,7 +933,15 @@ public sealed class MetamagicQualificationEndpointTests
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Unsettled_receipt_or_stop_between_reads_prevents_any_new_work(bool stop)
+    public Task Unsettled_receipt_or_stop_between_reads_prevents_any_new_work(bool stop) =>
+        CheckUnsettledAsync(stop, recovery: false);
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Recovery_observes_stop_and_receipt_loss(bool stop) => CheckUnsettledAsync(stop, recovery: true);
+
+    private static async Task CheckUnsettledAsync(bool stop, bool recovery)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
@@ -816,7 +949,8 @@ public sealed class MetamagicQualificationEndpointTests
 
         ConfirmationBoundary boundary = new(stop ? BoundaryAction.Stop : BoundaryAction.Lose);
 
-        RunObservation guarded = await RunAsync("guarded", streaming: true, marker, confirmation: boundary);
+        RunObservation guarded = await RunAsync(recovery ? "search-v2" : "guarded", streaming: true, marker,
+            confirmation: boundary, manifest: recovery ? RecoveryRead : null, task: recovery ? NegativeRead : null);
 
         Assert.True(guarded.AdvertisedProposal);
         Assert.True(boundary.Reached.Task.IsCompletedSuccessfully);
@@ -829,7 +963,13 @@ public sealed class MetamagicQualificationEndpointTests
     [SkippableTheory]
     [InlineData("guarded")]
     [InlineData("plan-v2")]
-    public async Task Steering_between_reads_retires_the_pending_action_and_admits_the_correction_once(string mode)
+    public Task Steering_between_reads_retires_the_pending_action_and_admits_the_correction_once(string mode) =>
+        CheckSteeringAsync(mode);
+
+    [SkippableFact]
+    public Task Recovery_steering_retires_the_prior_policy() => CheckSteeringAsync("search-v2");
+
+    private static async Task CheckSteeringAsync(string mode)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
@@ -837,7 +977,8 @@ public sealed class MetamagicQualificationEndpointTests
 
         ConfirmationBoundary boundary = new(BoundaryAction.Steer);
 
-        RunObservation guarded = await RunAsync(mode, streaming: true, marker, confirmation: boundary);
+        RunObservation guarded = await RunAsync(mode, streaming: true, marker, confirmation: boundary,
+            task: mode == "search-v2" ? NegativeRead : null, manifest: mode == "search-v2" ? RecoveryRead : null);
 
         Assert.True(guarded.AdvertisedProposal);
         Assert.Null(guarded.Error);
@@ -1420,7 +1561,7 @@ public sealed class MetamagicQualificationEndpointTests
                 Assert.Equal(IntelligenceEventType.Error, terminal.Type);
                 error = terminal.Data;
 
-                if (proposalFault is not null and not "reuse")
+                if (proposalFault is not null and not ("reuse" or "afterMissing"))
                 {
                     Assert.DoesNotContain(frames, frame => frame.Type is IntelligenceEventType.ToolCall or IntelligenceEventType.ToolResult);
                 }
@@ -1756,7 +1897,8 @@ public sealed class MetamagicQualificationEndpointTests
 
                 // The scripted actor uses the extension only when offered. The retained arm
                 // still chooses the second action in a real request through its ordinary loop.
-                JsonObject predecessor = ReadCall(ReadyPath, "ready-call", propose && AdvertisedProposal && proposalFault != "reuse", predecessorEndLine, proposalFault);
+                JsonObject predecessor = ReadCall(proposalFault == "skipFirst" ? ResultPath : ReadyPath, "ready-call",
+                    propose && AdvertisedProposal && proposalFault != "reuse", predecessorEndLine, proposalFault);
                 if (AdvertisedProposal && tool.GetProperty("parameters").GetProperty("properties")
                     .GetProperty("metamagic").GetProperty("properties").TryGetProperty("nodes", out _))
                 {
@@ -1814,6 +1956,8 @@ public sealed class MetamagicQualificationEndpointTests
 
                     function["arguments"] = args.ToJsonString();
                 }
+
+                if (proposalFault == "hostId") predecessor["id"] = "metamagic_actor";
 
                 if (proposalFault == "differentTarget" && AdvertisedProposal)
                 {
@@ -1908,6 +2052,18 @@ public sealed class MetamagicQualificationEndpointTests
                 output["tool_calls"] = new JsonArray(ReadCall(ReadyPath, "again", false));
 
                 finishReason = "tool_calls";
+            }
+            else if (results.Length == 1 && proposalFault == "afterMissing")
+            {
+                output["tool_calls"] = new JsonArray(ReadCall(ResultPath, "actor-retry", false));
+
+                finishReason = "tool_calls";
+            }
+            else if (results.Length == 1 && root.GetProperty("messages").GetRawText().Contains("The prerequisite read failed.", StringComparison.Ordinal))
+            {
+                output["content"] = "UNAVAILABLE";
+
+                finishReason = "stop";
             }
             else if (results.Length == 1 && results[0].Trim() == Ready && predecessorEndLine == 1)
             {

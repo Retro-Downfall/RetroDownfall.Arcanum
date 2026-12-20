@@ -262,6 +262,22 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
     private bool _conditionalRetired;
 
+    internal bool RequiresPrerequisite => LiteralPair is { HasFallback: true } && _harness.Manifest?.Prompt == "recovery";
+
+    internal bool ConfirmedPrerequisite(ToolExecutionPipeline.ConfirmedNativeRead? receipt) =>
+        LiteralPair is { } pair && receipt is not null && receipt.ReceiptId != Guid.Empty
+        && receipt.Evidence.Input.RelativePath == pair.First.RelativePath
+        && receipt.Evidence.StartLine == pair.First.StartLine && receipt.Evidence.EndLine == pair.First.EndLine;
+
+    // Disclosure and reconciliation still run through the Wizard's normal failure path.
+    // A completed, native lookup is the only evidence for this specific advice.
+    internal bool ShouldStopAfterMissing(ToolExecutionPipeline.ProcessedToolCall call, TurnFailureEvidence? failure) =>
+        RequiresPrerequisite && _batch is { Round: 0 }
+        && call is { ToolName: Read, Denied: false, ToolOutcome.Code: ToolOutcomeCode.NotFound, NativeRead: null }
+        && failure is { ToolName: Read, ToolRound: 0, ToolIndex: 0, Phase: TurnFailurePhase.ToolExecution,
+            Effect: TurnEffectState.Completed, NextAction: TurnRecoveryAction.InspectWorkspace }
+        && bindingCurrent?.Invoke() == true;
+
     internal bool RetireDeclaration => _conditionalRetired || PlanBudgetSpent || (History is not null && _issued);
 
     internal bool PlanBudgetSpent => _authors >= MaxAuthors || _plannedReads > MaxPlannedReads - 2;
@@ -649,7 +665,12 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     {
         for (int i = 0; i < calls.Count; i++)
         {
-            if (calls[i].CallId is { Length: > 0 } id && !selection.Reserve(id)) return Invalid(i);
+            string id = calls[i].CallId;
+
+            if (_harness.Manifest?.Scope == "reads" && (string.IsNullOrWhiteSpace(id)
+                || id.StartsWith("metamagic_", StringComparison.Ordinal))) return Invalid(i);
+
+            if (!string.IsNullOrEmpty(id) && !selection.Reserve(id)) return Invalid(i);
         }
 
         if (_remainingReads is not null) return DecodeIndependent(calls, updates);
@@ -659,7 +680,18 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         int index = calls.FindIndex(call => call.Arguments?.Keys.Any(key =>
             string.Equals(key, Control, StringComparison.OrdinalIgnoreCase)) == true);
 
-        if (index < 0) return Result<Proposal?>.Success(null);
+        if (index < 0)
+        {
+            if (round == 0 && RequiresPrerequisite && LiteralPair is { } pair)
+            {
+                if (calls.Count != 1 || !TryDecodeLiteral(calls, updates, 0, out var first) || !first.Matches(pair.First))
+                    return Invalid(0);
+
+                calls[0] = first.CreateCall(calls[0].CallId);
+            }
+
+            return Result<Proposal?>.Success(null);
+        }
 
         if (_conditionalRetired) return Invalid(index);
 
@@ -791,33 +823,38 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         for (int index = 0; index < calls.Count; index++)
         {
-            var call = calls[index];
+            if (!TryDecodeLiteral(calls, updates, index, out var read)
+                || !remaining.Remove(new(read.RelativePath, read.StartLine, read.EndLine))) return Invalid(index);
 
-            if (call.Name != Read || string.IsNullOrWhiteSpace(call.CallId)
-                || call.CallId.StartsWith("metamagic_", StringComparison.Ordinal)
-                || !TryReadWireArguments(call, updates, out var bytes, index, calls.Count)) return Invalid(index);
-
-            try
-            {
-                using var wire = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 2, AllowDuplicateProperties = false });
-
-                var args = wire.RootElement;
-
-                if (!HasFields(args, 3, "relativePath", "startLine", "endLine")
-                    || !ReadArguments.TryRead(args, out var read)
-                    || !remaining.Remove(new(read.RelativePath, read.StartLine, read.EndLine))) return Invalid(index);
-
-                calls[index] = read.CreateCall(call.CallId);
-            }
-            catch (Exception error) when (error is JsonException or InvalidOperationException)
-            {
-                return Invalid(index);
-            }
+            calls[index] = read.CreateCall(calls[index].CallId);
         }
 
         _remainingReads = remaining;
 
         return Result<Proposal?>.Success(null);
+    }
+
+    private static bool TryDecodeLiteral(List<FunctionCallContent> calls, IReadOnlyList<ChatResponseUpdate> updates,
+        int index, out ReadArguments read)
+    {
+        read = default;
+
+        var call = calls[index];
+
+        if (call.Name != Read || !TryReadWireArguments(call, updates, out var bytes, index, calls.Count)) return false;
+
+        try
+        {
+            using var wire = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 2, AllowDuplicateProperties = false });
+
+            var args = wire.RootElement;
+
+            return HasFields(args, 3, "relativePath", "startLine", "endLine") && ReadArguments.TryRead(args, out read);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     private static bool TryReadWireArguments(FunctionCallContent call, IReadOnlyList<ChatResponseUpdate> updates,

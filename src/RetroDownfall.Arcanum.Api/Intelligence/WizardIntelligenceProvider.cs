@@ -3668,6 +3668,10 @@ public sealed partial class WizardIntelligenceProvider(
 
                 int streamToolRoundCount = 0;
 
+                // A terminal condition belongs to this attempt even if provider drift or a
+                // context rebuild later retires the optional Metamagic policy.
+                bool answerOnly = false;
+
                 int hostToolRoundCount = 0;
 
                 MetamagicAttempt.Callback? scheduledAction = null;
@@ -4425,7 +4429,14 @@ public sealed partial class WizardIntelligenceProvider(
 
                         toolCalls = ToolExecutionPipeline.CollectActionableFunctionCalls(combinedRound);
 
-                        Result toolCallAdmission = ToolExecutionPipeline.ValidateProviderToolCalls(toolCalls);
+                        Result toolCallAdmission = answerOnly && toolCalls.Count != 0
+                            ? Result.Failure(new Error(ErrorCodes.Hub.ProviderToolCallInvalid,
+                                "The requested prerequisite was not confirmed. Only a final answer is allowed.")
+                            {
+                                FailureEvidence = new(TurnFailurePhase.ToolPrecondition, TurnEffectState.NotDispatched,
+                                    TurnRecoveryAction.InspectSession, 0),
+                            })
+                            : ToolExecutionPipeline.ValidateProviderToolCalls(toolCalls);
 
                         if (toolCallAdmission.IsFailure)
                         {
@@ -4537,6 +4548,8 @@ public sealed partial class WizardIntelligenceProvider(
                     int externalOperationErrors = 0;
 
                     bool roundCompletedSuccessfully = true;
+
+                    bool terminalReadFailure = false;
 
                     ToolExecutionPipeline.ConfirmedNativeRead? confirmedRead = null;
 
@@ -4734,7 +4747,8 @@ public sealed partial class WizardIntelligenceProvider(
                                             Ancestors = hostAction.Ancestors,
                                         }
                                         : deferredAction is MetamagicAttempt.ReadDecision or MetamagicAttempt.AuthoredPlan
-                                            || (metamagic?.History is not null && invokeFcc.Name == "read_file")
+                                            || (invokeFcc.Name == "read_file"
+                                                && (metamagic?.History is not null || (streamToolRoundCount == 1 && metamagic?.RequiresPrerequisite == true)))
                                             ? new NativeReadFileObservation() : null;
 
                                     streamTurnContext.CheckObservation = metamagic?.Observe(invokeFcc, deferredAction, hostAction);
@@ -4845,6 +4859,9 @@ public sealed partial class WizardIntelligenceProvider(
                                     : TurnFailureEvidence.FromToolOutcome(processed.ToolOutcome, processed.ToolName, streamToolRoundCount - 1, toolCallIndex);
 
                                 if (toolFailure is not null) (roundFailures ??= []).Add(toolFailure);
+
+                                terminalReadFailure = hostAction is null && toolCalls.Count == 1
+                                    && metamagic?.ShouldStopAfterMissing(processed, toolFailure) == true;
 
                                 roundCompletedSuccessfully &= !processed.Failed && !processed.Denied && toolFailure is null;
 
@@ -5053,6 +5070,9 @@ public sealed partial class WizardIntelligenceProvider(
                         break;
                     }
 
+                    if (streamToolRoundCount == 1 && metamagic?.RequiresPrerequisite == true)
+                        answerOnly = !roundCompletedSuccessfully || !metamagic.ConfirmedPrerequisite(confirmedRead);
+
                     bool offeredGuidance = strategyRecovery.Offer(
                         chatMessages,
                         firstToolExchangeMessage,
@@ -5064,7 +5084,8 @@ public sealed partial class WizardIntelligenceProvider(
                         externalOperationErrors == toolCalls.Count,
                         roundCompletedSuccessfully,
                         repeatedRound,
-                        covenantScope?.Protection is not null || covenantScope?.DerivedSensitivity?.Level is ContentSensitivity.CovenantDerived);
+                        covenantScope?.Protection is not null || covenantScope?.DerivedSensitivity?.Level is ContentSensitivity.CovenantDerived,
+                        terminalReadFailure);
 
                     if (hostAction is not null)
                     {

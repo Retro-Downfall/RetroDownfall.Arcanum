@@ -120,7 +120,8 @@ public sealed partial class WizardIntelligenceProvider
             bool externalOperationErrorsOnly,
             bool roundCompletedSuccessfully,
             bool repeated,
-            bool protectedContent)
+            bool protectedContent,
+            bool terminalReadFailure = false)
         {
             RemoveSystemGuidance(messages);
 
@@ -131,8 +132,10 @@ public sealed partial class WizardIntelligenceProvider
             if (protectedContent || progress.ReacquiredEvictedRound || (repeated && _offeredAlternative))
                 return false;
 
-            string? advice = observations?.Select(fact => AdviseFailure(fact, options, progress, readableCheckOutputs, repeated))
-                .FirstOrDefault(static guidance => guidance is not null);
+            string? advice = terminalReadFailure
+                ? "Do not request another tool. Give the user's requested failure response now in the requested format."
+                : observations?.Select(fact => AdviseFailure(fact, options, progress, readableCheckOutputs, repeated))
+                    .FirstOrDefault(static guidance => guidance is not null);
 
             if (repeated && advice is null
                 && round.Any(entry => IsWorkspaceTool(entry.ToolName) && IsNativeObservation(options, entry.ToolName)))
@@ -146,9 +149,11 @@ public sealed partial class WizardIntelligenceProvider
                     advice = "Continue the task with the evidence already available. If you need more information, inspect a different path or range, or refine your search.";
             }
 
-            string prefix = repeated
-                ? "Arcanum recovery guidance. The workspace evidence returned unchanged."
-                : "Arcanum recovery guidance. Use the current observation to revise the next action.";
+            string prefix = terminalReadFailure
+                ? "Arcanum recovery guidance. The prerequisite read failed."
+                : repeated
+                    ? "Arcanum recovery guidance. The workspace evidence returned unchanged."
+                    : "Arcanum recovery guidance. Use the current observation to revise the next action.";
 
             if (repeated && advice is null
                 && round.All(entry => ToolExecutionPipeline.ResolveRegisteredFunction(options, entry.ToolName) is ArcanumReadUrlTool))

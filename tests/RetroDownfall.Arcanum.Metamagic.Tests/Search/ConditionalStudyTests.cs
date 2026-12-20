@@ -9,6 +9,25 @@ public sealed class ConditionalStudyTests
     private static readonly string Environment = Wire.Hash("qualification");
 
     [Fact]
+    public void Recovery_policy_uses_a_distinct_revision_and_preserves_the_literal_control()
+    {
+        JsonObject original = [];
+
+        SustainedStudy.BindConditional(original, "literal");
+
+        JsonObject current = [];
+
+        SustainedStudy.BindConditional(current);
+
+        Assert.Equal("recovery", current["prompt"]!.ToString());
+
+        Assert.True(JsonNode.DeepEquals(current["revisions"]!["baseline"], original["revisions"]!["baseline"]));
+
+        foreach (string arm in new[] { "combined", "noExecution" })
+            Assert.NotEqual(original["revisions"]![arm]!.ToString(), current["revisions"]![arm]!.ToString());
+    }
+
+    [Fact]
     public void Freeze_both_orders_and_wordings_and_separate_negative_controls()
     {
         var original = SustainedStudy.Create(Seed, Environment);

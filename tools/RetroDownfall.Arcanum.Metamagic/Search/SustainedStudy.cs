@@ -30,7 +30,7 @@ internal sealed class SustainedStudy
 
     private const string NegativeBlock = "conditionalNegative";
 
-    internal const string ConditionalPrompt = "literal";
+    internal const string ConditionalPrompt = "recovery";
 
     private static readonly string[] ConditionalArms = ["ordinary", "baseline", "noExecution", "combined"];
 
