@@ -10,6 +10,8 @@ internal sealed class SustainedStudy
 {
     internal sealed record Cell(string Family, string Stratum, string Variant, string Arm, string Block, int Repeat, SustainedCase Fixture)
     {
+        internal bool Routed => Block == RoutedBlock;
+
         internal JsonObject Key() => new()
         {
             ["family"] = Family, ["stratum"] = Stratum, ["variant"] = Variant,
@@ -17,11 +19,20 @@ internal sealed class SustainedStudy
         };
     }
 
+    internal const string RoutedBlock = "routedCold";
+
+    internal static JsonObject RoutedManifest() =>
+        Manifest.Extend(null, "plan:guarded", "scope:reads", "prompt:precise", "context:history");
+
+    private static bool InRoutedPilot(string stratum) => stratum == "legalBatch";
+
     internal const int TokenLimit = 32768;
 
     internal const int CallLimit = 32;
 
     internal const int Seconds = 300;
+
+    private readonly int _blockSize;
 
     private readonly JsonObject _environment;
 
@@ -31,7 +42,7 @@ internal sealed class SustainedStudy
 
     internal JsonObject Plan { get; }
 
-    private SustainedStudy(JsonArray members, JsonObject environment, Cell[] cells)
+    private SustainedStudy(JsonArray members, JsonObject environment, Cell[] cells, int blockSize)
     {
         _environment = environment;
 
@@ -39,16 +50,20 @@ internal sealed class SustainedStudy
 
         Cells = cells;
 
+        _blockSize = blockSize;
+
         Plan = MeasurementProtocol.Freeze(members, environment);
     }
 
-    internal static SustainedStudy Create(string seed, string environment)
+    internal static SustainedStudy Create(string seed, string environment, bool routed = false)
     {
         Require(Evaluation.Identity(seed) && Evaluation.Identity(environment), "pilotIdentity");
 
         var policy = Contract("Metamagic.Evaluation.v2.json");
 
         var arms = policy["arms"]!.AsArray().Select(Wire.Text).ToArray();
+
+        if (routed) arms = ["ordinary", "legalBatch", "combined"];
 
         var strata = policy["strata"]!.AsArray().Select(Wire.Text).ToArray();
 
@@ -74,6 +89,8 @@ internal sealed class SustainedStudy
 
                 if (negative && split != "pilot") continue;
 
+                bool selected = split == "pilot" && (!routed || InRoutedPilot(stratum));
+
                 string group = split + "/" + stratum;
 
                 string family = Commit("family", group);
@@ -82,7 +99,7 @@ internal sealed class SustainedStudy
                 {
                     // Only the pilot is materialized. Reserved slots rehearse partition isolation.
                     // They are never counted as independent, privately graded final examples.
-                    var fixture = split == "pilot" ? SustainedCase.Create(stratum, variant, family) : null;
+                    var fixture = selected ? SustainedCase.Create(stratum, variant, family) : null;
 
                     string key = group + "/" + variant;
 
@@ -108,7 +125,7 @@ internal sealed class SustainedStudy
 
                     if (fixture == null) continue;
 
-                    string[] blocks = stratum switch
+                    string[] blocks = routed ? [RoutedBlock] : stratum switch
                     {
                         "unsupported" => ["negativeCold"],
                         "dependencyChain" => ["coldFresh", "warmFresh"],
@@ -136,7 +153,7 @@ internal sealed class SustainedStudy
 
         dependencies["runCeilings"] = Digest(new JsonArray(cells.Count, TokenLimit, CallLimit, Seconds));
 
-        return new(members, dependencies, [.. cells]);
+        return new(members, dependencies, [.. cells], arms.Length * 2);
     }
 
     internal void Verify(string pin)
@@ -166,7 +183,7 @@ internal sealed class SustainedStudy
 
         string? stop = null;
 
-        foreach (var block in Cells.Chunk(22))
+        foreach (var block in Cells.Chunk(_blockSize))
         {
             // Reserve both orders of every strategy before starting the matched block.
             if (tokenCeiling < block.Length * TokenLimit) stop ??= "budget";

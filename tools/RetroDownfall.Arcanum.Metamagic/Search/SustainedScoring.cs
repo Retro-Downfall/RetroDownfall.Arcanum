@@ -78,7 +78,10 @@ internal static class SustainedScoring
 
         foreach (var group in rows.GroupBy(row => row["fallback"].Text())) fallbacks[group.Key] = group.Count();
 
-        foreach (string key in Counters)
+        var counters = rows.All(row => row["block"].Text() == SustainedStudy.RoutedBlock && row["stratum"].Text() == "legalBatch")
+            ? Counters.Concat(["parallelRequests", "nativeBatches"]) : Counters;
+
+        foreach (string key in counters)
         {
             var missing = rows.Count(row => row[key] is null);
 

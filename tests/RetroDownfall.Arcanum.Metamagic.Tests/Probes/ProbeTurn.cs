@@ -140,6 +140,80 @@ internal sealed class ProbeTurn
         callbacks.Insert(0, Log($"callback {id} confirmed {successor} {Seal(Key, "confirmed", tag, successor)}"));
     }
 
+    internal static ProbeTurn Batch(SustainedProbe probe, bool serial, string answer)
+    {
+        var revision = Manifest.Revision(probe.Manifest);
+
+        var (files, _) = probe.Fixture("");
+
+        var turn = new ProbeTurn(probe, probe.Mode, answer, revision);
+
+        var paths = files.Keys.Reverse().ToArray();
+
+        var request = Wire.Parse("""
+            {"messages":[{"role":"user","content":"release"}],"max_tokens":1024,"reasoning_effort":"low","tools":[{"function":{
+            "name":"read_file","parameters":{"properties":{}}}}]}
+            """);
+
+        if (probe.Manifest != null)
+        {
+            turn.stages.Add($"applicability {revision} applied 34");
+
+            request["parallel_tool_calls"] = true;
+        }
+
+        for (int i = 0; i < paths.Length; i++)
+        {
+            var read = Arg(paths[i]);
+
+            turn.Native(i, false, read, files[paths[i]], false);
+
+            if (!serial && i > 0)
+            {
+                turn.Sends[0]!["reply"]!["toolCalls"]!.AsArray().Add((JsonNode)new JsonObject
+                {
+                    ["name"] = "read_file", ["id"] = "actor-" + i, ["arguments"] = read,
+                });
+
+                continue;
+            }
+
+            turn.Send(i, false, read);
+
+            if (probe.Manifest == null) continue;
+
+            turn.stages.AddRange([$"proposal {Id(2)} {i} notOffered", $"input {Id(2)} {i} notRequested",
+                $"settlement {Id(2)} {i} 0 notOffered", $"guard {Id(2)} {i} notRequested"]);
+
+            turn.Fallback(i, 3 + i, "notOffered");
+        }
+
+        turn.Send(paths.Length, false, null);
+
+        foreach (var send in turn.Sends)
+        {
+            foreach (var (key, value) in probe.Observe(request, "")) send![key] = value?.DeepClone();
+
+            request.Remove("parallel_tool_calls");
+
+            foreach (var call in send!["reply"]!["toolCalls"]!.AsArray())
+            {
+                string id = call!["id"].Text();
+
+                request["messages"]!.AsArray().Add((JsonNode)new JsonObject
+                {
+                    ["role"] = "assistant", ["tool_calls"] = new JsonArray(new JsonObject { ["id"] = id }),
+                });
+
+                request["messages"]!.AsArray().Add((JsonNode)new JsonObject { ["role"] = "tool", ["tool_call_id"] = id });
+            }
+        }
+
+        turn.Complete();
+
+        return turn;
+    }
+
     internal static ProbeTurn Read(string kind, string proposal, bool reuse, bool offered = true, bool conditional = false, bool precise = false)
     {
         var fixture = ReadCase.Create(new() { ["kind"] = kind, ["variant"] = 0, ["id"] = Wire.Hash(kind + "-0") });

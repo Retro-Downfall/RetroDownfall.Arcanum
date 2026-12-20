@@ -93,7 +93,7 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
                     next = next with { Context = value };
                     break;
 
-                case ("scope", "always" or "knownPair") when value != Scope:
+                case ("scope", "always" or "knownPair" or "reads") when value != Scope:
                     next = next with { Scope = value };
                     break;
 
@@ -107,7 +107,9 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         }
 
         // The conditional template describes exactly one literal successor. It cannot describe a v2 plan.
-        if (next.Prompt is "conditional" or "precise" && (next.Scope != "knownPair" || next.Plan is not ("guarded" or "retained"))) return null;
+        if (next.Scope == "reads" && next.Prompt != "precise") return null;
+
+        if (next.Prompt is "conditional" or "precise" && (next.Scope is not ("knownPair" or "reads") || next.Plan is not ("guarded" or "retained"))) return null;
 
         return next;
     }
@@ -141,9 +143,11 @@ internal sealed partial class MetamagicHarness
     }
 
     // This lexical prefilter can withhold a declaration. It never authorizes a read.
-    internal bool AppliesTo(string prompt)
+    internal bool AppliesTo(string prompt, bool allowBatch = true)
     {
-        if (Manifest is not { Scope: "knownPair" }) return true;
+        if (Manifest is not { Scope: "knownPair" or "reads" }) return true;
+
+        if (allowBatch && !IndependentReads(prompt).IsEmpty) return true;
 
         if (prompt is not { Length: > 0 and <= 4096 } || !Ascii.IsValid(prompt)) return false;
 

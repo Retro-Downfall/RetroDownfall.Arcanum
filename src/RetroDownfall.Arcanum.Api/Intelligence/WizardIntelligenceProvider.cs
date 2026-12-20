@@ -3536,7 +3536,7 @@ public sealed partial class WizardIntelligenceProvider(
                 }
 
                 MetamagicAttempt? metamagic = MetamagicAttempt.TryCreate(
-                    workAttempt?.Work.ForAttempt(request), lease, streamChatOptions, streamTurnContext,
+                    workAttempt?.Work.ForAttempt(request), lease, streamChatOptions, streamTurnContext, request,
                     workAttempt is not null && !request.ForwardClientTools && streamActiveSpell is null
                         && (covenantScope is null or { Protection: null, HistoryTainted: false, DerivedSensitivity: null })
                         && memoryDelegation is null

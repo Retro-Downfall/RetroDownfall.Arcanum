@@ -59,6 +59,11 @@ internal static class SustainedCommand
 
         var rows = report["rows"]!.AsArray();
 
+        bool routed = report["environment"]?["study"]?.ToString() == SustainedStudy.RoutedBlock;
+
+        Require(rows.All(row => (row!["block"].Text() == SustainedStudy.RoutedBlock) == routed)
+            && (!routed || Evaluation.Identity(report["environment"]!["revision"])), "pilotScope");
+
         var score = SustainedScoring.Report(rows, 0);
 
         Require(Digest(score) == report["scoreDigest"].Text() && !report["plan"]!["meetsFamilyFloor"].Flag(), "pilotReplay");
@@ -67,7 +72,8 @@ internal static class SustainedCommand
 
         return new()
         {
-            ["mode"] = "livePilot", ["outcome"] = "noSelection", ["eligible"] = false,
+            ["mode"] = routed ? "routedPilot" : "livePilot",
+            ["outcome"] = "noSelection", ["eligible"] = false,
             ["disposition"] = done == rows.Count && rows.All(row => row!["calls"].Positive() && row["tokens"] != null
                 && !row["breach"].Yes() && !row["late"].Yes() && row["outcome"].Text() != "inconclusive"
                 && row["calls"].Number() <= SustainedStudy.CallLimit && row["tokens"].Number() <= SustainedStudy.TokenLimit) ? "complete" : "incomplete",
@@ -115,6 +121,8 @@ internal static class SustainedCommand
 
         Require(hardware.ExitCode == 0 && machine.Length > 0, "hardware");
 
+        bool routed = options.Has("routed");
+
         JsonObject EnvironmentIdentity() => new()
         {
             ["apphost"] = Transport.BinaryDigest(executable), ["model"] = digest, ["modelTag"] = Hash(model),
@@ -124,13 +132,24 @@ internal static class SustainedCommand
             ["context"] = 32768, ["outputBudget"] = 1024, ["reasoning"] = "low", ["temperature"] = 0, ["seed"] = 452,
         };
 
-        var frozen = EnvironmentIdentity();
+        var identity = EnvironmentIdentity();
+
+        string dependencies = Digest(identity);
+
+        var frozen = identity.Copy();
+
+        if (routed)
+        {
+            frozen["study"] = SustainedStudy.RoutedBlock;
+
+            frozen["revision"] = Manifest.Revision(SustainedStudy.RoutedManifest());
+        }
 
         string invocation = Digest(frozen);
 
         var saved = Receipt.Execute(state, invocation, fence =>
         {
-            var study = SustainedStudy.Create(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)), invocation);
+            var study = SustainedStudy.Create(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)), invocation, routed);
 
             string pin = MeasurementProtocol.Digest(study.Plan);
 
@@ -144,7 +163,7 @@ internal static class SustainedCommand
             {
                 token.ThrowIfCancellationRequested();
 
-                Require(fence() && Digest(EnvironmentIdentity()) == invocation, "dependencyChanged");
+                Require(fence() && Digest(EnvironmentIdentity()) == dependencies, "dependencyChanged");
 
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
 
@@ -178,7 +197,7 @@ internal static class SustainedCommand
 
             var rows = study.Observe(Observe, checked((long)study.Cells.Length * SustainedStudy.TokenLimit));
 
-            Require(fence() && Digest(EnvironmentIdentity()) == invocation, "dependencyChanged");
+            Require(fence() && Digest(EnvironmentIdentity()) == dependencies, "dependencyChanged");
 
             study.Verify(pin);
 

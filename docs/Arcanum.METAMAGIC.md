@@ -832,6 +832,7 @@ Use [the generation controller](../tools/RetroDownfall.Arcanum.Metamagic/Search/
 | `prompt:precise` | Offer the same first-call template. On later requests, use the native schema with a short reminder in the provider's read tool description to follow the requested output format. Apply the same scope restrictions and charge every byte. |
 | `context:full`, `context:history`, `context:recent` | Keep the ordinary context or select a bounded read history policy. A reference cannot satisfy a guard. |
 | `scope:always`, `scope:knownPair` | Offer the revision to every eligible request or restrict the declaration to likely conditional read pairs. |
+| `scope:reads` | Route an explicit list of independent reads to the native multi-call path. Keep a known conditional pair on its guarded or retained path. |
 
 Each generation starts with the exact parent digest. The first starts at ordinary Wizard and must set a plan. Apply one to four ordered edits, at most once per axis. Keep at most four generations. Reject unknown fields, unchanged edits, cycles, stale parents and any attempt to change adapters, permissions, admission, graders or model weights. Switching to retained removes the callback path in reverse dependency order. Core validates the resulting nodes and edges before use. The revision digest covers the effective policies and compiled graph. The patch digest also binds the ordered lineage.
 
@@ -914,6 +915,16 @@ No resumable prompt, answer, raw proposal, credential or protected checkpoint is
 ```sh
 "$MM" erase --state "$out/model"
 ```
+
+## Native read batching
+
+Command Center shows the Mage’s reply. The Wizard handles the same Session turn through `WizardIntelligenceProvider` for buffered and streaming clients. An eligible, selected `scope:reads` revision can ask the model to send several independent reads in one response. This permission is local to the request. The ordinary graph, older scoped revisions and user prompt stay unchanged.
+
+For example, ``Read line 1 of `src/Version.cs` and line 2 of `src/Release.cs`.`` supplies both ranges up front. The [scope check](../src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicHarness.Reads.cs) recognizes complete lists of two to eight distinct, simple relative filenames in backticks with explicit line numbers or ranges. Conditional reads, inferred targets and ambiguous instructions do not qualify as independent. A recognized conditional pair still needs an authored proposal and a matching receipt. Other requests keep ordinary behavior.
+
+The host sets `ChatOptions.AllowMultipleToolCalls` on a clone for the first provider request only. It leaves out the deferred-action declaration. The original registered tools remain authoritative. Before executing anything, validate the entire reply against outstanding literal paths and ranges, unique call IDs and exact wire arguments. Reject mixed tools, duplicates and unknown members. The actor can choose one read at a time or reorder independent reads. Each accepted call goes through the usual authorization, execution, progress, receipt and Session machinery in provider order. A batch saves a round trip only when the provider actually groups calls. It never earns a callback certificate.
+
+Use `sustain --live --routed` with the [pilot arguments](#sustained-qualification-pilot) and a fresh state directory. The independent-read block compares a strict serial observer, a batch-permitting native control and the selected route. All receive the same request preference. Count refused multi-call replies against the serial control. Compare the routed policy with the permissive control to distinguish a provider’s existing ability to batch from a benefit due to routing. Inspect the physical request option, grouped calls, IDs, persisted results and task grade separately.
 
 ## Sustained qualification pilot
 

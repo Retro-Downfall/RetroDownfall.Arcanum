@@ -27,7 +27,7 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
     {
         MetamagicSelection? selected = pinned ?? MetamagicSelection.Capture(configuration, request);
 
-        selected = Applicable(selected, request.Prompt);
+        selected = Applicable(selected, request);
 
         lock (_gate)
         {
@@ -41,13 +41,13 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
         }
     }
 
-    private MetamagicSelection? Applicable(MetamagicSelection? selected, string prompt)
+    private MetamagicSelection? Applicable(MetamagicSelection? selected, PingRequest request)
     {
         if (selected?.Harness is { Manifest: not null } candidate)
         {
             long start = Stopwatch.GetTimestamp();
 
-            bool applies = candidate.AppliesTo(prompt);
+            bool applies = candidate.AppliesTo(request.Prompt, request.ParallelToolCalls != false);
 
             _logger.LogInformation("Metamagic applicability {Revision} {Outcome} {Microseconds}",
                 candidate.Digest, applies ? "applied" : "ordinary", (long)Stopwatch.GetElapsedTime(start).TotalMicroseconds);
@@ -115,8 +115,8 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
         // A correction can narrow the original admission. It cannot enable a policy on ordinary work.
         internal MetamagicSelection? ForAttempt(PingRequest current) =>
-            Metamagic?.Harness.Manifest is null || current.Prompt == InitialPrompt
-                ? Metamagic : owner.Applicable(Metamagic, current.Prompt);
+            Metamagic?.Harness.Manifest is null || (current.Prompt == InitialPrompt && current.ParallelToolCalls == Request.ParallelToolCalls)
+                ? Metamagic : owner.Applicable(Metamagic, current);
 
         private string _terminalState = "interrupted";
 

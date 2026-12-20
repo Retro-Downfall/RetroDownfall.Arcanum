@@ -6,7 +6,7 @@ namespace RetroDownfall.Arcanum.Metamagic;
 /// <summary>Read one chronological, single-attempt trace. Every stage and every fallback must have an owner.</summary>
 internal static class ReadStages
 {
-    internal static string? Validate(JsonObject raw, string? revision, bool offered, bool consumed, JsonObject diagnostic, bool firstOnly = false)
+    internal static string? Validate(JsonObject raw, string? revision, bool offered, bool consumed, JsonObject diagnostic, bool firstOnly = false, bool independent = false)
     {
         var lines = ProbeEvidence.Messages(raw["logs"]);
 
@@ -15,7 +15,7 @@ internal static class ReadStages
         if (revision == null) Wire.Require(routes.Length == 0, "ordinary");
         else
         {
-            Wire.Require(routes is [[_, _, _, _, _]] && routes[0][2] == revision && routes[0][3] == (offered ? "applied" : "ordinary")
+            Wire.Require(routes is [[_, _, _, _, _]] && routes[0][2] == revision && routes[0][3] == (offered || independent ? "applied" : "ordinary")
                 && routes[0][4].Length is >= 1 and <= 16 && routes[0][4].All(char.IsAsciiDigit), "applicability");
 
             diagnostic["applicabilityUs"] = long.Parse(routes[0][4], CultureInfo.InvariantCulture);
@@ -28,14 +28,22 @@ internal static class ReadStages
 
         int rounds = raw["hostEvents"]!.AsArray().Count(e => e!["type"]?.ToString() == "toolCall");
 
-        if (!offered || rounds == 0)
+        if (independent)
+        {
+            Wire.Require(!offered && !consumed && firstOnly, "batchProposal");
+
+            // Several native reads from one provider response settle as one round.
+            rounds = raw["physicalSends"]!.AsArray().Count(s => s!["reply"]?["toolCalls"] is JsonArray { Count: > 0 });
+        }
+
+        if ((!offered && !independent) || rounds == 0)
         {
             Wire.Require(stages.Length == 0 && callbacks.Length == 0 && !consumed, "ordinary");
 
             return null;
         }
 
-        Wire.Require(rounds <= 2 && stages.Length > 0 && stages[0].Length >= 3 && Transport.ValidId(stages[0][2]), "attempt");
+        Wire.Require(rounds <= (independent ? 3 : 2) && stages.Length > 0 && stages[0].Length >= 3 && Transport.ValidId(stages[0][2]), "attempt");
 
         string attempt = stages[0][2];
 
@@ -101,7 +109,7 @@ internal static class ReadStages
             {
                 proposal = Take(n, "proposal");
 
-                Wire.Require((proposal == "notOffered") == (firstOnly && n > 0), "declarationLifetime");
+                Wire.Require((proposal == "notOffered") == (independent || firstOnly && n > 0), "declarationLifetime");
 
                 Take(n, "input", proposal switch
                 {

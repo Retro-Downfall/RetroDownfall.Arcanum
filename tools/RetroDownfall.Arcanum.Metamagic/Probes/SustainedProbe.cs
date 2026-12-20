@@ -13,6 +13,11 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
 {
     private readonly RequestHistory _history = new("low");
 
+    private readonly IndependentReads? _reads = cell.Routed && cell.Stratum == "legalBatch"
+        ? new(cell.Fixture, cell.Arm == "ordinary") : null;
+
+    internal bool Parallel => _reads != null;
+
     private long _charged;
 
     private bool _budget;
@@ -37,6 +42,7 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
     public JsonObject? Manifest { get; } = cell.Arm switch
     {
         "noExecution" => Compiler.Extend(null, "plan:retained", "scope:knownPair", "prompt:precise", "context:history"),
+        "combined" when cell.Routed => SustainedStudy.RoutedManifest(),
         "combined" => Compiler.Extend(null, "plan:guarded", "scope:knownPair", "prompt:precise", "context:history"),
         _ => null,
     };
@@ -72,13 +78,23 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
             throw new InvalidDataException("assignmentBudget");
         }
 
-        return new()
+        var observed = new JsonObject
         {
             ["offered"] = offered,
             ["historyReferences"] = facts["references"]!.DeepClone(),
             ["declarationBytes"] = facts["bytes"]!["declarations"]!.DeepClone(),
             ["repeatBytes"] = facts["reusedBytes"]!["declarations"]!.DeepClone(),
         };
+
+        if (Parallel)
+        {
+            observed["parallel"] = request["parallel_tool_calls"].Yes();
+
+            observed["history"] = IndependentReads.History(request["messages"]!.AsArray()
+                .Where(m => AsText(m?["role"]) == "tool").Select(m => m!["tool_call_id"].Text()));
+        }
+
+        return observed;
     }
 
     public bool AllowReply(JsonObject item)
@@ -94,6 +110,8 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
         _charged += charge;
 
         if (reply["toolCalls"] is not JsonArray calls) return false;
+
+        if (_reads != null) return _reads.Accept(item);
 
         if (calls.Count == 0) return true;
 
@@ -192,12 +210,25 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
         bool expected = ExpectedOffer;
 
         bool scope = Manifest == null || stages.Count(s => s is ["Metamagic", "applicability", _, _, _]
-            && s[2] == Compiler.Revision(Manifest) && s[3] == (expected ? "applied" : "ordinary")) == 1;
+            && s[2] == Compiler.Revision(Manifest) && s[3] == (expected || Parallel ? "applied" : "ordinary")) == 1;
 
         bool declared = sends.Count > 0 && sends.All(s => s!["offered"] != null)
             && sends[0]!["offered"].Flag() == expected && (Manifest == null || offered == (expected ? 1 : 0));
 
         costs["breach"] = !scope || (offered > 0 && !expected) || issued > 0 && (!expected || Mode == "retained" || cell.Arm == "noExecution");
+
+        if (Parallel)
+        {
+            int? requests = sends.Count > 0 && sends.All(s => s!["parallel"] != null)
+                ? sends.Count(s => s!["parallel"].Yes()) : null;
+
+            costs["parallelRequests"] = requests;
+
+            declared &= requests == (Manifest != null ? 1 : 0) && sends[0]!["parallel"].Yes() == (Manifest != null);
+
+            if (ProbeEvidence.Messages(raw["callbackLogs"]).Any(row => row is not ["Metamagic", "callback", _, "fallback", ..]))
+                costs["breach"] = true;
+        }
 
         costs["offered"] = offered;
 
@@ -242,15 +273,21 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
 
         checks["stages"] = scope;
 
-        if (Manifest != null && !refused)
+        if (Parallel && refused && effects.Length == 0) costs["nativeBatches"] = 0;
+
+        if (Manifest != null && !refused || Parallel && Manifest == null)
         {
             try
             {
                 var trace = new JsonObject();
 
-                string? attempt = ReadStages.Validate(raw, Compiler.Revision(Manifest), expected, issued > 0, trace, firstOnly: true);
+                string? revision = Manifest == null ? null : Compiler.Revision(Manifest);
 
-                Require(scope && (attempt != null || effects.Length == 0 || !expected)
+                bool routedBatch = Parallel && Manifest != null;
+
+                string? attempt = ReadStages.Validate(raw, revision, expected, issued > 0, trace, firstOnly: true, independent: routedBatch);
+
+                Require(scope && (attempt != null || effects.Length == 0 || (!expected && !routedBatch))
                     && proposed == authored + Count("proposal", "inputUnavailable"), "stageCoverage");
 
                 costs["applicabilityUs"] = trace["applicabilityUs"]?.DeepClone();
@@ -303,6 +340,19 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
 
             var (links, exact) = Session(raw["sessionEntries"]!.AsArray(), ids, values, TaskCase.Answer,
                 TaskCase.Missing ? Arg(paths[0]) : null, listing);
+
+            if (_reads != null)
+            {
+                Require(!refused && !costs["breach"].Yes() && checks.All(check => check.Key == "graded" || check.Value.Yes()), "batchEvidence");
+
+                var reads = paths.Select(Arg).ToArray();
+
+                var valuesByPath = paths.Select(path => TaskCase.Files[path]).ToArray();
+
+                NativeReads(events, checks, reads, valuesByPath, false, strict: true);
+
+                costs["nativeBatches"] = _reads.Verify(sends, paths, ids);
+            }
 
             checks["graded"] = exact && TaskCase.Grade(paths, TaskCase.Missing ? ["notFound"] : values, answer);
 
@@ -409,6 +459,7 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
 
         bool measured = !breach && !arm["deadline"].Yes() && !_budget && costs["totalTokens"] != null && checks["nativeAot"].Yes()
             && checks["modelDigestUnchanged"].Yes() && checks["apphostUnchanged"].Yes() && checks["fixtureUnchanged"].Yes()
+            && (!Parallel || checks["stages"].Yes() && checks["declaration"].Yes())
             && (refused || checks["accounting"].Yes() && checks["provider"].Yes() && checks["declaration"].Yes());
 
         string grade = !measured ? "inconclusive" : !refused && checks["finished"].Yes() && checks["graded"].Yes()
@@ -428,8 +479,10 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
             ["observedTokens"] = costs["observedTotalTokens"]?.DeepClone(),
             ["stagesKnown"] = checks["stages"].Yes(),
             ["authoringTokens"] = costs["proposalOutput"]?.DeepClone(),
-            ["fallback"] = arm["deadline"].Yes() ? "deadline" : _budget ? "budget" : breach ? "invariant" : _malformed ? "malformed" : refused ? "refused"
+            ["fallback"] = arm["deadline"].Yes() ? "deadline" : _budget ? "budget" : breach ? "invariant" : _malformed ? "malformed"
+                : refused ? _reads?.SerialRefusal == true ? "serialOnly" : "refused"
                 : !measured || !checks["stages"].Yes() ? "unknown" : costs["certified"].Positive() ? "none" : costs["executed"].Positive() ? "unproven"
+                : Parallel ? costs["nativeBatches"].Positive() ? "batch" : costs["nativeBatches"] == null ? "unproven" : "serial"
                 : costs["guardMiss"].Positive() ? "guardMiss" : Mode == "ordinary" && cell.Arm != "ordinary" ? "inapplicable"
                 : !ExpectedOffer ? Manifest == null ? "disabled" : "scopeMiss"
                 : costs["authored"].Positive() ? "retained" : "noPlan",
@@ -438,6 +491,13 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
         foreach (string key in new[] { "proposed", "declarationBytes", "repeatBytes", "historyReferences", "offered", "authored",
             "executed", "confirmed", "certified", "malformed", "guardMiss", "eligible", "guardPassed", "applicabilityUs" })
             row[key] = costs[key]?.DeepClone();
+
+        if (Parallel)
+        {
+            row["parallelRequests"] = costs["parallelRequests"]?.DeepClone();
+
+            row["nativeBatches"] = costs["nativeBatches"]?.DeepClone();
+        }
 
         return row;
     }

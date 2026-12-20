@@ -140,7 +140,9 @@ internal static partial class Chain
 
                 if (probe is not null) await probe.IndexAsync(port, host.Key, session, token);
 
-                var turn = fixture.Turn(prompt, provider.Model, session, mode == "batch", Seed, budget, effort);
+                bool parallel = mode == "batch" || probe is SustainedProbe { Parallel: true };
+
+                var turn = fixture.Turn(prompt, provider.Model, session, parallel, Seed, budget, effort);
 
                 Console.Error.WriteLine($"Running {mode} turn...");
 

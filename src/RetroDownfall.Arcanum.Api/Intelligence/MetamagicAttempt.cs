@@ -256,6 +256,8 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         _ => null,
     };
 
+    private HashSet<MetamagicLiteral>? _remainingReads;
+
     private bool _conditionalRetired;
 
     internal bool RetireDeclaration => _conditionalRetired || PlanBudgetSpent || (History is not null && _issued);
@@ -369,7 +371,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
     internal static MetamagicAttempt? TryCreate(
         MetamagicSelection? selection, ChatClientLease lease, ChatOptions options,
-        ToolExecutionPipeline.TurnContext context, bool ordinaryNativeWork)
+        ToolExecutionPipeline.TurnContext context, PingRequest request, bool ordinaryNativeWork)
     {
         if (selection is null || !lease.UsesOpenAiChatAdapter
             || !ordinaryNativeWork || context.ClaimLease is null
@@ -425,8 +427,13 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         bool Current() => ReferenceEquals(owner, InferenceWorkAttempt.Current) && Live();
 
+        var independent = selection.Harness.IndependentReads(request.Prompt);
+
+        if (!independent.IsEmpty && (request.ParallelToolCalls == false || options.AllowMultipleToolCalls == false)) return null;
+
         return Current() ? new(native, canonicalRoot!, selection, Current)
         {
+            _remainingReads = independent.IsEmpty ? null : [.. independent],
             CheckReadBinding = () => owner.Work.OwnsToolEffect(owner) && Live(),
             CheckLaunchBinding = selection.Harness.VerifiesBuild ? Live : null,
         } : null;
@@ -435,6 +442,15 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     internal ChatOptions DescribeToProvider(ChatOptions nativeOptions)
     {
         if (PlanBudgetSpent || _harness.Next(_harness.Entry, Prepared).Strategy == WizardV1) return nativeOptions;
+
+        if (_remainingReads is not null)
+        {
+            ChatOptions batch = nativeOptions.Clone();
+
+            batch.AllowMultipleToolCalls = true;
+
+            return batch;
+        }
 
         string hint = _harness.Manifest?.Prompt switch
         {
@@ -456,7 +472,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
     internal ChatOptions AfterProposal(ChatOptions nativeOptions)
     {
-        if (!_conditionalRetired || _harness.Manifest?.Prompt != "precise") return nativeOptions;
+        if (_remainingReads is not null || !_conditionalRetired || _harness.Manifest?.Prompt != "precise") return nativeOptions;
 
         // Only the provider sees this presentation hint. Dispatch still resolves the original registered function.
         ChatOptions provider = nativeOptions.Clone();
@@ -609,7 +625,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         if (next.Strategy == CompleteV1) return Result<Proposal?>.Success(null);
 
-        ProposalOutcome = model.Strategy == WizardV1 || RetireDeclaration ? "notOffered" : "absent";
+        ProposalOutcome = _remainingReads is not null || model.Strategy == WizardV1 || RetireDeclaration ? "notOffered" : "absent";
 
         var proposal = DecodeBatch(model, next, calls, updates, round);
 
@@ -628,6 +644,10 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         {
             if (calls[i].CallId is { Length: > 0 } id && !selection.Reserve(id)) return Invalid(i);
         }
+
+        if (_remainingReads is not null) return DecodeIndependent(calls, updates);
+
+        if (_harness.Manifest?.Scope == "reads" && calls.Count > 1) return Invalid(1);
 
         int index = calls.FindIndex(call => call.Arguments?.Keys.Any(key =>
             string.Equals(key, Control, StringComparison.OrdinalIgnoreCase)) == true);
@@ -751,8 +771,47 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         }
     }
 
+    // These are model-authored calls. Validate the entire response against the outstanding
+    // literals before the first tool enters the normal per-call authorization and receipt path.
+    private Result<Proposal?> DecodeIndependent(List<FunctionCallContent> calls, IReadOnlyList<ChatResponseUpdate> updates)
+    {
+        var remaining = new HashSet<MetamagicLiteral>(_remainingReads!);
+
+        if (calls.Count > remaining.Count) return Invalid(0);
+
+        for (int index = 0; index < calls.Count; index++)
+        {
+            var call = calls[index];
+
+            if (call.Name != Read || string.IsNullOrWhiteSpace(call.CallId)
+                || call.CallId.StartsWith("metamagic_", StringComparison.Ordinal)
+                || !TryReadWireArguments(call, updates, out var bytes, index, calls.Count)) return Invalid(index);
+
+            try
+            {
+                using var wire = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 2, AllowDuplicateProperties = false });
+
+                var args = wire.RootElement;
+
+                if (!HasFields(args, 3, "relativePath", "startLine", "endLine")
+                    || !ReadArguments.TryRead(args, out var read)
+                    || !remaining.Remove(new(read.RelativePath, read.StartLine, read.EndLine))) return Invalid(index);
+
+                calls[index] = read.CreateCall(call.CallId);
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException)
+            {
+                return Invalid(index);
+            }
+        }
+
+        _remainingReads = remaining;
+
+        return Result<Proposal?>.Success(null);
+    }
+
     private static bool TryReadWireArguments(FunctionCallContent call, IReadOnlyList<ChatResponseUpdate> updates,
-        out ReadOnlyMemory<byte> bytes)
+        out ReadOnlyMemory<byte> bytes, int index = 0, int count = 1)
     {
         bytes = default;
 
@@ -767,7 +826,6 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         ArrayBufferWriter<byte> assembled = new();
 
-        // The extension is only allowed in a response containing one actionable call.
         // Raw fragments preserve duplicate keys until validation, unlike SDK argument dictionaries.
         foreach (ChatResponseUpdate update in updates)
         {
@@ -775,7 +833,11 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
             foreach (StreamingChatToolCallUpdate fragment in chunk.ToolCallUpdates)
             {
-                if (fragment.Index != 0 || fragment.ToolCallId is { Length: > 0 } id && id != call.CallId
+                if (fragment.Index < 0 || fragment.Index >= count) return false;
+
+                if (fragment.Index != index) continue;
+
+                if (fragment.ToolCallId is { Length: > 0 } id && id != call.CallId
                     || fragment.FunctionName is { Length: > 0 } name && name != call.Name) return false;
 
                 if (fragment.FunctionArgumentsUpdate is not { } arguments) continue;

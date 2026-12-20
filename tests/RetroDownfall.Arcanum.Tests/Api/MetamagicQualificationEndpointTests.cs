@@ -97,6 +97,95 @@ public sealed class MetamagicQualificationEndpointTests
         });
     }
 
+    [Theory]
+    [InlineData("Read line 1 of `lib/a.cs` and line 2 of `src/b.cs`.", true)]
+    [InlineData("Look up Width on line 9 of `a.cs`, Height on line 1 of `dir/b.cs` and Size on line 3 of `cfg/c.cs`. Return just their values joined with hyphens in Width-Height-Size order.", true)]
+    [InlineData("Give only the values of Width from line 9 of `a.cs`, Height from line 1 of `b.cs` and Size from line 3 of `c.cs` in that order, separated by hyphens with no spaces.", true)]
+    [InlineData("Read line 1 of `a.cs` then line 2 of `b.cs`.", false)]
+    [InlineData("Read line 1 of `a.cs` and line 2 of `A.cs`.", false)]
+    [InlineData("Read line 1 of `a.cs` and line 2 of `../b.cs`.", false)]
+    [InlineData("Read line 1 of `a.cs` and line 2 of `b.cs` only on success.", false)]
+    [InlineData("Read line 1 of `a.cs` and line 2 of `b.cs`. Delete both.", false)]
+    [InlineData("Read line 1 of `a.cs` and line 0 of `b.cs`.", false)]
+    [InlineData("Read line 1 of `a.cs` and line 2 of `b.cs` and line 3 of `c.cs` and line 4 of `d.cs` and line 5 of `e.cs` and line 6 of `f.cs` and line 7 of `g.cs` and line 8 of `h.cs` and line 9 of `i.cs`.", false)]
+    public void Native_batch_scope_recognizes_only_independent_literal_ranges(string prompt, bool expected)
+    {
+        var candidate = MetamagicManifest.Decode(ConditionalRead.Replace("knownPair", "reads", StringComparison.Ordinal));
+
+        Assert.True(candidate.IsSuccess);
+
+        Assert.Equal(expected, candidate.Value.Compile().Value.AppliesTo(prompt));
+
+        Assert.False(MetamagicManifest.Decode(ConditionalRead).Value.Compile().Value.AppliesTo(prompt));
+    }
+
+    private static readonly string RoutedRead = ConditionalRead.Replace("knownPair", "reads", StringComparison.Ordinal);
+
+    private const string Independent = "Read line 1 of `docs/ready.txt` and line 1 of `docs/result.txt`.";
+
+    [SkippableTheory]
+    [InlineData(true, "multi", 2)]
+    [InlineData(true, "serial", 3)]
+    [InlineData(false, "serial", 3)]
+    [InlineData(null, "multi", 2)]
+    [InlineData(true, "multi", 2, false)]
+    public async Task Native_batch_routing_honors_the_session_preference_and_preserves_each_tool_exchange(bool? allow, string scenario, int sends, bool streaming = true)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("search-v2", streaming, marker, scenario: scenario, manifest: RoutedRead,
+            task: Independent, parallel: allow);
+
+        AssertSuccessful(run, marker, sends);
+
+        Assert.False(run.AdvertisedProposal);
+
+        Assert.Equal(allow != false, JsonNode.Parse(run.Requests[0].Body)!["parallel_tool_calls"]?.GetValue<bool>() == true);
+
+        Assert.All(run.Requests.Skip(1), request =>
+            Assert.Null(JsonNode.Parse(request.Body)!["parallel_tool_calls"]));
+
+        Assert.DoesNotContain(run.Requests, request => request.Body.Contains("metamagic_", StringComparison.Ordinal));
+    }
+
+    [SkippableTheory]
+    [InlineData("duplicateRead")]
+    [InlineData("differentRange")]
+    [InlineData("foreignRead")]
+    [InlineData("mixedTool")]
+    [InlineData("duplicateId")]
+    public async Task Native_batch_rejects_an_invalid_member_before_the_first_effect(string fault)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        var run = await RunAsync("search-v2", true, Guid.NewGuid().ToString("N"), proposalFault: fault,
+            scenario: "multi", manifest: RoutedRead, task: Independent, parallel: true);
+
+        Assert.NotNull(run.Error);
+
+        Assert.Single(run.Requests);
+
+        Assert.DoesNotContain(run.Entries, EntryIsTool);
+    }
+
+    [SkippableFact]
+    public async Task Native_batch_preference_cannot_flatten_a_success_dependency()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("search-v2", true, marker, manifest: RoutedRead, scoped: true, parallel: true);
+
+        AssertSuccessful(run, marker, 2);
+
+        Assert.True(run.AdvertisedProposal);
+
+        Assert.NotEqual(true, JsonNode.Parse(run.Requests[0].Body)!["parallel_tool_calls"]?.GetValue<bool>());
+    }
+
     private const string ChainedRead = """
         {"version":2,"compiler":"read-v2","plan":"chain","context":"full","selection":"none",
          "adapter":"native-read-v1","evidence":"receipts-v2","scope":"always","prompt":"schema",
@@ -922,7 +1011,8 @@ public sealed class MetamagicQualificationEndpointTests
     private static async Task<RunObservation> RunAsync(string? mode, bool streaming, string marker,
         bool writeReady = true, int predecessorEndLine = 1, string? proposalFault = null,
         ConfirmationBoundary? confirmation = null, bool capPredecessor = false, bool writeResult = true, string? scenario = null,
-        string? selection = null, bool? scoped = null, bool conditional = false)
+        string? selection = null, bool? scoped = null, bool conditional = false,
+        string? manifest = null, string? task = null, bool? parallel = null)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(60));
 
@@ -1005,7 +1095,7 @@ public sealed class MetamagicQualificationEndpointTests
                     return new ConfigurationBuilder().AddConfiguration(original)
                         .AddInMemoryCollection(new Dictionary<string, string?> {
                             [ModeKey] = mode,
-                            ["ARCANUM_METAMAGIC_MANIFEST"] = conditional ? ConditionalRead : scoped.HasValue ? ScopedRead : mode == "search-v2" ? ChainedRead : null,
+                            ["ARCANUM_METAMAGIC_MANIFEST"] = manifest ?? (conditional ? ConditionalRead : scoped.HasValue ? ScopedRead : mode == "search-v2" ? ChainedRead : null),
                             [WorkspaceKey] = workspace,
                             ["ARCANUM_METAMAGIC_TRAINING_DISPLACED_TOKENS"] = selection == "uneconomic" ? "2100" : "4000",
                             ["ARCANUM_METAMAGIC_TRAINING_FALLBACK_TOKENS"] = "2048",
@@ -1082,8 +1172,8 @@ public sealed class MetamagicQualificationEndpointTests
 
         if (scoped == true) prompt = "Read `docs/ready.txt`. If successful return line 1 of `docs/result.txt`.";
 
-        var request = new PingRequest(prompt, Model: Model, SessionId: sessionId, WorkingDirectory: workspace,
-            SkipSpellRouting: true, MaxOutputTokens: 1024);
+        var request = new PingRequest(task ?? prompt, Model: Model, SessionId: sessionId, WorkingDirectory: workspace,
+            SkipSpellRouting: true, MaxOutputTokens: 1024, ParallelToolCalls: parallel, CliTerminalFormatting: manifest == RoutedRead && parallel is null);
 
         using HttpRequestMessage message = new(HttpMethod.Post, streaming ? "/api/intelligence/ping-stream" : "/api/intelligence/ping")
         {
@@ -1605,8 +1695,17 @@ public sealed class MetamagicQualificationEndpointTests
                     predecessor = PlanCall(ReadyPath, "first", "docs/b.txt", "docs/c.txt");
                 }
 
+                var other = ReadCall(proposalFault switch
+                {
+                    "duplicateRead" => ReadyPath,
+                    "foreignRead" => MiddlePath,
+                    _ => ResultPath,
+                }, proposalFault == "duplicateId" ? "ready-call" : "eager-call", false, proposalFault == "differentRange" ? 2 : 1);
+
+                if (proposalFault == "mixedTool") other["function"]!["name"] = "list_directory";
+
                 output["tool_calls"] = scenario == "multi" || (proposalFault == "batch" && AdvertisedProposal)
-                    ? new JsonArray(predecessor, ReadCall(ResultPath, "eager-call", includeProposal: false))
+                    ? new JsonArray(predecessor, other)
                     : new JsonArray(predecessor);
                 finishReason = "tool_calls";
             }
