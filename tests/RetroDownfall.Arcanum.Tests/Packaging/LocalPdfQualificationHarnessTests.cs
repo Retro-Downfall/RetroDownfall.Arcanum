@@ -100,15 +100,20 @@ public sealed class LocalPdfQualificationHarnessTests
     [InlineData(null, false)]
     [InlineData("0", false)]
     [InlineData("1", true)]
-    public void Pdf_mode_is_explicit_and_defaults_reuse_the_existing_embedding_qualification(string? mode, bool enabled)
+    public void Pdf_mode_uses_the_selected_model_and_defaults_only_the_embedding_shape(string? mode, bool enabled)
     {
-        var options = PdfQualificationOptions.Read(name => name == PdfQualificationOptions.ModeVariable ? mode : null);
+        var options = PdfQualificationOptions.Read(name => name switch
+        {
+            PdfQualificationOptions.ModeVariable => mode,
+            PdfQualificationOptions.ModelVariable => "selected-vectors:local",
+            _ => null,
+        });
 
         Assert.Equal(enabled, options is not null);
 
         if (options is not null)
         {
-            Assert.Equal(LongRestQualificationOptions.DefaultEmbeddingModel, options.Model);
+            Assert.Equal("selected-vectors:local", options.Model);
 
             Assert.Equal(LongRestQualificationOptions.DefaultEmbeddingWindow, options.Window);
 
@@ -116,6 +121,8 @@ public sealed class LocalPdfQualificationHarnessTests
         }
 
         Assert.Throws<ArgumentException>(() => PdfQualificationOptions.Read(_ => "yes"));
+
+        Assert.Throws<ArgumentException>(() => PdfQualificationOptions.Read(name => name == PdfQualificationOptions.ModeVariable ? "1" : null));
     }
 
     [Theory]

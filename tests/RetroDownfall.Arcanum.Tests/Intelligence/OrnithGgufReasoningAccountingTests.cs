@@ -1,5 +1,4 @@
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Logging.Abstractions;
 using RetroDownfall.Arcanum.Api.Intelligence;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
@@ -8,14 +7,11 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
 public sealed class OrnithGgufReasoningAccountingTests
 {
-    private const string Model = "ornith1.5:122b";
+    private const string Model = "fixture:reasoning";
 
-    [SkippableFact]
+    [Fact]
     public void Native_gguf_budget_excludes_reasoning_omitted_by_Ollamas_runner_projection()
     {
-        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_GGUF") == "1",
-            "Set ARCANUM_TEST_OLLAMA_GGUF=1 to use the installed vocabulary without contacting Ollama.");
-
         ProviderSettings provider = new()
         {
             Name = "ollama",
@@ -26,7 +22,8 @@ public sealed class OrnithGgufReasoningAccountingTests
             ContextWindowLimit = 262_144,
         };
 
-        ModelTokenEstimator estimator = new(new InferenceTokenizerResolver(NullLogger<InferenceTokenizerResolver>.Instance));
+        ModelTokenEstimator estimator = new(OfflineOllamaTokenizer.Create(
+            Model, OllamaQwenTokenizer.OrnithGgufManifestDigest, OllamaQwenTokenizer.OrnithGgufEncodingId));
 
         string largeReasoning = new('7', 28_000);
 
@@ -51,10 +48,10 @@ public sealed class OrnithGgufReasoningAccountingTests
 
         ContextTokenBreakdown withVisibleText = Measure(provider, new TextContent(largeReasoning));
 
-        Assert.True(withVisibleText.InputTokens > 28_000);
+        Assert.True(withVisibleText.InputTokens > largeReasoning.Length);
 
         ProviderSettings unverified = provider with { LoadedOllamaModel = null };
 
-        Assert.True(Measure(unverified, new TextReasoningContent(largeReasoning)).InputTokens > 28_000);
+        Assert.True(Measure(unverified, new TextReasoningContent(largeReasoning)).InputTokens > largeReasoning.Length);
     }
 }

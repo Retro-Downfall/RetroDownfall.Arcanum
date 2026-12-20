@@ -53,8 +53,6 @@ public sealed partial class PublishedArcanumOllamaQualificationTests
 
     private const string GithubActionsVariable = "GITHUB_ACTIONS";
 
-    private const string DefaultModel = "gemma4:e4b";
-
     private const string DefaultEndpoint = "http://127.0.0.1:11434/v1/";
 
     private const string ProviderKey = "local-ollama-qualification-placeholder";
@@ -1156,7 +1154,7 @@ public sealed partial class PublishedArcanumOllamaQualificationTests
 
     internal static (string Text, string Vision) ResolveModelRoles(string? textModel, string? visionModel)
     {
-        string text = textModel?.Trim() ?? DefaultModel;
+        string text = textModel?.Trim() ?? string.Empty;
 
         string vision = visionModel?.Trim() ?? text;
 

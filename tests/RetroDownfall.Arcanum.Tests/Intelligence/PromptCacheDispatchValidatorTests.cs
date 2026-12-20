@@ -70,16 +70,14 @@ public sealed class PromptCacheDispatchValidatorTests
         Assert.NotEqual(first.ScopeMarkerDigest, (await f.Prepare())!.ScopeMarkerDigest);
     }
 
-    [SkippableFact]
+    [Fact]
     public async Task Verified_Ollama_tokenizer_on_a_cold_lease_is_bound_to_the_next_dispatch_only_while_current()
     {
-        string model = global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_QWEN_GGUF") ?? "";
+        const string model = "fixture:cache";
 
-        Skip.If(string.IsNullOrWhiteSpace(model), "Set ARCANUM_TEST_OLLAMA_QWEN_GGUF to the pinned local Qwen3.8 GGUF tag.");
+        const string Digest = OllamaQwenTokenizer.GgufManifestDigest;
 
-        const string Digest = "f9cd258de5323a15a04b9b732dda1fae53ef34563d79201b55e10bd8dd659723";
-
-        using Fixture f = new();
+        using Fixture f = new(resolver: OfflineOllamaTokenizer.Create(model, Digest, OllamaQwenTokenizer.GgufEncodingId));
 
         f.Provider.Endpoint = "http://127.0.0.1:11434/v1";
 
@@ -730,7 +728,7 @@ public sealed class PromptCacheDispatchValidatorTests
 
         internal PromptCacheConfigurationEpoch Epoch { get; }
 
-        internal ModelTokenEstimator Estimator { get; } = new(new InferenceTokenizerResolver(NullLogger<InferenceTokenizerResolver>.Instance));
+        internal ModelTokenEstimator Estimator { get; }
 
         internal PromptCacheDispatchValidator Validator { get; }
 
@@ -738,8 +736,11 @@ public sealed class PromptCacheDispatchValidatorTests
 
         private readonly ServiceProvider services;
 
-        internal Fixture(CampaignReader? reader = null, IPromptCacheAuthoritySnapshotProvider? authorityProvider = null)
+        internal Fixture(CampaignReader? reader = null, IPromptCacheAuthoritySnapshotProvider? authorityProvider = null,
+            InferenceTokenizerResolver? resolver = null)
         {
+            Estimator = new(resolver ?? new InferenceTokenizerResolver(NullLogger<InferenceTokenizerResolver>.Instance));
+
             Epoch = new(new LongRestConfigurationEpochTests.NotifyingOptions(Settings), Guid.NewGuid());
 
             ServiceCollection registrations = [];

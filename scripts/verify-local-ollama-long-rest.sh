@@ -8,9 +8,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TEST_PROJECT="$REPO_ROOT/tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj"
 CONFIGURATION=Release
 EXECUTABLE=""
-CHAT_MODEL="gemma4:e4b"
-DEFAULT_MODEL="qwen3.8:27b"
-EMBEDDING_MODEL="qwen3-embedding:8b"
+CHAT_MODEL="${ARCANUM_OLLAMA_LONG_REST_CHAT_MODEL:-}"
+DEFAULT_MODEL="${ARCANUM_OLLAMA_LONG_REST_DEFAULT_MODEL:-}"
+EMBEDDING_MODEL="${ARCANUM_OLLAMA_LONG_REST_EMBEDDING_MODEL:-}"
 EMBEDDING_WINDOW="40960"
 EMBEDDING_DIMENSIONS="4096"
 ENDPOINT="http://127.0.0.1:11434/v1/"
@@ -24,16 +24,12 @@ Usage: verify-local-ollama-long-rest.sh --executable <published-apphost> [option
 
 Local qualification options:
   --executable <path>        Existing Native AOT Arcanum apphost. This wrapper never publishes it.
-  --chat-model <tag>         Installed Ollama chat model used as the FastModel, so it serves every Long Rest
-                             chat call (default: gemma4:e4b).
-  --default-model <tag>      Installed Ollama chat model used as the DefaultModel, so it serves the ordinary
-                             Session turn (default: qwen3.8:27b).
-  --embedding-model <tag>    Installed Ollama embedding model (default: qwen3-embedding:8b).
-  --embedding-window <n>     Context window, in tokens, configured on the separate embedding provider entry
-                             (default: 40960, the context length qwen3-embedding:8b reports).
-  --embedding-dimensions <n> Vector size configured for the embedding model, 64 to 4096. It must equal the model's
-                             own size, which the test measures before it starts anything (default: 4096, the size of
-                             qwen3-embedding:8b; embeddinggemma returns 768 with a 2048-token window).
+  --chat-model <tag>         FastModel for Long Rest. Required unless ARCANUM_OLLAMA_LONG_REST_CHAT_MODEL is set.
+  --default-model <tag>      Ordinary Session model. Defaults to ARCANUM_OLLAMA_LONG_REST_DEFAULT_MODEL,
+                             then the selected chat model.
+  --embedding-model <tag>    Required unless using --all-embedding-models or ARCANUM_OLLAMA_LONG_REST_EMBEDDING_MODEL.
+  --embedding-window <n>     Context window of the separate embedding provider entry (default 40960).
+  --embedding-dimensions <n> Vector size, 64 to 4096 (default 4096). Must match the measured size.
   --endpoint <uri>           Literal-loopback Ollama /v1 endpoint (default: http://127.0.0.1:11434/v1/).
   --all-embedding-models     Run the qualification once for each embedding model installed in Ollama, instead of
                              once for --embedding-model. Each model's window and vector size are read from Ollama
@@ -190,7 +186,23 @@ canonical_existing_file() {
 
 EXECUTABLE_PATH="$(canonical_existing_file "$EXECUTABLE_PATH")"
 
-for model in "$CHAT_MODEL" "$DEFAULT_MODEL" "$EMBEDDING_MODEL"; do
+if [[ -z "$CHAT_MODEL" ]]; then
+  echo "error: select --chat-model or ARCANUM_OLLAMA_LONG_REST_CHAT_MODEL" >&2
+  exit 2
+fi
+
+DEFAULT_MODEL="${DEFAULT_MODEL:-$CHAT_MODEL}"
+SELECTED_MODELS=("$CHAT_MODEL" "$DEFAULT_MODEL")
+
+if [[ "$ALL_EMBEDDING_MODELS" -eq 0 ]]; then
+  if [[ -z "$EMBEDDING_MODEL" ]]; then
+    echo "error: select --embedding-model, ARCANUM_OLLAMA_LONG_REST_EMBEDDING_MODEL or --all-embedding-models" >&2
+    exit 2
+  fi
+  SELECTED_MODELS+=("$EMBEDDING_MODEL")
+fi
+
+for model in "${SELECTED_MODELS[@]}"; do
   if [[ ! "$model" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]]; then
     echo "error: model tags must be nonblank Ollama model names without whitespace or control characters" >&2
     exit 2

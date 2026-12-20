@@ -23,7 +23,7 @@ internal sealed record PdfQualificationOptions(string Model, int Window, int Dim
 
         if (mode != "1") throw new ArgumentException("PDF qualification requires its exact mode opt-in.");
 
-        string model = environment(ModelVariable) ?? LongRestQualificationOptions.DefaultEmbeddingModel;
+        string model = environment(ModelVariable) ?? string.Empty;
 
         int window = ReadInteger(environment(WindowVariable), LongRestQualificationOptions.DefaultEmbeddingWindow);
 

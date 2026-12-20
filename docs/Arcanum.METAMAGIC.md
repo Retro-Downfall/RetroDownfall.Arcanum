@@ -892,6 +892,8 @@ For a paired check on macOS, run the Native AOT [qualification tool](#native-aot
 
 The two arms receive the same three ordered reads. Each intermediate assistant message must contain only a tool call. Narration would change the persisted answer. The prompt contains no control syntax or expected answer. The observer checks the actor's exact literals, the normalized plan, both receipt links, the selected revision, the hidden marker and the physical sends. A successful comparison requires four sends in the ordinary arm and two with the sequence. An absent proposal or failed grade cannot count as a skip. This probe supplies mechanism evidence only. Production activation still requires [independent qualification](#qualification-and-activation).
 
+In a macOS ARM64 check with Qwen4 35B MLX int8 and Ollama 0.40.25, the ordinary turn used 4 sends and 12,629 total tokens. The sequence used 2 sends and 7,114 tokens with the same answer and all three native results. Wall time was 7.83 and 7.63 seconds respectively. A single pair measures the mechanism on this fixture. Measure elapsed time, provider-reported cache reuse, confirmed callbacks and task score separately on open-ended work.
+
 ### Uncoached local comparison
 
 Use the macOS arm64 Native AOT publish, a local Ollama model with its exact installed tag and full manifest digest, and a new private run directory. Outside CI, run from the repository root.

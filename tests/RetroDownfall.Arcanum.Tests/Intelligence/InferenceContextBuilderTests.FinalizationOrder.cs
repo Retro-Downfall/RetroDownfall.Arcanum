@@ -1,5 +1,4 @@
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Logging.Abstractions;
 using RetroDownfall.Arcanum.Api.Intelligence;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
@@ -88,13 +87,10 @@ public sealed partial class InferenceContextBuilderTests
         Assert.Equal(MessageRole.System, orphan.Role);
     }
 
-    [SkippableFact]
+    [Fact]
     public void Ollama_projected_history_qualifies_for_the_Ornith_Gguf_tokenizer()
     {
-        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_GGUF") == "1",
-            "Set ARCANUM_TEST_OLLAMA_GGUF=1 to use the installed Ornith GGUF tokenizer without contacting Ollama.");
-
-        const string model = "ornith1.5:122b";
+        const string model = "fixture:history";
 
         const string digest = "6ae936bc186a0c5cdcbb7c1b4268a34979610cba71eed44529b73d1c4cf0c2db";
 
@@ -122,7 +118,7 @@ public sealed partial class InferenceContextBuilderTests
             LoadedOllamaModel = new(model, digest),
         };
 
-        var estimator = new ModelTokenEstimator(new InferenceTokenizerResolver(NullLogger<InferenceTokenizerResolver>.Instance));
+        var estimator = new ModelTokenEstimator(OfflineOllamaTokenizer.Create(model, digest, OllamaQwenTokenizer.OrnithGgufEncodingId));
 
         var context = estimator.EstimateContext(new(provider, model, messages, new ChatOptions(), 0, 0));
 

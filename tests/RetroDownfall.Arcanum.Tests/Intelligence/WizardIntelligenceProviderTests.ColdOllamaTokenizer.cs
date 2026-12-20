@@ -2,8 +2,6 @@ using System.Net;
 
 using System.Text.Json;
 
-using Microsoft.Extensions.Logging.Abstractions;
-
 using RetroDownfall.Arcanum.Api.Intelligence;
 
 using RetroDownfall.Arcanum.Core.Configuration;
@@ -22,20 +20,17 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
 public sealed partial class WizardIntelligenceProviderTests
 {
-    private const string ColdOllamaModel = "ornith1.5:122b";
+    private const string ColdOllamaModel = "fixture:cold";
 
-    private const string ColdOllamaDigest = "f0df8c3e9efc1c5a583b03d4885a55a9695fef5a96e5eebca1e6abeb65ae3e0a";
+    private const string ColdOllamaDigest = OllamaQwenTokenizer.GgufManifestDigest;
 
-    [SkippableTheory]
+    [Theory]
     [InlineData(false, "verified")]
     [InlineData(true, "verified")]
     [InlineData(false, "wrong-digest")]
     [InlineData(true, "wrong-version")]
     public async Task Cold_Ollama_turn_rechecks_tokenizer_before_the_next_tool_dispatch(bool streaming, string residency)
     {
-        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_TOKENIZER") == "1",
-            "Set ARCANUM_TEST_OLLAMA_TOKENIZER=1 to qualify the actual installed Ollama tokenizer bundle.");
-
         ArcanumSettings configuration = DefaultSettings() with
         {
             DefaultModel = ColdOllamaModel,
@@ -63,7 +58,8 @@ public sealed partial class WizardIntelligenceProviderTests
             }],
         };
 
-        InferenceTokenizerResolver resolver = new(NullLogger<InferenceTokenizerResolver>.Instance);
+        InferenceTokenizerResolver resolver = OfflineOllamaTokenizer.Create(
+            ColdOllamaModel, ColdOllamaDigest, OllamaQwenTokenizer.GgufEncodingId);
 
         Assert.Equal(ColdOllamaDigest, resolver.FindQualifiedOllamaManifestDigest(ColdOllamaModel));
 
@@ -147,7 +143,7 @@ public sealed partial class WizardIntelligenceProviderTests
 
         if (residency == "verified")
         {
-            Assert.Equal("ornith1.5-mlx", next.Profile.TokenizerId);
+            Assert.Equal(OllamaQwenTokenizer.GgufEncodingId, next.Profile.TokenizerId);
         }
         else
         {
@@ -171,7 +167,7 @@ public sealed partial class WizardIntelligenceProviderTests
 
             ObservedDispatchCounts.Add(dispatchCount);
 
-            string version = residency == "wrong-version" && dispatchCount > 0 ? "0.40.22" : "0.40.21";
+            string version = residency == "wrong-version" && dispatchCount > 0 ? "0.40.22" : "0.40.25";
 
             string digest = residency == "wrong-digest" ? new string('0', 64) : ColdOllamaDigest;
 

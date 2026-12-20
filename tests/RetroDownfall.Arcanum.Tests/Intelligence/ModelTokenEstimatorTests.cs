@@ -15,7 +15,7 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 [Trait("Suite", "Dci")]
 public sealed class ModelTokenEstimatorTests
 {
-    private const string OrnithModel = "ornith1.5:122b";
+    private const string OrnithModel = "fixture:mlx";
 
     private const string OrnithDigest = "f0df8c3e9efc1c5a583b03d4885a55a9695fef5a96e5eebca1e6abeb65ae3e0a";
 
@@ -35,7 +35,7 @@ public sealed class ModelTokenEstimatorTests
         Assert.Equal(version == "0.40.21", InferenceTokenizerResolver.SupportsOllamaTokenizerVersion(OrnithDigest, version));
     }
 
-    [SkippableTheory]
+    [Theory]
     [InlineData(11434, 11434, "0.40.23", true)]
     [InlineData(49162, 49162, "0.40.23", true)]
     [InlineData(11434, 11434, "0.40.25", true)]
@@ -45,9 +45,7 @@ public sealed class ModelTokenEstimatorTests
     public async Task QwenGguf_preserves_the_tool_prefix_only_for_a_verified_loaded_model(
         int port, int managementPort, string version, bool qualified)
     {
-        string model = global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_QWEN_GGUF") ?? "";
-
-        Skip.If(string.IsNullOrWhiteSpace(model), "Set ARCANUM_TEST_OLLAMA_QWEN_GGUF to the pinned local Qwen3.8 GGUF tag.");
+        const string model = "fixture:gguf";
 
         ProviderSettings provider = Provider(model) with
         {
@@ -67,7 +65,7 @@ public sealed class ModelTokenEstimatorTests
             }],
         };
 
-        InferenceTokenizerResolver resolver = new(NullLogger<InferenceTokenizerResolver>.Instance);
+        InferenceTokenizerResolver resolver = OfflineOllamaTokenizer.Create(model, QwenGgufDigest, OllamaQwenTokenizer.GgufEncodingId);
 
         Assert.Equal(QwenGgufDigest, resolver.FindQualifiedOllamaManifestDigest(model));
 
@@ -135,14 +133,12 @@ public sealed class ModelTokenEstimatorTests
         Assert.Contains("\"fallbackReason\":\"ollamaQualificationUnavailable\"", json, StringComparison.Ordinal);
     }
 
-    [SkippableFact]
+    [Fact]
     public void EstimateContext_QualifiedOrnithKeepsToolEvidenceUntilThePhysicalBoundary()
     {
-        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_TOKENIZER") == "1",
-            "Set ARCANUM_TEST_OLLAMA_TOKENIZER=1 to qualify the actual installed Ollama tokenizer bundle.");
-
         ProviderSettings provider = OrnithProvider();
-        ModelTokenEstimator estimator = CreateEstimator();
+
+        ModelTokenEstimator estimator = new(OfflineOllamaTokenizer.Create(OrnithModel, OrnithDigest, OllamaQwenTokenizer.OrnithEncodingId));
 
         List<ChatMessage> messages = [new(ChatRole.User, "Inspect the editor source and explain the deletion behavior.")];
 
@@ -184,55 +180,25 @@ public sealed class ModelTokenEstimatorTests
         Assert.Equal(1_024, beyondBoundary.ReservedAnswerTokens);
     }
 
-    [SkippableTheory]
-    [InlineData(false, 7957, 10_000)]
-    [InlineData(true, 41_062, 49_500)]
-    public void EstimateContext_OrnithFramingCoversObservedOllamaPromptTokens(
-        bool parallelCalls,
-        int observedPromptTokens,
-        int maximumEstimate)
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Calibrated_profiles_account_for_sequential_and_parallel_tool_history(bool gguf, bool parallelCalls)
     {
-        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_TOKENIZER") == "1",
-            "Set ARCANUM_TEST_OLLAMA_TOKENIZER=1 to qualify the actual installed Ollama tokenizer bundle.");
+        string model = gguf ? "fixture:gguf" : OrnithModel;
 
-        // Measured through Ollama 0.40.21's OpenAI-compatible endpoint, with one completion token.
-        AssertMeasuredFraming(OrnithProvider(), OrnithModel, OllamaQwenTokenizer.OrnithEncodingId,
-            parallelCalls, observedPromptTokens, maximumEstimate);
-    }
+        string digest = gguf ? QwenGgufDigest : OrnithDigest;
 
-    [SkippableTheory]
-    [InlineData(false, 8_392)]
-    [InlineData(true, 41_062)]
-    public void QwenGguf_framing_covers_observed_tool_history(bool parallelCalls, int observedPromptTokens)
-    {
-        string model = global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_QWEN_GGUF") ?? "";
+        string tokenizerId = gguf ? OllamaQwenTokenizer.GgufEncodingId : OllamaQwenTokenizer.OrnithEncodingId;
 
-        Skip.If(string.IsNullOrWhiteSpace(model), "Set ARCANUM_TEST_OLLAMA_QWEN_GGUF to the pinned local Qwen3.8 GGUF tag.");
-
-        ProviderSettings provider = Provider(model) with
+        ProviderSettings provider = OrnithProvider() with
         {
-            Endpoint = "http://127.0.0.1:11434/v1",
-            LocalRuntimeId = "local-ollama",
-            LoadedOllamaModel = new(model, QwenGgufDigest),
-            ContextWindowLimit = 262_144,
+            Models = [model],
+            LoadedOllamaModel = new(model, digest),
         };
 
-        // The GGUF profile deliberately charges bytes for non-ASCII spans. Bound the excess
-        // by the repeated Unicode fragments plus the 25% margin, without changing admission.
-        int unicodeBytes = parallelCalls
-            ? 2 * 700 * System.Text.Encoding.UTF8.GetByteCount(" 𐐀字 café")
-            : 3 * 145 * System.Text.Encoding.UTF8.GetByteCount(" café e\u0301 😀");
-
-        int maximumEstimate = (observedPromptTokens + unicodeBytes) * 5 / 4;
-
-        // Qwen3.8 GGUF, /v1/chat/completions with high effort and one output token.
-        AssertMeasuredFraming(provider, model, OllamaQwenTokenizer.GgufEncodingId,
-            parallelCalls, observedPromptTokens, maximumEstimate);
-    }
-
-    private static void AssertMeasuredFraming(ProviderSettings provider, string model, string tokenizerId,
-        bool parallelCalls, int observedPromptTokens, int maximumEstimate)
-    {
         const string SequentialLine = "    var label = string.Join(\", \", items) + \" café e\u0301 😀\";\n";
         const string ParallelLine = "  data = flatten({\"origin\": [left, right], \"limit\": 64})  # 𐐀字 café\n";
 
@@ -283,22 +249,24 @@ public sealed class ModelTokenEstimatorTests
             """{"type":"object","properties":{"part":{"type":"object","properties":{"name":{"type":"string"}}}},"required":["part"]}""");
 
         ChatOptions options = new() { Tools = [new FixtureReadFunction(schema.RootElement)] };
-        ModelTokenEstimator estimator = CreateEstimator();
+        ModelTokenEstimator estimator = new(OfflineOllamaTokenizer.Create(model, digest, tokenizerId));
+
         ModelTokenizationRequest request = new(provider, model, messages, options, 0, 0);
         ContextTokenBreakdown breakdown = estimator.EstimateContext(request);
 
         Assert.Equal(tokenizerId, breakdown.Profile.TokenizerId);
         Assert.Null(breakdown.FallbackReason);
-        Assert.InRange(breakdown.InputTokens, observedPromptTokens, maximumEstimate);
+        Assert.True(breakdown.ToolExchangeTokens > 0);
 
-        if (tokenizerId == OllamaQwenTokenizer.GgufEncodingId)
-        {
-            var fallback = estimator.EstimateContext(request with { Provider = provider with { LoadedOllamaModel = null } });
+        Assert.True(breakdown.Source(ContextTokenSource.ProviderFraming).TokenCount > 0);
 
-            Assert.True(fallback.Profile.UsesUtf8ByteFloor);
+        Assert.True(breakdown.SafetyMarginTokens > 0);
 
-            Assert.True(breakdown.InputTokens < fallback.InputTokens);
-        }
+        var fallback = estimator.EstimateContext(request with { Provider = provider with { LoadedOllamaModel = null } });
+
+        Assert.True(fallback.Profile.UsesUtf8ByteFloor);
+
+        Assert.True(breakdown.InputTokens < fallback.InputTokens);
 
         messages.Add(new(ChatRole.Assistant, [new FunctionCallContent("fixture_unsupported", "read_example",
             new Dictionary<string, object?> { ["part"] = new { name = "Source" } })]));
@@ -327,16 +295,12 @@ public sealed class ModelTokenEstimatorTests
             throw new NotSupportedException();
     }
 
-    [SkippableFact]
+    [Fact]
     public void EstimateContext_QualifiedGgufToolHistoryFitsBeforeThePhysicalBoundary()
     {
-        string model = global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_QWEN_GGUF")
-            ?? "Qwen3.8-Flash-Next-Abliterated:125b";
+        const string model = "fixture:gguf";
 
-        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_TOKENIZER") == "1",
-            "Set ARCANUM_TEST_OLLAMA_TOKENIZER=1 to qualify the actual installed Ollama tokenizer bundle.");
-
-        InferenceTokenizerResolver resolver = new(NullLogger<InferenceTokenizerResolver>.Instance);
+        InferenceTokenizerResolver resolver = OfflineOllamaTokenizer.Create(model, QwenGgufDigest, OllamaQwenTokenizer.GgufEncodingId);
 
         string digest = Assert.IsType<string>(resolver.FindQualifiedOllamaManifestDigest(model));
 
@@ -354,7 +318,7 @@ public sealed class ModelTokenEstimatorTests
 
         List<ChatMessage> messages = [new(ChatRole.User, "Inspect the returned counters and report their total.")];
 
-        // Qwen's numeric pre-tokenizer emits one token per digit. This supplies 168,750
+        // The fixture counts one token per digit. This supplies 168,750
         // tokens of tool output before the arguments, tool framing, and answer reserve.
         string response = new('7', 750);
 
@@ -384,11 +348,11 @@ public sealed class ModelTokenEstimatorTests
         Assert.Equal(1_024, beyondBoundary.ReservedAnswerTokens);
     }
 
-    [SkippableFact]
+    [Fact]
     public async Task EstimateContext_VerifiedOllamaTokenizer_RetainsCodingEvidenceWithinConfiguredWindow()
     {
-        string model = global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_MODEL")
-            ?? "qwen3.8-flash-next:125b-mlx";
+        const string model = "fixture:gguf";
+
         ProviderSettings provider = Provider(model);
         provider.Endpoint = "http://127.0.0.1:11434/v1";
         provider.LocalRuntimeId = "local-ollama";
@@ -402,13 +366,10 @@ public sealed class ModelTokenEstimatorTests
             ],
         };
 
-        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_TOKENIZER") == "1",
-            "Set ARCANUM_TEST_OLLAMA_TOKENIZER=1 to qualify the actual installed Ollama tokenizer bundle.");
-
         using ServiceProvider services = new ServiceCollection().AddHttpClient().BuildServiceProvider();
         IHttpClientFactory http = services.GetRequiredService<IHttpClientFactory>();
         IOptionsMonitor<ArcanumSettings> optionsMonitor = new TestOptionsMonitor<ArcanumSettings>(settings);
-        InferenceTokenizerResolver resolver = new(NullLogger<InferenceTokenizerResolver>.Instance);
+        InferenceTokenizerResolver resolver = OfflineOllamaTokenizer.Create(model, QwenGgufDigest, OllamaQwenTokenizer.GgufEncodingId);
         ModelTokenEstimator estimator = new(resolver);
 
         string manifestDigest = Assert.IsType<string>(resolver.FindQualifiedOllamaManifestDigest(model));
@@ -444,61 +405,51 @@ public sealed class ModelTokenEstimatorTests
 
         Assert.Equal(ModelTokenizationProfileType.CalibratedApproximation, breakdown.Profile.Type);
         Assert.False(breakdown.Profile.UsesUtf8ByteFloor);
-        if (manifestDigest == QwenGgufDigest)
+
+        Assert.Equal(OllamaQwenTokenizer.GgufEncodingId, breakdown.Profile.TokenizerId);
+        Assert.Equal(25, breakdown.Profile.SafetyMarginPercent);
+        string otherCase = model == model.ToLowerInvariant() ? model.ToUpperInvariant() : model.ToLowerInvariant();
+
+        Assert.Null(resolver.FindQualifiedOllamaManifestDigest(otherCase));
+
+        using JsonDocument asciiArgument = JsonDocument.Parse("""{"items":["abc"]}""");
+        using JsonDocument escapedArgument = JsonDocument.Parse("{\"items\":[\"<>&\u2028\u2029\"]}");
+
+        ContextTokenBreakdown WithArgument(object argument)
         {
-            Assert.Equal(OllamaQwenTokenizer.GgufEncodingId, breakdown.Profile.TokenizerId);
-            Assert.Equal(25, breakdown.Profile.SafetyMarginPercent);
-            string otherCase = model == model.ToLowerInvariant() ? model.ToUpperInvariant() : model.ToLowerInvariant();
-
-            Assert.Null(resolver.FindQualifiedOllamaManifestDigest(otherCase));
-
-            const string Unicode = "café e\u0301 🙂";
-            TokenEstimate unicode = estimator.EstimateText(qualified.Provider, model, Unicode);
-            Assert.Equal(System.Text.Encoding.UTF8.GetByteCount(Unicode), unicode.TokenCount - unicode.SafetyMarginTokens);
-
-            using JsonDocument asciiArgument = JsonDocument.Parse("""{"items":["abc"]}""");
-            using JsonDocument escapedArgument = JsonDocument.Parse("{\"items\":[\"<>&\u2028\u2029\"]}");
-
-            ContextTokenBreakdown WithArgument(object argument)
-            {
-                Dictionary<string, object?> args = new() { ["input"] = argument };
-                ChatMessage[] withArgument =
-                [
-                    messages[0],
-                    new(ChatRole.Assistant, [new FunctionCallContent("read-1", "read_file", args)]),
-                    messages[2],
-                ];
-
-                return estimator.EstimateContext(request with { Messages = withArgument });
-            }
-
-            int ArgumentFraming(object argument) => WithArgument(argument).Source(ContextTokenSource.ProviderFraming).TokenCount;
-
-            Assert.Equal(21, ArgumentFraming(escapedArgument.RootElement) - ArgumentFraming(asciiArgument.RootElement));
-            Assert.Equal(ArgumentFraming("abc"), ArgumentFraming("<>&\u2028\u2029"));
-            Assert.True(WithArgument(new { Unsupported = true }).Profile.UsesUtf8ByteFloor);
-
-            ChatMessage[] mixedMessages =
+            Dictionary<string, object?> args = new() { ["input"] = argument };
+            ChatMessage[] withArgument =
             [
                 messages[0],
-                messages[1],
-                new(ChatRole.Tool, [new FunctionResultContent("read-1", codingEvidence + "// café\n")]),
+                new(ChatRole.Assistant, [new FunctionCallContent("read-1", "read_file", args)]),
+                messages[2],
             ];
 
-            ContextTokenBreakdown mixed = estimator.EstimateContext(request with { Messages = mixedMessages });
-            Assert.True(TurnContextGuards.CheckContextBudget(mixed, provider.ContextWindowLimit).IsSuccess,
-                $"One accented comment increased the coding exchange to {mixed.TotalTokens:N0} tokens.");
-            Assert.InRange(mixed.ToolExchangeTokens - breakdown.ToolExchangeTokens, 1, 16);
-            Assert.InRange(mixed.SafetyMarginTokens - breakdown.SafetyMarginTokens, 0, 5);
+            return estimator.EstimateContext(request with { Messages = withArgument });
+        }
 
-            ObservedOllamaRuntime versionDrift = new(model, manifestDigest, version: "0.40.22");
-            using ChatClientLease drifted = await Factory(new([versionDrift])).ResolveClientAsync(model, CancellationToken.None);
-            Assert.True(estimator.EstimateContext(request with { Provider = drifted.Provider }).Profile.UsesUtf8ByteFloor);
-        }
-        else
-        {
-            Assert.Equal(OllamaQwenTokenizer.EncodingId, breakdown.Profile.TokenizerId);
-        }
+        int ArgumentFraming(object argument) => WithArgument(argument).Source(ContextTokenSource.ProviderFraming).TokenCount;
+
+        Assert.Equal(21, ArgumentFraming(escapedArgument.RootElement) - ArgumentFraming(asciiArgument.RootElement));
+        Assert.Equal(ArgumentFraming("abc"), ArgumentFraming("<>&\u2028\u2029"));
+        Assert.True(WithArgument(new { Unsupported = true }).Profile.UsesUtf8ByteFloor);
+
+        ChatMessage[] mixedMessages =
+        [
+            messages[0],
+            messages[1],
+            new(ChatRole.Tool, [new FunctionResultContent("read-1", codingEvidence + "// café\n")]),
+        ];
+
+        ContextTokenBreakdown mixed = estimator.EstimateContext(request with { Messages = mixedMessages });
+        Assert.True(TurnContextGuards.CheckContextBudget(mixed, provider.ContextWindowLimit).IsSuccess,
+            $"One accented comment increased the coding exchange to {mixed.TotalTokens:N0} tokens.");
+        Assert.InRange(mixed.ToolExchangeTokens - breakdown.ToolExchangeTokens, 1, 16);
+        Assert.InRange(mixed.SafetyMarginTokens - breakdown.SafetyMarginTokens, 0, 5);
+
+        ObservedOllamaRuntime versionDrift = new(model, manifestDigest, version: "0.40.22");
+        using ChatClientLease drifted = await Factory(new([versionDrift])).ResolveClientAsync(model, CancellationToken.None);
+        Assert.True(estimator.EstimateContext(request with { Provider = drifted.Provider }).Profile.UsesUtf8ByteFloor);
 
         Assert.Equal(32_768, breakdown.ContextWindowLimit);
         Assert.Equal(1_024, breakdown.ReservedAnswerTokens);

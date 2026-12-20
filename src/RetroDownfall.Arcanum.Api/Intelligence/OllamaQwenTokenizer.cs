@@ -10,7 +10,7 @@ using RetroDownfall.Arcanum.Infrastructure.Security;
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
 /// <summary>Counts text using the pinned Qwen BPE vocabulary and merge order in an installed Ollama bundle.</summary>
-internal sealed partial class OllamaQwenTokenizer
+internal sealed partial class OllamaQwenTokenizer : IOllamaTokenizerCatalog
 {
     internal const string EncodingId = "qwen3.8-flash-next";
 
@@ -38,7 +38,7 @@ internal sealed partial class OllamaQwenTokenizer
 
     private ManifestProfile? _lastManifest;
 
-    internal string? FindQualifiedManifestDigest(string model) => FindQualifiedManifest(model)?.Digest;
+    public string? FindQualifiedManifestDigest(string model) => FindQualifiedManifest(model)?.Digest;
 
     internal static bool SupportsRuntimeVersion(string digest, string version) => digest switch
     {
@@ -48,7 +48,7 @@ internal sealed partial class OllamaQwenTokenizer
         _ => true,
     };
 
-    internal InferenceTextCounter? TryResolve(string model, string expectedDigest)
+    public InferenceTextCounter? TryResolve(string model, string expectedDigest)
     {
         if (FindQualifiedManifest(model) is not { } manifest || manifest.Digest != expectedDigest)
         {
@@ -466,7 +466,7 @@ internal sealed partial class OllamaQwenTokenizer
         }
     }
 
-    private static int CountText(BpeTokenizer tokenizer, string text, bool countNonAsciiByBytes = false)
+    internal static int CountText(BpeTokenizer tokenizer, string text, bool countNonAsciiByBytes = false)
     {
         if (!countNonAsciiByBytes)
         {

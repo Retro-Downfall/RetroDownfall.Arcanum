@@ -1495,6 +1495,19 @@ public sealed class PublishedApphostVerificationScriptTests
                 start.Environment["FAKE_SLEEP_LOG"] = _backoffLog;
             }
 
+            if (Path.GetFileName(script) == "verify-local-ollama-aot.sh")
+            {
+                start.Environment["ARCANUM_OLLAMA_QUALIFICATION_MODEL"] = "fixture-chat:local";
+
+                if (arguments.Contains("--pdf")) start.Environment[PdfQualificationOptions.ModelVariable] = "fixture-vectors:local";
+            }
+            else if (Path.GetFileName(script) == "verify-local-ollama-long-rest.sh")
+            {
+                start.Environment[LongRestQualificationOptions.ChatModelVariable] = "fixture-chat:local";
+
+                start.Environment[LongRestQualificationOptions.EmbeddingModelVariable] = "fixture-vectors:local";
+            }
+
             foreach ((string name, string? value) in EnvironmentOverrides)
             {
                 start.Environment[name] = value;

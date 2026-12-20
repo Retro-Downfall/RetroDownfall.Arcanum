@@ -807,10 +807,7 @@ public sealed partial class LocalOllamaLongRestQualificationHarnessContractTests
         Assert.Contains($"{LongRestQualificationOptions.ExecutableVariable}=\"$EXECUTABLE_FOR_TEST\"", wrapper, StringComparison.Ordinal);
         Assert.Contains($"{LongRestQualificationOptions.OptInVariable}=1", wrapper, StringComparison.Ordinal);
 
-        // The defaults the wrapper documents are the defaults the test applies.
-        Assert.Contains($"CHAT_MODEL=\"{LongRestQualificationOptions.DefaultChatModel}\"", wrapper, StringComparison.Ordinal);
-        Assert.Contains($"DEFAULT_MODEL=\"{LongRestQualificationOptions.DefaultDefaultModel}\"", wrapper, StringComparison.Ordinal);
-        Assert.Contains($"EMBEDDING_MODEL=\"{LongRestQualificationOptions.DefaultEmbeddingModel}\"", wrapper, StringComparison.Ordinal);
+        // The numeric and endpoint defaults agree. Models come from the caller.
         Assert.Contains($"EMBEDDING_WINDOW=\"{LongRestQualificationOptions.DefaultEmbeddingWindow}\"", wrapper, StringComparison.Ordinal);
         Assert.Contains($"EMBEDDING_DIMENSIONS=\"{LongRestQualificationOptions.DefaultEmbeddingDimensions}\"", wrapper, StringComparison.Ordinal);
         Assert.Contains($"ENDPOINT=\"{LongRestQualificationOptions.DefaultEndpoint}\"", wrapper, StringComparison.Ordinal);

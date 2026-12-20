@@ -15,12 +15,12 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
 public sealed partial class WizardIntelligenceProviderTests
 {
-    private const string GgufHistoryModel = "ornith1.5:122b";
+    private const string GgufHistoryModel = "fixture:history";
     private const string GgufHistoryDigest = "6ae936bc186a0c5cdcbb7c1b4268a34979610cba71eed44529b73d1c4cf0c2db";
 
     private static readonly string GgufHistoryReasoning = string.Concat(Enumerable.Repeat(" deliberate", 6_000));
 
-    [SkippableTheory]
+    [Theory]
     [InlineData(false, "0.40.22", true, true)]
     [InlineData(false, "0.40.23", true, true)]
     [InlineData(false, "0.40.23", false, false)]
@@ -34,9 +34,6 @@ public sealed partial class WizardIntelligenceProviderTests
     [InlineData(true, "0.40.25", true, false)]
     public async Task Ornith_gguf_admission_preserves_executed_tool_history_and_prefix_when_qualified(bool streaming, string runtimeVersion, bool matchingDigest, bool qualified, bool mismatchedOrigin = false)
     {
-        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_GGUF") == "1",
-            "Set ARCANUM_TEST_OLLAMA_GGUF=1 to test the installed Ornith GGUF artifact without contacting Ollama.");
-
         int port = runtimeVersion == "0.40.24" ? 48112 : 11434;
 
         ArcanumSettings configuration = DefaultSettings() with
@@ -53,7 +50,9 @@ public sealed partial class WizardIntelligenceProviderTests
             LocalRuntimes = [new() { Id = "test-ollama", Adapter = "ollama", ManagementEndpoint = $"http://127.0.0.1:{(mismatchedOrigin ? port + 1 : port)}/" }],
         };
 
-        InferenceTokenizerResolver resolver = new(NullLogger<InferenceTokenizerResolver>.Instance);
+        InferenceTokenizerResolver resolver = OfflineOllamaTokenizer.Create(
+            GgufHistoryModel, GgufHistoryDigest, OllamaQwenTokenizer.OrnithGgufEncodingId);
+
         Assert.Equal(GgufHistoryDigest, resolver.FindQualifiedOllamaManifestDigest(GgufHistoryModel));
 
         using GgufHistoryTransport http = new(streaming, includeReasoning: qualified);
