@@ -53,17 +53,22 @@ internal sealed class GuildProviderPayload
         return result;
     }
 
-    internal IReadOnlyList<AIFunction> CreateFunctions() => _tools.EnumerateArray()
-        .Select(static tool => (AIFunction)new FrozenFunction(tool.GetProperty("function"))).ToArray();
+    internal IReadOnlyList<AIFunctionDeclaration> CreateFunctions() => _tools.EnumerateArray()
+        .Select(static tool => tool.GetProperty("function"))
+        .Select(static function => AIFunctionFactory.CreateDeclaration(
+            function.GetProperty("name").GetString()!,
+            function.GetProperty("description").GetString() ?? string.Empty,
+            function.GetProperty("parameters")))
+        .ToArray();
 
-    internal bool Matches(IReadOnlyList<ChatMessage> messages, IReadOnlyList<AIFunction> functions)
+    internal bool Matches(IReadOnlyList<ChatMessage> messages, IReadOnlyList<AIFunctionDeclaration> functions)
     {
         GuildProviderPayload other = new(messages, functions);
 
         return JsonElement.DeepEquals(_messages, other._messages) && JsonElement.DeepEquals(_tools, other._tools);
     }
 
-    internal GuildProviderPayload(IReadOnlyList<ChatMessage> messages, IReadOnlyList<AIFunction> functions)
+    internal GuildProviderPayload(IReadOnlyList<ChatMessage> messages, IReadOnlyList<AIFunctionDeclaration> functions)
     {
         if (messages.Count == 0 || messages[0].Role != ChatRole.User) throw Invalid();
 
@@ -73,7 +78,7 @@ internal sealed class GuildProviderPayload
         {
             writer.WriteStartArray();
 
-            foreach (AIFunction function in functions)
+            foreach (AIFunctionDeclaration function in functions)
             {
                 if (!GuildLocalToolRegistry.SupportedTools.Any(tool => tool.Name == function.Name) || !names.Add(function.Name)) throw Invalid();
 
@@ -298,16 +303,4 @@ internal sealed class GuildProviderPayload
     }
 
     private static InvalidOperationException Invalid() => new("The Guild text/function payload differs from its qualified closed protocol.");
-
-    private sealed class FrozenFunction(JsonElement function) : AIFunction
-    {
-        public override string Name => function.GetProperty("name").GetString()!;
-
-        public override string Description => function.GetProperty("description").GetString() ?? string.Empty;
-
-        public override JsonElement JsonSchema => function.GetProperty("parameters");
-
-        protected override ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("A physical wire descriptor grants no tool execution authority.");
-    }
 }

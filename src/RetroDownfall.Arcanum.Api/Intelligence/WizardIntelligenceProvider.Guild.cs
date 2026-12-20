@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -116,10 +115,12 @@ public sealed partial class WizardIntelligenceProvider : IGuildLocalInferenceRun
         {
             foreach (GuildToolGrant tool in GuildLocalToolRegistry.SupportedTools)
             {
-                GuildSchemaFunction template = tool.Name == ArcanumBuiltInToolNames.DelegateTask
-                    ? new(tool.Name, "Run a self-contained task in an isolated child and return its result.", ArcanumDelegateTaskTool.GuildSchema)
-                    : new(tool.Name, ArcanumInternalToolServer.DescribeGuildTool(tool.Name), tool.Name == "search_memory" ? ArcanumInternalToolServer.BuildSearchMemorySchema()
-                        : ArcanumInternalToolServer.BuildTaskToolSchema(tool.Name, settings.Value.ResolveCodingTools().Search));
+                AIFunctionDeclaration template = tool.Name == ArcanumBuiltInToolNames.DelegateTask
+                    ? AIFunctionFactory.CreateDeclaration(tool.Name,
+                        "Run a self-contained task in an isolated child and return its result.", ArcanumDelegateTaskTool.GuildSchema)
+                    : AIFunctionFactory.CreateDeclaration(tool.Name, ArcanumInternalToolServer.DescribeGuildTool(tool.Name),
+                        tool.Name == "search_memory" ? ArcanumInternalToolServer.BuildSearchMemorySchema()
+                            : ArcanumInternalToolServer.BuildTaskToolSchema(tool.Name, settings.Value.ResolveCodingTools().Search));
 
                 if (await tools.AdvertiseAsync(template, tool, ct).ConfigureAwait(false) is { } advertised) functions.Add(advertised);
             }
@@ -236,17 +237,5 @@ public sealed partial class WizardIntelligenceProvider : IGuildLocalInferenceRun
 
             roundOrdinal++;
         }
-    }
-
-    private sealed class GuildSchemaFunction(string name, string description, JsonElement schema) : AIFunction
-    {
-        public override string Name => name;
-
-        public override string Description => description;
-
-        public override JsonElement JsonSchema => schema;
-
-        protected override ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("A schema does not confer Guild tool authority.");
     }
 }

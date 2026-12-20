@@ -7,6 +7,8 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
+from scripts.tests.trx_fixture import append_summary
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/guild_performance_qualification.py'
 NS = 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010'
@@ -34,8 +36,7 @@ def report(path, outcome='Passed', omit=False, duplicate=False, elapsed=100.0):
         ET.SubElement(results, f'{{{NS}}}UnitTestResult', {
             'testName': f'RetroDownfall.Arcanum.Tests.{cls if cls.startswith("Api.") else "Guild." + cls}.{method}',
             'outcome': outcome if index == 0 else 'Passed', 'executionId': str(index)})
-    summary = ET.SubElement(root, f'{{{NS}}}ResultSummary', {'outcome': 'Completed'})
-    ET.SubElement(summary, f'{{{NS}}}Counters', {'total': '7', 'executed': '7', 'passed': '7', 'failed': '0'})
+    summary = append_summary(root, [result.get('outcome') for result in results])
     output = ET.SubElement(summary, f'{{{NS}}}Output')
     stdout = ET.SubElement(output, f'{{{NS}}}StdOut')
     metrics = [{'kind': 'guild-performance', 'workload': name, 'operations': count,
@@ -105,6 +106,41 @@ class GuildPerformanceQualificationTests(unittest.TestCase):
                 path = Path(directory) / 'run.trx'
                 report(path, outcome=outcome)
                 self.assertNotEqual(0, self.run_validator(path).returncode)
+
+    def test_incomplete_or_conflicting_run_summary_cannot_qualify_passing_measurements(self):
+        for defect in ('aborted', 'pending', 'missing', 'duplicate'):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'run.trx'
+                report(path)
+                tree = ET.parse(path)
+                counters = tree.find(f'.//{{{NS}}}Counters')
+                if defect == 'duplicate':
+                    append_summary(tree.getroot(), ['Passed'] * 7)
+                elif defect == 'missing':
+                    del counters.attrib['failed']
+                else:
+                    counters.set('passedButRunAborted' if defect == 'aborted' else 'pending', '1')
+                tree.write(path)
+                self.assertEqual(2, self.run_validator(path).returncode)
+
+    def test_comparison_preserves_spread_and_uses_the_median_for_the_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            samples = []
+            for role, times in [('baseline', (100, 90, 140)), ('candidate', (125, 95, 180))]:
+                paths = [folder / f'{role}{index}.trx' for index in range(3)]
+                for path, elapsed in zip(paths, times):
+                    report(path, elapsed=elapsed)
+                receipt(folder / role, role, paths, role[0])
+                samples.append(paths)
+            result = subprocess.run(compare_command(*samples, folder / 'baseline', folder / 'candidate'),
+                                    text=True, capture_output=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+            row = json.loads(result.stdout)['comparisons'][0]
+            self.assertEqual([100, 90, 140], row.get('baselineElapsedMs'))
+            self.assertEqual([125, 95, 180], row.get('candidateElapsedMs'))
+            self.assertEqual(150, row['limitMs'])
+            self.assertEqual(125, row['candidateMedianMs'])
 
     def test_missing_duplicate_and_nonfinite_measurements_are_rejected(self):
         for options in ({'omit': True}, {'duplicate': True}, {'elapsed': float('nan')}):

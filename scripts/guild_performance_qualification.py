@@ -12,6 +12,11 @@ import statistics
 import sys
 import xml.etree.ElementTree as ET
 
+if __package__:
+    from .trx_evidence import validate_summary
+else:
+    from trx_evidence import validate_summary
+
 NS = {'t': 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010'}
 PREFIX = 'RetroDownfall.Arcanum.Tests.Guild.'
 EXPECTED_TESTS = {
@@ -55,16 +60,7 @@ def validate(path):
         raise ValueError('The exact seven performance cases must each occur once')
     if any(result.get('outcome') != 'Passed' for result in results):
         raise ValueError('Every performance case must pass; console output is not success evidence')
-    summary = root.find('./t:ResultSummary', NS)
-    counters = root.find('./t:ResultSummary/t:Counters', NS)
-    if summary is None or summary.get('outcome') != 'Completed' or counters is None:
-        raise ValueError('A completed TRX summary and counters are required')
-    for key in ('total', 'executed', 'passed'):
-        if counters.get(key) != str(len(EXPECTED_TESTS)):
-            raise ValueError('TRX counters do not match the seven passing results')
-    for key in ('failed', 'error', 'timeout', 'aborted', 'notExecuted', 'disconnected'):
-        if int(counters.get(key, '0')) != 0:
-            raise ValueError('TRX contains unsuccessful or missing results')
+    validate_summary(root, len(results), len(results), 0)
     measurements = {}
     for output in root.findall('.//t:StdOut', NS):
         for line in (output.text or '').splitlines():
@@ -144,10 +140,13 @@ def compare(baseline, candidate, relative, absolute, baseline_receipt, candidate
         boundary = (*ENVIRONMENT, 'fixture', 'sqlScope', 'submittedContenders', 'durableRowsAdded', 'pages')
         if len({tuple(record[field] for field in boundary) for record in old + new}) != 1:
             raise ValueError(f'Workload/environment mismatch for {key}')
-        old_time = statistics.median(record['elapsedMs'] for record in old)
-        new_time = statistics.median(record['elapsedMs'] for record in new)
+        old_times = [record['elapsedMs'] for record in old]
+        new_times = [record['elapsedMs'] for record in new]
+        old_time = statistics.median(old_times)
+        new_time = statistics.median(new_times)
         limit = max(old_time * relative, old_time + absolute)
         row = {'workload': key[0], 'operations': key[1], 'baselineMedianMs': old_time,
+               'baselineElapsedMs': old_times, 'candidateElapsedMs': new_times,
                'candidateMedianMs': new_time, 'limitMs': limit,
                'baselineMedianAllocatedBytes': statistics.median(record['processAllocatedBytes'] for record in old),
                'candidateMedianAllocatedBytes': statistics.median(record['processAllocatedBytes'] for record in new)}

@@ -65,7 +65,7 @@ internal sealed class GuildToolInvocationContext(
         return registry.DispatchTransferredAsync(frame, tool, values, currentEligibility, ct);
     }
 
-    internal AIFunction Bind(AIFunction function, GuildToolGrant tool)
+    internal AIFunction Bind(AIFunctionDeclaration function, GuildToolGrant tool)
     {
         ArgumentNullException.ThrowIfNull(function);
 
@@ -81,7 +81,7 @@ internal sealed class GuildToolInvocationContext(
             : new BoundFunction(function, this, tool);
     }
 
-    internal async Task<AIFunction?> AdvertiseAsync(AIFunction function, GuildToolGrant tool, CancellationToken cancellationToken)
+    internal async Task<AIFunction?> AdvertiseAsync(AIFunctionDeclaration function, GuildToolGrant tool, CancellationToken cancellationToken)
     {
         _ = Bind(function, tool);
 
@@ -157,7 +157,7 @@ internal sealed class GuildToolInvocationContext(
 
     internal static string Format(Error error) => $"{error.Code}: {error.Message}";
 
-    private sealed class BoundFunction(AIFunction function, GuildToolInvocationContext context, GuildToolGrant tool) : AIFunction
+    private sealed class BoundFunction(AIFunctionDeclaration function, GuildToolInvocationContext context, GuildToolGrant tool) : AIFunction
     {
         internal GuildToolInvocationContext Context => context;
 

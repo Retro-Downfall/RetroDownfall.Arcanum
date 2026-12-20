@@ -189,6 +189,65 @@ public sealed partial class BudgetReservationServiceTests
     }
 
     [SkippableTheory]
+    [InlineData(BudgetReservationStatus.UncertainPaid, 2, 3, true, false)]
+    [InlineData(BudgetReservationStatus.UncertainPaid, 2, 1, true, true)]
+    [InlineData(BudgetReservationStatus.Released, 0, 3, true, true)]
+    [InlineData(BudgetReservationStatus.Reconciled, 2, 3, false, true)]
+    public async Task GuildTransaction_RefusedCorrectionsLeaveTheHistoricalReservationUnchanged(
+        BudgetReservationStatus status, int measuredUsd, int proposedUsd, bool completeKnown, bool ownsRun)
+    {
+        RequireSqlCipher();
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+
+        BudgetReservationService service = CreateService();
+
+        Guid run = await StartRunAsync("guild-refused-correction", now);
+
+        BudgetReservation held = await LegacyBudgetFixture.SeedAsync(_db!,
+            new(run, 6m, now.AddHours(1), BudgetReservationService.UtcBudgetPeriod(now)), status);
+
+        SqliteConnection connection = (SqliteConnection)_db!.Database.GetDbConnection();
+
+        await using SqliteCommand stored = connection.CreateCommand();
+
+        stored.CommandText = "UPDATE BudgetReservations SET ReconciledUsd=$measured WHERE Id=$id";
+
+        stored.Parameters.AddWithValue("$id", held.Id.ToString("N"));
+
+        ExactUsdText.AddParameter(stored, "$measured", measuredUsd);
+
+        Assert.Equal(1, await stored.ExecuteNonQueryAsync());
+
+        Guid correctionRun = ownsRun ? run : Guid.NewGuid();
+
+        await using (SqliteTransaction transaction = connection.BeginTransaction(deferred: false))
+        {
+            Result validated = await service.ValidateCorrectionWithinAsync(connection, transaction, held.Id, correctionRun,
+                proposedUsd, completeKnown);
+
+            Assert.Equal(ErrorCodes.Guild.ReconciliationRequired, validated.Error.Code);
+
+            Result corrected = await service.CorrectUsageWithinAsync(connection, transaction, held.Id, correctionRun,
+                proposedUsd, completeKnown);
+
+            Assert.Equal(ErrorCodes.Guild.ReconciliationRequired, corrected.Error.Code);
+
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal((status, (decimal)measuredUsd), await ReadReservationStateAsync(held.Id));
+
+        Assert.Equal(UtcInstantText.Format(held.ExpiresAt), await ReadExpiresAtAsync(held.Id));
+
+        stored.Parameters.RemoveAt("$measured");
+
+        stored.CommandText = "SELECT UpdatedAt FROM BudgetReservations WHERE Id=$id";
+
+        Assert.Equal(UtcInstantText.Format(held.CreatedAt), Assert.IsType<string>(await stored.ExecuteScalarAsync()));
+    }
+
+    [SkippableTheory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]

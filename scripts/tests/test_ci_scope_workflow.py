@@ -283,6 +283,15 @@ with Path(os.environ["QUALIFIER_TEST_CAPTURE"]).open("a", encoding="utf-8") as s
                 arguments = captured.read_text().splitlines()
                 required_cases = [arguments[index + 1] for index, argument in enumerate(arguments)
                                   if argument == "--required-case"]
+                for case in (
+                    "Build.AiReflectionProductionClosureTests.Every_compiled_production_project_is_free_of_unsafe_ai_reflection_entry_points",
+                    "Build.AiReflectionProductionClosureTests.Build_output_project_files_are_not_authored_production_projects",
+                    "Guild.GuildQuestStoreTests.Qualified_provider_wire_covers_closed_function_schema_call_and_result",
+                    "Cli.CliSurfaceTests.Committed_command_map_matches_the_live_tree",
+                    "Cli.CliSurfaceTests.Command_map_generation_is_byte_for_byte_stable",
+                ):
+                    with self.subTest(case=case):
+                        self.assertEqual(required_cases.count("RetroDownfall.Arcanum.Tests." + case), 1, case)
                 for case in windows_cases:
                     with self.subTest(case=case):
                         self.assertEqual(required_cases.count(case), 1 if required else 0, case)
