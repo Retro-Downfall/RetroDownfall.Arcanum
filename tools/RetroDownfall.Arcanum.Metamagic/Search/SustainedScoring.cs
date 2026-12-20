@@ -81,6 +81,17 @@ internal static class SustainedScoring
         var counters = rows.All(row => row["block"].Text() == SustainedStudy.RoutedBlock && row["stratum"].Text() == "legalBatch")
             ? Counters.Concat(["parallelRequests", "nativeBatches"]) : Counters;
 
+        if (rows.All(row => SustainedStudy.IsConditional(row["block"].Text())))
+        {
+            counters = Counters.Concat(["proposed", "eligible", "guardPassed", "applicabilityUs"]);
+
+            // The historical abstentions counter includes every non-execution. Count only observed
+            // first offers where the actor supplied no control and the proxy accepted the response.
+            result["actorAbstentions"] = rows.Count(row => row["stagesKnown"].Yes() && row["offered"]?.Number() == 1
+                && row["proposed"]?.Number() == 0 && row["malformed"]?.Number() == 0 && row["executed"]?.Number() == 0
+                && row["fallback"].Text() == "noPlan");
+        }
+
         foreach (string key in counters)
         {
             var missing = rows.Count(row => row[key] is null);

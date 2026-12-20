@@ -8,6 +8,8 @@ internal static class Manifest
 {
     internal const string ConditionalInstruction = MetamagicManifest.ConditionalInstruction;
 
+    internal const string LiteralInstruction = MetamagicManifest.LiteralInstruction;
+
     internal const string ResponseInstruction = MetamagicManifest.ResponseInstruction;
 
     internal static readonly string Protocol = MetamagicVerifier.ProtocolV2;
@@ -28,7 +30,7 @@ internal static class Manifest
         return Wire.Parse(next.Encode());
     }
 
-    private static MetamagicHarness Compile(JsonObject manifest)
+    internal static MetamagicHarness Compile(JsonObject manifest)
     {
         var parsed = MetamagicJson.Read(Wire.Compact(manifest), MetamagicJson.Default.MetamagicManifest);
 

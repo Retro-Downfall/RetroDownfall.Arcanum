@@ -12,6 +12,8 @@ internal sealed class SustainedStudy
     {
         internal bool Routed => Block == RoutedBlock;
 
+        internal bool Conditional => IsConditional(Block);
+
         internal JsonObject Key() => new()
         {
             ["family"] = Family, ["stratum"] = Stratum, ["variant"] = Variant,
@@ -24,7 +26,91 @@ internal sealed class SustainedStudy
     internal static JsonObject RoutedManifest() =>
         Manifest.Extend(null, "plan:guarded", "scope:reads", "prompt:precise", "context:history");
 
-    private static bool InRoutedPilot(string stratum) => stratum == "legalBatch";
+    private const string ConditionalBlock = "conditionalCold";
+
+    private const string NegativeBlock = "conditionalNegative";
+
+    internal const string ConditionalPrompt = "literal";
+
+    private static readonly string[] ConditionalArms = ["ordinary", "baseline", "noExecution", "combined"];
+
+    internal static bool IsConditional(string block) => block is ConditionalBlock or NegativeBlock;
+
+    private static bool InConditionalPilot(string stratum) =>
+        stratum is "dependencyChain" or "contextHeavy" or "novelJudgment" or "recovery" or "unsupported";
+
+    internal static JsonObject? ConditionalManifest(string arm, string prompt = ConditionalPrompt) => arm switch
+    {
+        "ordinary" => null,
+        "baseline" => Manifest.Extend(null, "plan:guarded", "scope:knownPair", "prompt:precise", "context:history"),
+        "noExecution" => Manifest.Extend(null, "plan:retained", "scope:reads", "prompt:" + prompt, "context:history"),
+        "combined" => Manifest.Extend(null, "plan:guarded", "scope:reads", "prompt:" + prompt, "context:history"),
+        _ => throw new InvalidDataException("studyArm"),
+    };
+
+    internal static void BindConditional(JsonObject environment, string prompt = ConditionalPrompt)
+    {
+        // Accept archived literal receipts even when the live prompt version advances.
+        Require(prompt == "literal" || prompt == ConditionalPrompt, "pilotPrompt");
+
+        var revisions = new JsonObject();
+
+        foreach (string arm in ConditionalArms)
+            if (ConditionalManifest(arm, prompt) is { } graph) revisions[arm] = Manifest.Revision(graph);
+
+        environment["study"] = ConditionalBlock;
+
+        environment["prompt"] = prompt;
+
+        environment["revisions"] = revisions;
+    }
+
+    internal static bool VerifyConditional(JsonObject environment, JsonArray rows)
+    {
+        bool conditional = environment["study"]?.ToString() == ConditionalBlock;
+
+        Require(rows.All(row => IsConditional(row!["block"].Text()) == conditional), "pilotScope");
+
+        if (!conditional) return false;
+
+        JsonObject expected = [];
+
+        BindConditional(expected, environment["prompt"].Text());
+
+        Require(JsonNode.DeepEquals(expected["revisions"], environment["revisions"]), "pilotRevisions");
+
+        // Replay the fixed roster without regenerating private pilot data or recovering its grouping key.
+        int index = 0;
+
+        var strata = Contract("Metamagic.Evaluation.v2.json")["strata"]!.AsArray().Select(Wire.Text).Append("unsupported");
+
+        foreach (var stratum in strata.Where(InConditionalPilot))
+        {
+            string? family = null;
+
+            foreach (var variant in new[] { "original", "paraphrase" })
+            {
+                foreach (var arm in ConditionalArms.Concat(ConditionalArms.Reverse()))
+                {
+                    Require(index < rows.Count, "assignmentCount");
+
+                    var row = rows[index]!;
+
+                    family ??= row["family"].Text();
+
+                    Require(row["stratum"].Text() == stratum && row["family"].Text() == family && row["variant"].Text() == variant
+                        && row["arm"].Text() == arm && row["repeat"].Number() == index / ConditionalArms.Length % 2
+                        && row["block"].Text() == (stratum == "unsupported" ? NegativeBlock : ConditionalBlock), "assignmentMismatch");
+
+                    index++;
+                }
+            }
+        }
+
+        Require(rows.Count == index, "assignmentCount");
+
+        return true;
+    }
 
     internal const int TokenLimit = 32768;
 
@@ -55,15 +141,21 @@ internal sealed class SustainedStudy
         Plan = MeasurementProtocol.Freeze(members, environment);
     }
 
-    internal static SustainedStudy Create(string seed, string environment, bool routed = false)
+    internal static SustainedStudy Create(string seed, string environment, bool routed = false, bool conditional = false)
     {
         Require(Evaluation.Identity(seed) && Evaluation.Identity(environment), "pilotIdentity");
+
+        Require(!routed || !conditional, "exclusiveModes");
 
         var policy = Contract("Metamagic.Evaluation.v2.json");
 
         var arms = policy["arms"]!.AsArray().Select(Wire.Text).ToArray();
 
         if (routed) arms = ["ordinary", "legalBatch", "combined"];
+
+        if (conditional) arms = ConditionalArms;
+
+        var graphs = conditional ? ConditionalArms.Skip(1).Select(arm => Manifest.Compile(ConditionalManifest(arm)!)).ToArray() : [];
 
         var strata = policy["strata"]!.AsArray().Select(Wire.Text).ToArray();
 
@@ -77,9 +169,21 @@ internal sealed class SustainedStudy
         string Commit(string key, string value) =>
             Convert.ToHexStringLower(commitments.ComputeHash(Encoding.UTF8.GetBytes(key + "\0" + value)));
 
+        string Assignment(SustainedCase sample)
+        {
+            var files = new JsonObject();
+
+            foreach (var item in sample.Files) files[item.Key] = item.Value;
+
+            return Commit("taskAndGrade", Canonical(new JsonArray(
+                sample.Prompt, files, string.Join("\n", sample.Paths), sample.Answer)));
+        }
+
         JsonArray members = [];
 
         List<Cell> cells = [];
+
+        JsonArray negatives = [];
 
         foreach (string split in policy["splits"]!.AsArray().Select(Wire.Text))
         {
@@ -89,7 +193,8 @@ internal sealed class SustainedStudy
 
                 if (negative && split != "pilot") continue;
 
-                bool selected = split == "pilot" && (!routed || InRoutedPilot(stratum));
+                bool selected = split == "pilot" && (!routed || stratum == "legalBatch")
+                    && (!conditional || InConditionalPilot(stratum));
 
                 string group = split + "/" + stratum;
 
@@ -110,22 +215,24 @@ internal sealed class SustainedStudy
                         foreach (string field in MeasurementProtocol.Fields)
                             member[field] = Commit(field, field is "id" or "taskAndGrade" ? key : group);
 
-                        if (fixture != null)
-                        {
-                            var files = new JsonObject();
-
-                            foreach (var item in fixture.Files) files[item.Key] = item.Value;
-
-                            member["taskAndGrade"] = Commit("taskAndGrade", Canonical(new JsonArray(
-                                fixture.Prompt, files, string.Join("\n", fixture.Paths), fixture.Answer)));
-                        }
+                        if (fixture != null) member["taskAndGrade"] = Assignment(fixture);
 
                         members.Add((JsonNode)member);
                     }
 
                     if (fixture == null) continue;
 
-                    string[] blocks = routed ? [RoutedBlock] : stratum switch
+                    if (conditional)
+                    {
+                        bool expected = stratum is "dependencyChain" or "contextHeavy" or "recovery";
+
+                        Require(graphs.All(graph => graph.IndependentReads(fixture.Prompt).IsEmpty
+                            && graph.AppliesTo(fixture.Prompt, allowBatch: false) == expected), "conditionalScope");
+
+                        if (negative) negatives.Add((JsonNode)Assignment(fixture));
+                    }
+
+                    string[] blocks = routed ? [RoutedBlock] : conditional ? [negative ? NegativeBlock : ConditionalBlock] : stratum switch
                     {
                         "unsupported" => ["negativeCold"],
                         "dependencyChain" => ["coldFresh", "warmFresh"],
@@ -148,6 +255,9 @@ internal sealed class SustainedStudy
 
         foreach (string binding in MeasurementProtocol.Bindings)
             dependencies[binding] = Commit(binding, environment);
+
+        // Unsupported controls are outside the coding strata and carry a separate commitment.
+        if (conditional) dependencies["eligibility"] = Commit("eligibility", environment + Digest(negatives));
 
         dependencies["assignmentSchedule"] = Digest(new JsonArray([.. cells.Select(cell => cell.Key())]));
 

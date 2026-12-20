@@ -140,6 +140,41 @@ internal sealed class ProbeTurn
         callbacks.Insert(0, Log($"callback {id} confirmed {successor} {Seal(Key, "confirmed", tag, successor)}"));
     }
 
+    internal static ProbeTurn MissingFile(SustainedProbe observer, SustainedCase fixture, bool retained)
+    {
+        string revision = Manifest.Revision(observer.Manifest);
+
+        var turn = new ProbeTurn(observer, observer.Mode, fixture.Answer, revision);
+
+        JsonObject actor = Arg(fixture.Paths[0]);
+
+        if (retained)
+        {
+            actor["metamagic"] = new JsonObject
+            {
+                ["version"] = 1, ["when"] = "readRangeCompleted",
+                ["action"] = new JsonObject { ["tool"] = "read_file", ["arguments"] = Arg(fixture.Files.Keys.Single()) },
+            };
+
+            turn.stages.AddRange([$"applicability {revision} applied 16", $"proposal {Id(2)} 0 retained",
+                $"input {Id(2)} 0 notRequested", $"settlement {Id(2)} 0 0 retained", $"guard {Id(2)} 0 notRequested"]);
+
+            turn.Fallback(0, 3, "retained");
+        }
+
+        turn.Native(0, false, Arg(fixture.Paths[0]), "missing-file-error", true);
+
+        turn.Send(0, false, actor)["offered"] = retained;
+
+        turn.Send(1, false, null)["offered"] = false;
+
+        foreach (var send in turn.Sends) send!["declarationMatched"] = true;
+
+        turn.Complete();
+
+        return turn;
+    }
+
     internal static ProbeTurn Batch(SustainedProbe probe, bool serial, string answer)
     {
         var revision = Manifest.Revision(probe.Manifest);

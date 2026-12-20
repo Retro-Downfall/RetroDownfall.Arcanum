@@ -65,8 +65,11 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
     {
         MetamagicRevision revision = new(Version, Compiler, Plan, Context, Selection, Adapter, Evidence, Scope, Prompt, graph);
 
-        return MetamagicVerifier.Hash("arcanum.metamagic.revision.v2\0"
-            + JsonSerializer.Serialize(revision, MetamagicJson.Default.MetamagicRevision));
+        // Bind the complete instruction and range matcher, including when a routed
+        // policy keeps the earlier precise declaration. Historical scopes are unchanged.
+        string domain = Scope == "reads" ? "arcanum.metamagic.revision.v2.exact-ranges\0" : "arcanum.metamagic.revision.v2\0";
+
+        return MetamagicVerifier.Hash(domain + JsonSerializer.Serialize(revision, MetamagicJson.Default.MetamagicRevision));
     }
 
     internal string PatchDigest() => MetamagicVerifier.Hash("arcanum.metamagic.patch.v2\0" + Encode());
@@ -97,7 +100,7 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
                     next = next with { Scope = value };
                     break;
 
-                case ("prompt", "schema" or "hint" or "conditional" or "precise") when value != Prompt:
+                case ("prompt", "schema" or "hint" or "conditional" or "precise" or "literal") when value != Prompt:
                     next = next with { Prompt = value };
                     break;
 
@@ -107,12 +110,22 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         }
 
         // The conditional template describes exactly one literal successor. It cannot describe a v2 plan.
-        if (next.Scope == "reads" && next.Prompt != "precise") return null;
+        if (next.Scope == "reads" && next.Prompt != "precise" && !next.UsesLiteralPair) return null;
+
+        if (next.UsesLiteralPair && (next.Scope != "reads" || next.Plan is not ("guarded" or "retained"))) return null;
 
         if (next.Prompt is "conditional" or "precise" && (next.Scope is not ("knownPair" or "reads") || next.Plan is not ("guarded" or "retained"))) return null;
 
         return next;
     }
+
+    internal bool UsesLiteralPair => Prompt == "literal";
+
+    internal const string LiteralInstruction = """
+         When the second read depends only on the first read succeeding, send ONE read_file call. Include the second range in the first call's metamagic argument. Use the two literal paths and ranges in the user's request. Example metamagic value
+        {"version":1,"when":"readRangeCompleted","action":{"tool":"read_file","arguments":{"relativePath":"<second path>","startLine":1,"endLine":1}}}
+        The host checks success before reading that range. If the first result determines what to do or which file to open, omit metamagic. If both results arrive, answer directly.
+        """;
 
     internal const string ResponseInstruction = " Follow the user's requested output format exactly. If they request only a value, return the raw value alone, without labels, quotes, Markdown or explanation.";
 
@@ -147,7 +160,7 @@ internal sealed partial class MetamagicHarness
     {
         if (Manifest is not { Scope: "knownPair" or "reads" }) return true;
 
-        if (allowBatch && !IndependentReads(prompt).IsEmpty) return true;
+        if (Manifest.Scope == "reads") return (allowBatch && !IndependentReads(prompt).IsEmpty) || ConditionalReads(prompt).HasValue;
 
         if (prompt is not { Length: > 0 and <= 4096 } || !Ascii.IsValid(prompt)) return false;
 

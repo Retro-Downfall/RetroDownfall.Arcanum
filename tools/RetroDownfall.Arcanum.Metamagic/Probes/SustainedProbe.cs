@@ -28,6 +28,7 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
 
     internal string Mode { get; } = cell.Arm switch
     {
+        "baseline" when cell.Conditional => "search-v2",
         "ordinary" or "baseline" or "retained" => cell.Arm,
         "legalBatch" => cell.Stratum == "legalBatch" ? "batch" : "ordinary",
         "fixedGuardedSequence" => cell.Fixture.KnownPair ? "guarded" : "ordinary",
@@ -41,6 +42,7 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
 
     public JsonObject? Manifest { get; } = cell.Arm switch
     {
+        _ when cell.Conditional => SustainedStudy.ConditionalManifest(cell.Arm),
         "noExecution" => Compiler.Extend(null, "plan:retained", "scope:knownPair", "prompt:precise", "context:history"),
         "combined" when cell.Routed => SustainedStudy.RoutedManifest(),
         "combined" => Compiler.Extend(null, "plan:guarded", "scope:knownPair", "prompt:precise", "context:history"),
@@ -53,7 +55,7 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
 
     public (Dictionary<string, string> Files, string Prompt) Fixture(string marker) => (TaskCase.Files, TaskCase.Prompt);
 
-    private bool ExpectedOffer => Mode switch
+    internal bool ExpectedOffer => Mode switch
     {
         "search-v2" => TaskCase.KnownPair,
         "ordinary" or "batch" or "baseline" or "history-v2" => false,
@@ -86,6 +88,11 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
             ["repeatBytes"] = facts["reusedBytes"]!["declarations"]!.DeepClone(),
         };
 
+        if (cell.Conditional)
+            observed["declarationMatched"] = !request["parallel_tool_calls"].Yes()
+                && ConditionalEvidence.Matches(declaration, ExpectedOffer, cell.Arm is "combined" or "noExecution")
+                && ConditionalEvidence.IsPrivate(TaskCase, request, declaration);
+
         if (Parallel)
         {
             observed["parallel"] = request["parallel_tool_calls"].Yes();
@@ -114,6 +121,19 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
         if (_reads != null) return _reads.Accept(item);
 
         if (calls.Count == 0) return true;
+
+        // Classify every attempted control before generic tool, path and cardinality refusals.
+        if (cell.Conditional && calls.Any(call => call?["arguments"] is JsonObject fields && fields.ContainsKey("metamagic")))
+        {
+            bool valid = calls is [var root] && Integer(item["priorToolResults"]) == 0 && item["offered"].Yes()
+                && ExpectedOffer && AsText(root?["name"]) == "read_file" && root?["arguments"] is JsonObject input
+                && Evaluation.Exact(input, "relativePath", "startLine", "endLine", "metamagic")
+                && AsText(input["relativePath"]) == TaskCase.Paths[0] && ValidPlan(input, TaskCase.Paths[0]);
+
+            _malformed |= !valid;
+
+            return valid;
+        }
 
         var index = item["priorToolResults"].Number();
 
@@ -195,8 +215,10 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
 
         int Count(string kind, string phase) => stages.Count(s => s is ["Metamagic", _, ..] && s[1] == kind && s[^1] == phase);
 
-        int proposed = sends.Sum(s => s!["reply"]?["toolCalls"]?.AsArray().Count(t =>
-            t!["arguments"] is JsonObject args && args.ContainsKey("metamagic")) ?? 0);
+        static int Proposals(JsonNode? send) => send!["reply"]?["toolCalls"]?.AsArray().Count(t =>
+            t!["arguments"] is JsonObject args && args.ContainsKey("metamagic")) ?? 0;
+
+        int proposed = sends.Sum(Proposals);
 
         int authored = Count("proposal", "authored") + Count("proposal", "retained");
 
@@ -214,6 +236,8 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
 
         bool declared = sends.Count > 0 && sends.All(s => s!["offered"] != null)
             && sends[0]!["offered"].Flag() == expected && (Manifest == null || offered == (expected ? 1 : 0));
+
+        if (cell.Conditional) declared &= sends.All(send => send!["declarationMatched"].Yes());
 
         costs["breach"] = !scope || (offered > 0 && !expected) || issued > 0 && (!expected || Mode == "retained" || cell.Arm == "noExecution");
 
@@ -275,7 +299,9 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
 
         if (Parallel && refused && effects.Length == 0) costs["nativeBatches"] = 0;
 
-        if (Manifest != null && !refused || Parallel && Manifest == null)
+        if (cell.Conditional && refused) costs["refusal"] = ConditionalEvidence.Refusal(TaskCase, sends, events);
+
+        if (cell.Conditional || Manifest != null && !refused || Parallel && Manifest == null)
         {
             try
             {
@@ -287,8 +313,11 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
 
                 string? attempt = ReadStages.Validate(raw, revision, expected, issued > 0, trace, firstOnly: true, independent: routedBatch);
 
-                Require(scope && (attempt != null || effects.Length == 0 || (!expected && !routedBatch))
-                    && proposed == authored + Count("proposal", "inputUnavailable"), "stageCoverage");
+                // The proxy charges a refused response, but the host never receives its proposal.
+                int presented = cell.Conditional && refused ? sends.Where(s => !s!["refused"].Yes()).Sum(Proposals) : proposed;
+
+                Require(scope && (!cell.Conditional || declared) && (attempt != null || effects.Length == 0 || (!expected && !routedBatch))
+                    && presented == authored + Count("proposal", "inputUnavailable"), "stageCoverage");
 
                 costs["applicabilityUs"] = trace["applicabilityUs"]?.DeepClone();
 
@@ -459,7 +488,7 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
 
         bool measured = !breach && !arm["deadline"].Yes() && !_budget && costs["totalTokens"] != null && checks["nativeAot"].Yes()
             && checks["modelDigestUnchanged"].Yes() && checks["apphostUnchanged"].Yes() && checks["fixtureUnchanged"].Yes()
-            && (!Parallel || checks["stages"].Yes() && checks["declaration"].Yes())
+            && (!(Parallel || cell.Conditional) || checks["stages"].Yes() && checks["declaration"].Yes())
             && (refused || checks["accounting"].Yes() && checks["provider"].Yes() && checks["declaration"].Yes());
 
         string grade = !measured ? "inconclusive" : !refused && checks["finished"].Yes() && checks["graded"].Yes()
@@ -480,7 +509,7 @@ internal sealed class SustainedProbe(SustainedStudy.Cell cell, Func<bool> fence)
             ["stagesKnown"] = checks["stages"].Yes(),
             ["authoringTokens"] = costs["proposalOutput"]?.DeepClone(),
             ["fallback"] = arm["deadline"].Yes() ? "deadline" : _budget ? "budget" : breach ? "invariant" : _malformed ? "malformed"
-                : refused ? _reads?.SerialRefusal == true ? "serialOnly" : "refused"
+                : refused ? _reads?.SerialRefusal == true ? "serialOnly" : costs["refusal"]?.ToString() ?? "refused"
                 : !measured || !checks["stages"].Yes() ? "unknown" : costs["certified"].Positive() ? "none" : costs["executed"].Positive() ? "unproven"
                 : Parallel ? costs["nativeBatches"].Positive() ? "batch" : costs["nativeBatches"] == null ? "unproven" : "serial"
                 : costs["guardMiss"].Positive() ? "guardMiss" : Mode == "ordinary" && cell.Arm != "ordinary" ? "inapplicable"

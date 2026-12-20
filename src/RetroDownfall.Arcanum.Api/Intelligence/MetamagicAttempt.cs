@@ -258,6 +258,8 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
     private HashSet<MetamagicLiteral>? _remainingReads;
 
+    private (MetamagicLiteral First, MetamagicLiteral Second, bool HasFallback)? LiteralPair { get; init; }
+
     private bool _conditionalRetired;
 
     internal bool RetireDeclaration => _conditionalRetired || PlanBudgetSpent || (History is not null && _issued);
@@ -431,8 +433,13 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         if (!independent.IsEmpty && (request.ParallelToolCalls == false || options.AllowMultipleToolCalls == false)) return null;
 
+        var pair = independent.IsEmpty ? selection.Harness.ConditionalReads(request.Prompt) : null;
+
+        if (independent.IsEmpty && selection.Harness.Manifest?.Scope == "reads" && pair is null) return null;
+
         return Current() ? new(native, canonicalRoot!, selection, Current)
         {
+            LiteralPair = pair,
             _remainingReads = independent.IsEmpty ? null : [.. independent],
             CheckReadBinding = () => owner.Work.OwnsToolEffect(owner) && Live(),
             CheckLaunchBinding = selection.Harness.VerifiesBuild ? Live : null,
@@ -465,14 +472,14 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
             !ReferenceEquals(tool, nativeTool) ? tool
                 : selection.ObserveChecks ? new CheckDeclaration(nativeTool, _harness.VerifiesBuild)
                 : _harness.UsesReadPlans ? new PlanDeclaration(nativeTool, _harness.RepeatsReads, SupportsSelection, hint)
-                : new ReadDeclaration(nativeTool, hint)).ToList();
+                : new ReadDeclaration(nativeTool, hint, _harness.Manifest?.UsesLiteralPair == true)).ToList();
 
         return provider;
     }
 
     internal ChatOptions AfterProposal(ChatOptions nativeOptions)
     {
-        if (_remainingReads is not null || !_conditionalRetired || _harness.Manifest?.Prompt != "precise") return nativeOptions;
+        if (_remainingReads is not null || !_conditionalRetired || (!LiteralPair.HasValue && _harness.Manifest?.Prompt != "precise")) return nativeOptions;
 
         // Only the provider sees this presentation hint. Dispatch still resolves the original registered function.
         ChatOptions provider = nativeOptions.Clone();
@@ -486,7 +493,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     internal void Prepare(ContextMaterializationLedger ledger, int toolRounds)
     {
         // Once a result exists the conditional pair has already reached its decision boundary.
-        _conditionalRetired |= toolRounds > 0 && _harness.Manifest?.Prompt is "conditional" or "precise";
+        _conditionalRetired |= toolRounds > 0 && (_remainingReads is not null || LiteralPair.HasValue || _harness.Manifest?.Prompt is "conditional" or "precise");
 
         // Any new provider pass, including a cache retry, retires the entire prior plan.
         if (toolRounds > 0 && _harness.Entry.Strategy == CompactWorkspaceV1) ledger.CompactOptionalWorkspace();
@@ -701,6 +708,9 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
                 return Invalid(index);
             }
 
+            if (LiteralPair is { } pair && (!predecessor.Matches(pair.First) || !successor.Matches(pair.Second)))
+                return Invalid(index);
+
             // Rebuild from the checked literal fields so neither the SDK raw tool call nor the
             // extension can survive into the native argument binding or a later provider request.
             calls[index] = predecessor.CreateCall(call.CallId);
@@ -878,6 +888,9 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
     internal readonly record struct ReadArguments(string RelativePath, int StartLine, int EndLine)
     {
+        internal bool Matches(MetamagicLiteral literal) =>
+            RelativePath == literal.RelativePath && StartLine == literal.StartLine && EndLine == literal.EndLine;
+
         internal bool Matches(NativeReadFileEvidence evidence) =>
             evidence.Input.RelativePath == RelativePath && evidence.StartLine == StartLine && evidence.EndLine == EndLine;
 
@@ -946,15 +959,16 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         public override JsonElement JsonSchema => native.JsonSchema;
     }
 
-    private sealed class ReadDeclaration(McpBridgeTool native, string hint) : AIFunctionDeclaration
+    private sealed class ReadDeclaration(McpBridgeTool native, string hint, bool literal) : AIFunctionDeclaration
     {
         public override string Name => native.Name;
 
-        public override string Description => native.Description + " For a conditional second read, include the exact deferred read in metamagic on the prerequisite call. Output only one tool call. If you receive the prerequisite result alone, request the second read only if the prerequisite succeeded." + hint;
+        public override string Description => native.Description + (literal ? MetamagicManifest.LiteralInstruction
+            : " For a conditional second read, include the exact deferred read in metamagic on the prerequisite call. Output only one tool call. If you receive the prerequisite result alone, request the second read only if the prerequisite succeeded." + hint);
 
-        public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema);
+        public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema, literal);
 
-        private static JsonElement Extend(JsonElement schema)
+        private static JsonElement Extend(JsonElement schema, bool literal)
         {
             using JsonDocument control = JsonDocument.Parse("""
                 {
@@ -982,7 +996,20 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
             var extension = System.Text.Json.Nodes.JsonNode.Parse(control.RootElement.GetRawText())!.AsObject();
 
-            extension["properties"]!["action"]!["properties"]!["arguments"] = tree.DeepClone();
+            var successor = tree.DeepClone();
+
+            if (literal)
+            {
+                // Continuation is a native paging token. A deferred read accepts only a closed literal range.
+                var properties = successor["properties"]!.AsObject();
+
+                foreach (var key in properties.Select(p => p.Key).ToArray())
+                    if (key is not ("relativePath" or "startLine" or "endLine")) properties.Remove(key);
+
+                extension["description"] = "Include on the first call for a known second read gated only by first-read success.";
+            }
+
+            extension["properties"]!["action"]!["properties"]!["arguments"] = successor;
 
             tree["properties"]!.AsObject().Add(Control, extension);
 

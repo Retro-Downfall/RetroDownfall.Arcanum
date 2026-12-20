@@ -830,6 +830,7 @@ Use [the generation controller](../tools/RetroDownfall.Arcanum.Metamagic/Search/
 | `prompt:schema`, `prompt:hint` | Use the existing declaration or append a short instruction to propose an exact read only when already known. Both use the same Microsoft.Extensions.AI tool and argument schema. |
 | `prompt:conditional` | Show a generic template for a first-call literal proposal only with `scope:knownPair` and a guarded or retained plan. Remove it after the first result. |
 | `prompt:precise` | Offer the same first-call template. On later requests, use the native schema with a short reminder in the provider's read tool description to follow the requested output format. Apply the same scope restrictions and charge every byte. |
+| `prompt:literal` | Offer the model an optional, closed successor range on the first call of a recognized success or failure condition. Requires `scope:reads` and a guarded or retained plan. |
 | `context:full`, `context:history`, `context:recent` | Keep the ordinary context or select a bounded read history policy. A reference cannot satisfy a guard. |
 | `scope:always`, `scope:knownPair` | Offer the revision to every eligible request or restrict the declaration to likely conditional read pairs. |
 | `scope:reads` | Route an explicit list of independent reads to the native multi-call path. Keep a known conditional pair on its guarded or retained path. |
@@ -925,6 +926,16 @@ For example, ``Read line 1 of `src/Version.cs` and line 2 of `src/Release.cs`.``
 The host sets `ChatOptions.AllowMultipleToolCalls` on a clone for the first provider request only. It leaves out the deferred-action declaration. The original registered tools remain authoritative. Before executing anything, validate the entire reply against outstanding literal paths and ranges, unique call IDs and exact wire arguments. Reject mixed tools, duplicates and unknown members. The actor can choose one read at a time or reorder independent reads. Each accepted call goes through the usual authorization, execution, progress, receipt and Session machinery in provider order. A batch saves a round trip only when the provider actually groups calls. It never earns a callback certificate.
 
 Use `sustain --live --routed` with the [pilot arguments](#sustained-qualification-pilot) and a fresh state directory. The independent-read block compares a strict serial observer, a batch-permitting native control and the selected route. All receive the same request preference. Count refused multi-call replies against the serial control. Compare the routed policy with the permissive control to distinguish a provider’s existing ability to batch from a benefit due to routing. Inspect the physical request option, grouped calls, IDs, persisted results and task grade separately.
+
+## Uncoached conditional reads
+
+The Mage can receive an ordinary request such as ``Read line 1 of `src/A.cs`. If successful, report the value from line 1 of `src/B.cs`.`` The Wizard changes only the model-facing tool declaration. The user supplies no plan syntax, and the host never inserts an answer or the requested paths into an example.
+
+With `prompt:literal`, the current prompt must identify two distinct relative paths and a supported readability condition between them. Both “if it can be read” and “if the read fails” can express the same dependency. An independent list takes the [native batch route](#native-read-batching). If choosing the next action requires interpreting the first result, the actor retains control. The scope check only decides whether to advertise an option.
+
+The root keeps the native schema. A successor takes only `relativePath`, `startLine` and `endLine`. Both paths and inclusive ranges must agree with the current request in order. A failure-first clause must give a terminal response and explicitly switch to success before the second range. Ambiguous or additional conditions stay on the ordinary path. The model still supplies the complete literal action, subject to the usual wire, input, authority and receipt checks. The guarded and retained arms present identical choices. Remove the extension before the next provider request even if the actor abstained. A valid retained proposal exercises authoring without a callback.
+
+Run `sustain --live --conditional` with the same private state and binary arguments as the [pilot](#sustained-qualification-pilot). The baseline arm is the earlier precise, guarded, known-pair policy with history. Compare the ordinary path, that baseline, the new retained control and the new guarded policy. Keep the two fixed wordings together. Score the unsupported listing separately. Do not replace a failure with a newly worded task or count a retained proposal as execution.
 
 ## Sustained qualification pilot
 

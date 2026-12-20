@@ -64,6 +64,8 @@ internal static class SustainedCommand
         Require(rows.All(row => (row!["block"].Text() == SustainedStudy.RoutedBlock) == routed)
             && (!routed || Evaluation.Identity(report["environment"]!["revision"])), "pilotScope");
 
+        bool conditional = SustainedStudy.VerifyConditional(report["environment"]?.AsObject() ?? [], rows);
+
         var score = SustainedScoring.Report(rows, 0);
 
         Require(Digest(score) == report["scoreDigest"].Text() && !report["plan"]!["meetsFamilyFloor"].Flag(), "pilotReplay");
@@ -72,7 +74,7 @@ internal static class SustainedCommand
 
         return new()
         {
-            ["mode"] = routed ? "routedPilot" : "livePilot",
+            ["mode"] = routed ? "routedPilot" : conditional ? "conditionalPilot" : "livePilot",
             ["outcome"] = "noSelection", ["eligible"] = false,
             ["disposition"] = done == rows.Count && rows.All(row => row!["calls"].Positive() && row["tokens"] != null
                 && !row["breach"].Yes() && !row["late"].Yes() && row["outcome"].Text() != "inconclusive"
@@ -123,6 +125,8 @@ internal static class SustainedCommand
 
         bool routed = options.Has("routed");
 
+        bool conditional = options.Has("conditional");
+
         JsonObject EnvironmentIdentity() => new()
         {
             ["apphost"] = Transport.BinaryDigest(executable), ["model"] = digest, ["modelTag"] = Hash(model),
@@ -145,11 +149,13 @@ internal static class SustainedCommand
             frozen["revision"] = Manifest.Revision(SustainedStudy.RoutedManifest());
         }
 
+        if (conditional) SustainedStudy.BindConditional(frozen);
+
         string invocation = Digest(frozen);
 
         var saved = Receipt.Execute(state, invocation, fence =>
         {
-            var study = SustainedStudy.Create(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)), invocation, routed);
+            var study = SustainedStudy.Create(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)), invocation, routed, conditional);
 
             string pin = MeasurementProtocol.Digest(study.Plan);
 

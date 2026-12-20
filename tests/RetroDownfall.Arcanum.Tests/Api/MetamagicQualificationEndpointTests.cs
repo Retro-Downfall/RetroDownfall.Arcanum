@@ -129,13 +129,15 @@ public sealed class MetamagicQualificationEndpointTests
     [InlineData(false, "serial", 3)]
     [InlineData(null, "multi", 2)]
     [InlineData(true, "multi", 2, false)]
-    public async Task Native_batch_routing_honors_the_session_preference_and_preserves_each_tool_exchange(bool? allow, string scenario, int sends, bool streaming = true)
+    [InlineData(true, "multi", 2, true, true)]
+    [InlineData(true, "serial", 3, true, true)]
+    public async Task Native_batch_routing_honors_the_session_preference_and_preserves_each_tool_exchange(bool? allow, string scenario, int sends, bool streaming = true, bool literal = false)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
         string marker = Guid.NewGuid().ToString("N");
 
-        var run = await RunAsync("search-v2", streaming, marker, scenario: scenario, manifest: RoutedRead,
+        var run = await RunAsync("search-v2", streaming, marker, scenario: scenario, manifest: literal ? LiteralRead : RoutedRead,
             task: Independent, parallel: allow);
 
         AssertSuccessful(run, marker, sends);
@@ -177,13 +179,118 @@ public sealed class MetamagicQualificationEndpointTests
 
         string marker = Guid.NewGuid().ToString("N");
 
-        var run = await RunAsync("search-v2", true, marker, manifest: RoutedRead, scoped: true, parallel: true);
+        var run = await RunAsync("search-v2", true, marker, manifest: RoutedRead, scoped: true, parallel: true, task: PositiveRead);
 
         AssertSuccessful(run, marker, 2);
 
         Assert.True(run.AdvertisedProposal);
 
         Assert.NotEqual(true, JsonNode.Parse(run.Requests[0].Body)!["parallel_tool_calls"]?.GetValue<bool>());
+    }
+
+    private static readonly string LiteralRead = RoutedRead.Replace("precise", "literal", StringComparison.Ordinal);
+
+    private const string PositiveRead = "Review line 1 of `docs/ready.txt`. If it can be read, return only the value on line 1 of `docs/result.txt`. Otherwise answer UNAVAILABLE.";
+
+    private const string NegativeRead = "Read line 1 of `docs/ready.txt`. If the read fails, stop and reply UNAVAILABLE. On success give just the value from line 1 of `docs/result.txt`.";
+
+    private static JsonNode ReadTool(RequestObservation request) =>
+        JsonNode.Parse(request.Body)!["tools"]!.AsArray().Single(t => t!["function"]!["name"]!.ToString() == "read_file")!["function"]!;
+
+    [SkippableTheory]
+    [InlineData(PositiveRead, true)]
+    [InlineData(NegativeRead, false)]
+    public async Task Literal_authoring_exposes_only_the_exact_successor_contract_once(string prompt, bool streaming)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var guarded = await RunAsync("search-v2", streaming, marker, task: prompt, manifest: LiteralRead);
+
+        var retained = await RunAsync("search-v2", streaming, marker, task: prompt,
+            manifest: LiteralRead.Replace("guarded", "retained", StringComparison.Ordinal));
+
+        AssertSuccessful(guarded, marker, 2);
+
+        AssertSuccessful(retained, marker, 3);
+
+        var declaration = ReadTool(guarded.Requests[0]);
+
+        Assert.True(JsonNode.DeepEquals(declaration, ReadTool(retained.Requests[0])));
+
+        var properties = declaration["parameters"]!["properties"]!;
+
+        var native = ReadTool(guarded.Requests[1])["parameters"]!;
+
+        Assert.All(native["properties"]!.AsObject(), property =>
+            Assert.True(JsonNode.DeepEquals(property.Value, properties[property.Key])));
+
+        var action = properties["metamagic"]!["properties"]!["action"]!["properties"]!;
+
+        var arguments = action["arguments"]!;
+
+        Assert.Equal(["endLine", "relativePath", "startLine"], arguments["properties"]!.AsObject().Select(pair => pair.Key).Order().ToArray());
+
+        Assert.Equal(["endLine", "relativePath", "startLine"], arguments["required"]!.AsArray().Select(n => n!.ToString()).Order().ToArray());
+
+        Assert.False(arguments["additionalProperties"]!.GetValue<bool>());
+
+        Assert.DoesNotContain(ReadyPath, declaration.ToString());
+
+        Assert.DoesNotContain(ResultPath, declaration.ToString());
+
+        Assert.DoesNotContain(marker, declaration.ToString());
+
+        Assert.DoesNotContain("FIRST_PATH", declaration.ToString());
+
+        foreach (var run in new[] { guarded, retained })
+        {
+            Assert.Contains(JsonNode.Parse(run.Requests[0].Body)!["messages"]!.AsArray(),
+                message => message!["role"]!.ToString() == "user" && message["content"]!.ToString().Contains(prompt, StringComparison.Ordinal));
+
+            Assert.All(run.Requests.Skip(1), next => Assert.DoesNotContain("metamagic", ReadTool(next).ToString()));
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData("Read line 1 of `docs/ready.txt`. If it says ready, read line 1 of `docs/result.txt`.")]
+    [InlineData("Compare `docs/ready.txt` with `docs/result.txt` if the release is public.")]
+    [InlineData("Read `docs/ready.txt`. If successful and the content is approved, use `docs/result.txt`.")]
+    [InlineData("Read line 1 of `docs/ready.txt`. If the read fails, read line 1 of `docs/result.txt`.")]
+    [InlineData("Read line 1 of `docs/ready.txt`. If successful, only when the content is approved read line 1 of `docs/result.txt`.")]
+    [InlineData("Read line 1 of `docs/ready.txt`. If successful, read line 1 of `docs/result.txt` unless the file is empty.")]
+    public async Task Literal_authoring_keeps_result_dependent_judgments_on_the_ordinary_path(string prompt)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var ordinary = await RunAsync(null, true, marker, task: prompt);
+
+        var run = await RunAsync("search-v2", true, marker, task: prompt, manifest: LiteralRead, scoped: false);
+
+        AssertSuccessful(run, marker, 3);
+
+        Assert.True(JsonNode.DeepEquals(ReadTool(ordinary.Requests[0]), ReadTool(run.Requests[0])));
+
+        Assert.False(run.AdvertisedProposal);
+    }
+
+    [SkippableTheory]
+    [InlineData("differentTarget")]
+    [InlineData("differentPredecessorRange")]
+    [InlineData("differentSuccessorRange")]
+    public async Task Literal_authoring_cannot_redirect_either_range(string fault)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        var run = await RunAsync("search-v2", true, Guid.NewGuid().ToString("N"), task: PositiveRead,
+            manifest: LiteralRead, proposalFault: fault);
+
+        Assert.NotNull(run.Error);
+
+        Assert.DoesNotContain(run.Entries, EntryIsTool);
     }
 
     private const string ChainedRead = """
@@ -1693,6 +1800,26 @@ public sealed class MetamagicQualificationEndpointTests
                 if (scenario == "replan" && AdvertisedProposal)
                 {
                     predecessor = PlanCall(ReadyPath, "first", "docs/b.txt", "docs/c.txt");
+                }
+
+                if (AdvertisedProposal && proposalFault is "differentPredecessorRange" or "differentSuccessorRange")
+                {
+                    var function = predecessor["function"]!;
+
+                    var args = JsonNode.Parse(function["arguments"]!.GetValue<string>())!;
+
+                    var range = proposalFault == "differentPredecessorRange" ? args : args["metamagic"]!["action"]!["arguments"]!;
+
+                    range["endLine"] = 2;
+
+                    function["arguments"] = args.ToJsonString();
+                }
+
+                if (proposalFault == "differentTarget" && AdvertisedProposal)
+                {
+                    var function = predecessor["function"]!;
+
+                    function["arguments"] = function["arguments"]!.GetValue<string>().Replace(ResultPath, MiddlePath, StringComparison.Ordinal);
                 }
 
                 var other = ReadCall(proposalFault switch

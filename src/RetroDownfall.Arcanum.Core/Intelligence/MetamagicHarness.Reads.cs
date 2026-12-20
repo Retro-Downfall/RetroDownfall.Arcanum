@@ -9,7 +9,35 @@ internal sealed partial class MetamagicHarness
 {
     // Recognize only a complete list of literal requests. A conditional, a result-dependent
     // target, or an unrecognized trailing instruction cannot introduce a batch.
-    private const string RangePattern = @"(?:[a-z_][a-z0-9_]{0,63} (?:on|from) )?lines? (?<range>[1-9][0-9]{0,6}(?:-[1-9][0-9]{0,6})?) of `(?<path>[^`]{1,256})`";
+    private const string LineRange = @"lines? (?<range>[1-9][0-9]{0,6}(?:-[1-9][0-9]{0,6})?) of ";
+
+    private const string FileName = @"`(?<path>[^`]{1,256})`";
+
+    private const string Identifier = @"[a-z_][a-z0-9_]{0,63}";
+
+    private const string RangePattern = @"(?:" + Identifier + @" (?:on|from) )?" + LineRange + FileName;
+
+    private const string Subject = @"the [a-z]{1,32}(?: [a-z]{1,32})? ";
+
+    private const string Fallback = @"(?<fallback>(?:stop (?:immediately )?and )?(?:return|answer|reply|report) [a-z0-9_-]{1,64})";
+
+    private const string ReadResult = @"(?:the|that|this) (?:first )?read ";
+
+    private const string Success = @"(?:it can be read|readable|successful|(?:it |" + ReadResult + @")succeeds)";
+
+    private const string Failure = @"(?:unavailable|(?:it |" + ReadResult + @")fails)";
+
+    private const string Field = @"(?:(?:only |just )?(?:the )?(?:" + Identifier + @" value|value of " + Identifier + @"|" + Identifier + @") (?:on|from) )?";
+
+    // Match the entire instruction. A negative clause must terminate in a response and
+    // explicitly switch back to success before the second range can be proposed.
+    [GeneratedRegex(@"\A(?:review|read|check|open|inspect) (?:" + Subject + @"on )?" + LineRange
+        + @"(?:" + Subject + @"(?:in )?)?" + FileName + @"\. (?:if " + Success + @",? "
+        + @"|if " + Failure + @",? " + Fallback + @"\. (?:only )?on success,? )"
+        + @"(?:read|return|report|give) " + Field + LineRange + FileName
+        + @"(?: alone|, just its value)?(?:\. (?:otherwise|on failure) " + Fallback + @")?\.?\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SuccessPair();
 
     private const string JoinPattern = @"(?:commas?|spaces?|hyphens?|slashes?|newlines?)";
 
@@ -27,6 +55,24 @@ internal sealed partial class MetamagicHarness
 
         var match = IndependentList().Match(prompt.Trim());
 
+        return Extract(match);
+    }
+
+    internal (MetamagicLiteral First, MetamagicLiteral Second, bool HasFallback)? ConditionalReads(string prompt)
+    {
+        if (Manifest?.Scope != "reads" || prompt is not { Length: > 0 and <= 4096 } || !Ascii.IsValid(prompt)) return null;
+
+        var match = SuccessPair().Match(prompt.Trim());
+
+        var reads = Extract(match);
+
+        if (reads.Length != 2 || match.Groups["fallback"].Captures.Count > 1) return null;
+
+        return (reads[0], reads[1], match.Groups["fallback"].Success);
+    }
+
+    private static ImmutableArray<MetamagicLiteral> Extract(Match match)
+    {
         if (!match.Success) return [];
 
         var paths = match.Groups["path"].Captures;

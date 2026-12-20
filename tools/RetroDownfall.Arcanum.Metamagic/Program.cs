@@ -13,7 +13,7 @@ internal static class Program
         erase --state DIR
         replay --self-test | --executable PATH
         visual --self-test
-        sustain --self-test | --live [--routed] --state DIR --executable PATH --model TAG --model-digest SHA256
+        sustain --self-test | --live [--routed | --conditional] --state DIR --executable PATH --model TAG --model-digest SHA256
         sustain --inspect --state DIR --report-digest SHA256
         operator --executable PATH
         checks --executable PATH [--coding [--live --model TAG --model-digest SHA256]]
@@ -88,8 +88,10 @@ internal static class Program
         if (command is "sustain" or "read" or "chain" or "selection" or "search" or "evaluate")
             Require(options.Has("live") && options.Get("live") == "", "liveRequired");
 
-        foreach (string flag in new[] { "inspect", "history", "inspection", "self-test", "coding", "live", "generations", "routed" })
+        foreach (string flag in new[] { "inspect", "history", "inspection", "self-test", "coding", "live", "generations", "routed", "conditional" })
             Require(!options.Has(flag) || options.Get(flag) == "", "unexpectedFlagValue");
+
+        if (command == "sustain") Require(!options.Has("routed") || !options.Has("conditional"), "exclusiveModes");
 
         if (command == "visual")
         {
@@ -125,7 +127,7 @@ internal static class Program
                 break;
 
             case "sustain":
-                options.Allow("live", "routed", "state", "executable", "model", "model-digest", "models");
+                options.Allow("live", "routed", "conditional", "state", "executable", "model", "model-digest", "models");
 
                 result = await SustainedCommand.RunAsync(options, token);
 
