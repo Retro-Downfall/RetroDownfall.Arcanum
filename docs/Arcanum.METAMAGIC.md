@@ -830,6 +830,7 @@ Use [the generation controller](../tools/RetroDownfall.Arcanum.Metamagic/Search/
 | `prompt:schema`, `prompt:hint` | Use the existing declaration or append a short instruction to propose an exact read only when already known. Both use the same Microsoft.Extensions.AI tool and argument schema. |
 | `prompt:conditional` | Show a generic template for a first-call literal proposal only with `scope:knownPair` and a guarded or retained plan. Remove it after the first result. |
 | `prompt:precise` | Offer the same first-call template. On later requests, use the native schema with a short reminder in the provider's read tool description to follow the requested output format. Apply the same scope restrictions and charge every byte. |
+| `prompt:paired` | Show a complete, generic four-argument example for the first read. Use the same range and terminal fallback checks as `prompt:recovery`. |
 | `prompt:recovery` | Keep the literal declaration. Honor an explicit failure response after a missing prerequisite and require a confirmed first range before any follow-up tool. |
 | `prompt:literal` | Offer the model an optional, closed successor range on the first call of a recognized success or failure condition. Requires `scope:reads` and a guarded or retained plan. |
 | `context:full`, `context:history`, `context:recent` | Keep the ordinary context or select a bounded read history policy. A reference cannot satisfy a guard. |
@@ -940,7 +941,7 @@ Run `sustain --live --conditional` with the same private state and binary argume
 
 ### Terminal read failures
 
-The conditional pilot selects `prompt:recovery` for the guarded and retained arms. The new revision keeps the literal declaration identical on the first send. The scope accepts a terminal response either before an explicit success clause or after the second range. The parser retains only the ranges and a flag for the fallback. The user’s requested answer stays in the prompt.
+The conditional pilot selects `prompt:paired` for the guarded and retained arms. Both receive the same first declaration, with a generic example of the complete prerequisite call. The model supplies both paths, both ranges and its decision. An omitted proposal stays omitted. The earlier `prompt:recovery` revision illustrates only the nested argument and remains replayable. The scope accepts a terminal response either before an explicit success clause or after the second range. The parser retains only the ranges and a flag for the fallback. The user’s requested answer stays in the prompt.
 
 1. Validate the first range even if the model omitted the extension. A direct second read, multiple calls and a provider call ID in the host namespace are refused before execution.
 2. Request the usual native observation. Only a fresh, confirmed receipt for the complete first range can allow another tool. Both a deferred action and an actor retry must respect this prerequisite. The ordinary authority checks still apply.

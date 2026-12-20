@@ -53,7 +53,7 @@ internal static class ConditionalEvidence
 
         bool baseline = description.EndsWith(Manifest.ConditionalInstruction, StringComparison.Ordinal);
 
-        bool candidate = description.EndsWith(Manifest.LiteralInstruction, StringComparison.Ordinal);
+        bool candidate = description.EndsWith(Manifest.PairedInstruction, StringComparison.Ordinal);
 
         if (function["parameters"]?["properties"] is not JsonObject parameters) return false;
 

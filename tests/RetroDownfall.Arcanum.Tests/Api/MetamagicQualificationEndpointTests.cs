@@ -418,6 +418,54 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.DoesNotContain(run.Entries, EntryIsTool);
     }
 
+    private static readonly string PairedRead = RecoveryRead.Replace("recovery", "paired", StringComparison.Ordinal);
+
+    [SkippableTheory]
+    [InlineData(PositiveRead, true, true)]
+    [InlineData(NegativeRead, false, false)]
+    public async Task Paired_declaration_shows_the_whole_first_call_without_preparing_a_user_decision(string prompt, bool stream, bool success)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("search-v2", stream, marker, writeReady: success, task: prompt, manifest: PairedRead);
+
+        Assert.True(run.AdvertisedProposal);
+
+        string description = ReadTool(run.Requests[0])["description"]!.ToString();
+
+        var example = JsonNode.Parse(description.Split('\n').Single(line => line.StartsWith('{')))!.AsObject();
+
+        Assert.Equal(["endLine", "metamagic", "relativePath", "startLine"], example.Select(p => p.Key).Order().ToArray());
+
+        var next = example["metamagic"]!;
+
+        Assert.Equal("readRangeCompleted", next["when"]!.ToString());
+
+        Assert.Equal("read_file", next["action"]!["tool"]!.ToString());
+
+        Assert.NotEqual(example["relativePath"]!.ToString(), next["action"]!["arguments"]!["relativePath"]!.ToString());
+
+        Assert.DoesNotContain(ReadyPath, description);
+
+        Assert.DoesNotContain(ResultPath, description);
+
+        Assert.DoesNotContain("UNAVAILABLE", description);
+
+        Assert.DoesNotContain(marker, description);
+
+        Assert.DoesNotContain("metamagic", ReadTool(run.Requests[1]).ToString());
+
+        if (success) AssertSuccessful(run, marker, 2);
+        else
+        {
+            Assert.Equal("UNAVAILABLE", run.Answer);
+
+            Assert.Equal([ReadyPath], run.Requests[1].ReadPaths);
+        }
+    }
+
     private const string ChainedRead = """
         {"version":2,"compiler":"read-v2","plan":"chain","context":"full","selection":"none",
          "adapter":"native-read-v1","evidence":"receipts-v2","scope":"always","prompt":"schema",

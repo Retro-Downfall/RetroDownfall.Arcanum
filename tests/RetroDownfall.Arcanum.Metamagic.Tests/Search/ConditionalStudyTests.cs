@@ -19,7 +19,13 @@ public sealed class ConditionalStudyTests
 
         SustainedStudy.BindConditional(current);
 
-        Assert.Equal("recovery", current["prompt"]!.ToString());
+        Assert.Equal("paired", current["prompt"]!.ToString());
+
+        JsonObject previous = [];
+
+        SustainedStudy.BindConditional(previous, "recovery");
+
+        Assert.NotEqual(previous["revisions"]!["combined"]!.ToString(), current["revisions"]!["combined"]!.ToString());
 
         Assert.True(JsonNode.DeepEquals(current["revisions"]!["baseline"], original["revisions"]!["baseline"]));
 

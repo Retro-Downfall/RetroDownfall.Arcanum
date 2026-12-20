@@ -30,7 +30,7 @@ internal sealed class SustainedStudy
 
     private const string NegativeBlock = "conditionalNegative";
 
-    internal const string ConditionalPrompt = "recovery";
+    internal const string ConditionalPrompt = "paired";
 
     private static readonly string[] ConditionalArms = ["ordinary", "baseline", "noExecution", "combined"];
 
@@ -51,7 +51,7 @@ internal sealed class SustainedStudy
     internal static void BindConditional(JsonObject environment, string prompt = ConditionalPrompt)
     {
         // Accept archived literal receipts even when the live prompt version advances.
-        Require(prompt == "literal" || prompt == ConditionalPrompt, "pilotPrompt");
+        Require(prompt is "literal" or "recovery" or ConditionalPrompt, "pilotPrompt");
 
         var revisions = new JsonObject();
 

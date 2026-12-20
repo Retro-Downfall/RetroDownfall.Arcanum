@@ -8,7 +8,7 @@ internal static class Manifest
 {
     internal const string ConditionalInstruction = MetamagicManifest.ConditionalInstruction;
 
-    internal const string LiteralInstruction = MetamagicManifest.LiteralInstruction;
+    internal const string PairedInstruction = MetamagicManifest.PairedInstruction;
 
     internal const string ResponseInstruction = MetamagicManifest.ResponseInstruction;
 

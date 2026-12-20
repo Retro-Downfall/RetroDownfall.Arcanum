@@ -262,7 +262,7 @@ public sealed class ConditionalPilotTests
 
         var function = request["tools"]![0]!["function"]!;
 
-        function["description"] = Manifest.LiteralInstruction;
+        function["description"] = Manifest.PairedInstruction;
 
         Assert.True(probe.Observe(request, "")["declarationMatched"].Yes());
 

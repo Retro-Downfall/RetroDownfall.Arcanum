@@ -262,7 +262,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
     private bool _conditionalRetired;
 
-    internal bool RequiresPrerequisite => LiteralPair is { HasFallback: true } && _harness.Manifest?.Prompt == "recovery";
+    internal bool RequiresPrerequisite => LiteralPair is { HasFallback: true } && _harness.Manifest?.UsesTerminalFallback == true;
 
     internal bool ConfirmedPrerequisite(ToolExecutionPipeline.ConfirmedNativeRead? receipt) =>
         LiteralPair is { } pair && receipt is not null && receipt.ReceiptId != Guid.Empty
@@ -488,7 +488,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
             !ReferenceEquals(tool, nativeTool) ? tool
                 : selection.ObserveChecks ? new CheckDeclaration(nativeTool, _harness.VerifiesBuild)
                 : _harness.UsesReadPlans ? new PlanDeclaration(nativeTool, _harness.RepeatsReads, SupportsSelection, hint)
-                : new ReadDeclaration(nativeTool, hint, _harness.Manifest?.UsesLiteralPair == true)).ToList();
+                : new ReadDeclaration(nativeTool, hint, _harness.Manifest)).ToList();
 
         return provider;
     }
@@ -996,14 +996,15 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         public override JsonElement JsonSchema => native.JsonSchema;
     }
 
-    private sealed class ReadDeclaration(McpBridgeTool native, string hint, bool literal) : AIFunctionDeclaration
+    private sealed class ReadDeclaration(McpBridgeTool native, string hint, MetamagicManifest? manifest) : AIFunctionDeclaration
     {
         public override string Name => native.Name;
 
-        public override string Description => native.Description + (literal ? MetamagicManifest.LiteralInstruction
+        public override string Description => native.Description + (manifest?.Prompt == "paired" ? MetamagicManifest.PairedInstruction
+            : manifest?.UsesLiteralPair == true ? MetamagicManifest.LiteralInstruction
             : " For a conditional second read, include the exact deferred read in metamagic on the prerequisite call. Output only one tool call. If you receive the prerequisite result alone, request the second read only if the prerequisite succeeded." + hint);
 
-        public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema, literal);
+        public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema, manifest?.UsesLiteralPair == true);
 
         private static JsonElement Extend(JsonElement schema, bool literal)
         {

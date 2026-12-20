@@ -100,7 +100,7 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
                     next = next with { Scope = value };
                     break;
 
-                case ("prompt", "schema" or "hint" or "conditional" or "precise" or "literal" or "recovery") when value != Prompt:
+                case ("prompt", "schema" or "hint" or "conditional" or "precise" or "literal" or "recovery" or "paired") when value != Prompt:
                     next = next with { Prompt = value };
                     break;
 
@@ -119,7 +119,15 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         return next;
     }
 
-    internal bool UsesLiteralPair => Prompt is "literal" or "recovery";
+    internal bool UsesLiteralPair => Prompt == "literal" || UsesTerminalFallback;
+
+    internal bool UsesTerminalFallback => Prompt is "recovery" or "paired";
+
+    internal const string PairedInstruction = """
+         For this ordered pair, call read_file ONCE with all four arguments including metamagic. Put the first range at the top level and the second inside metamagic.action.arguments. Use this complete call shape with BOTH paths and ranges replaced from the request
+        {"relativePath":"<first path>","startLine":1,"endLine":1,"metamagic":{"version":1,"when":"readRangeCompleted","action":{"tool":"read_file","arguments":{"relativePath":"<second path>","startLine":1,"endLine":1}}}}
+        Only defer a known read gated by first-read success. If the contents determine the decision, omit metamagic. Never issue both calls together. On failure follow the user's fallback. With both results answer directly in the exact requested format.
+        """;
 
     internal const string LiteralInstruction = """
          When the second read depends only on the first read succeeding, send ONE read_file call. Include the second range in the first call's metamagic argument. Use the two literal paths and ranges in the user's request. Example metamagic value
