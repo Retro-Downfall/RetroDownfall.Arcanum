@@ -20,6 +20,7 @@ using RetroDownfall.Arcanum.Core.Storage;
 using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Data;
 using RetroDownfall.Arcanum.Infrastructure.Repositories;
+using RetroDownfall.Arcanum.Infrastructure.Workspaces;
 using RetroDownfall.Arcanum.Tests.Fixtures;
 using RetroDownfall.Arcanum.Tests.Intelligence;
 using RetroDownfall.Arcanum.Tests.Support;
@@ -1386,6 +1387,9 @@ public sealed class MetamagicQualificationEndpointTests
         CancellationToken ct = deadline.Token;
 
         using ScriptedTransport provider = new(mode is not null && scenario is null or "revoked" or "ranked" or "long", predecessorEndLine, proposalFault, scenario, selection);
+
+        // A retired Guild fence can intentionally outlive its host. Keep it in this fixture's process history.
+        using IDisposable? history = guild ? WorkspaceMutationFence.IsolateProcessHistoryForTests() : null;
 
         await using ArcanumWebApplicationFactory factory = new();
 
