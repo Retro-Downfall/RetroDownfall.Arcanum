@@ -85,9 +85,32 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
         }
     }
 
-    internal bool Compatible(ChatOptions options, string root) =>
-        binding is null || (MetamagicVerifier.Hash(root) == binding.Workspace
-            && string.Equals(PromptCachePlanner.ComputeToolSchemaDigest(options.Tools), binding.Tools, StringComparison.OrdinalIgnoreCase));
+    // Installed revisions qualify native reads. The full catalog still owns provider cost and cache identity.
+    internal static string? OperationDigest(ChatOptions options, string name = "read_file")
+    {
+        if (options.Tools is null) return null;
+
+        AITool? match = null;
+
+        foreach (var tool in options.Tools)
+        {
+            if (!string.Equals(tool.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (match is not null || tool.Name != name || tool is not McpBridgeTool) return null;
+
+            match = tool;
+        }
+
+        return match is null ? null : PromptCachePlanner.ComputeToolSchemaDigest([match]).ToLowerInvariant();
+    }
+
+    internal bool Compatible(ChatOptions options, string root, out string? schema)
+    {
+        schema = OperationDigest(options, ObserveChecks ? "workspace_check" : "read_file");
+
+        return schema is not null && (binding is null || (MetamagicVerifier.Hash(root) == binding.Workspace
+            && string.Equals(schema, binding.Tools, StringComparison.OrdinalIgnoreCase)));
+    }
 
     internal Func<CancellationToken, Task<bool>>? CheckAuthority => recheck;
 
@@ -329,8 +352,6 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     {
         if (_harness.UsesReadPlans != (callback.Decision is ReadDecision { PlanFingerprint: not null })) return false;
 
-        if (!_harness.UsesReadPlans && !_harness.VerifiesBuild && !IsSearch) return InputsCurrent(callback);
-
         // Never hold the transition lock across filesystem or live authority checks.
         var reservation = Volatile.Read(ref _pending);
 
@@ -387,63 +408,29 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         };
     }
 
+    private Func<MetamagicOperation, MetamagicDisposition>? Assess { get; init; }
+
+    internal MetamagicDisposition CurrentAccess => Assess?.Invoke(selection.ObserveChecks
+        ? MetamagicOperation.WorkspaceCheck : MetamagicOperation.Read)
+        ?? (bindingCurrent?.Invoke() == false ? MetamagicDisposition.StalePrerequisite : MetamagicDisposition.Eligible);
+
+    internal bool CanProjectHistory => History is not null && Assess?.Invoke(MetamagicOperation.History) == MetamagicDisposition.Eligible;
+
     internal static MetamagicAttempt? TryCreate(
-        MetamagicSelection? selection, ChatClientLease lease, ChatOptions options,
-        ToolExecutionPipeline.TurnContext context, PingRequest request, bool ordinaryNativeWork)
+        MetamagicSelection selection, ChatClientLease lease, ChatOptions options,
+        ToolExecutionPipeline.TurnContext context, PingRequest request, bool delegated, bool spell,
+        Func<bool> protectedInputs, out MetamagicDisposition disposition)
     {
-        if (selection is null || !lease.UsesOpenAiChatAdapter
-            || !ordinaryNativeWork || context.ClaimLease is null
-            || context.CampaignId is not null || context.SanctumEnabled || context.SanctumPolicyUnreadable
-            || context.Invocation?.Surface is not ArcanumExecutionSurface.SessionBackedOperatorTurn
+        disposition = MetamagicDisposition.UnsupportedRequest;
+
+        if (!lease.UsesOpenAiChatAdapter || request.ForwardClientTools || spell
             || context.WorkspaceRoot is not { } root
             || lease.Provider.Type != AiProviderKind.OpenAICompatible
             || !Uri.TryCreate(lease.Provider.Endpoint, UriKind.Absolute, out Uri? endpoint)
             || endpoint.Scheme != Uri.UriSchemeHttp
             || !IPAddress.TryParse(endpoint.IdnHost, out IPAddress? address) || !IPAddress.IsLoopback(address)
             || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0
-            || endpoint.AbsolutePath.TrimEnd('/') != "/v1")
-        {
-            return null;
-        }
-
-        McpBridgeTool? native = ToolExecutionPipeline.ResolveRegisteredFunction(options, selection.ObserveChecks ? Check : Read) as McpBridgeTool;
-
-        if (native is null || !(selection.ObserveChecks ? native.OwnsWorkspaceCheckResult : native.OwnsNativeReadFile)
-            || !WorkspacePathPolicy.TryCanonicalize(root, out string? canonicalRoot, out bool exists) || !exists
-            || !WorkspacePathPolicy.TryCanonicalize(selection.Workspace, out string? canonicalFixture, out bool fixtureExists) || !fixtureExists
-            || !string.Equals(canonicalRoot, canonicalFixture, StringComparison.Ordinal)
-            || !selection.Compatible(options, canonicalRoot!))
-        {
-            return null;
-        }
-
-        if (!selection.Harness.UsesReadPlans && !selection.Harness.VerifiesBuild && selection.Harness.Manifest is null)
-            return new(native, canonicalRoot!, selection);
-
-        if (selection.Harness.VerifiesBuild && (selection.FixtureSnapshot is null
-            || NativeCheckObservation.Snapshot(canonicalRoot!) != selection.FixtureSnapshot)) return null;
-
-        var owner = InferenceWorkAttempt.Current;
-
-        if (owner is null || !ReferenceEquals(owner.Work.Metamagic, selection)) return null;
-
-        // One interpreter per actual lease. Do not transfer a proposal to a new Work,
-        // retry, tool negotiation or policy, even if the provider/model names coincide.
-        var claim = context.ClaimLease;
-
-        string endpointName = lease.Provider.Endpoint;
-
-        string tools = PromptCachePlanner.ComputeToolSchemaDigest(options.Tools);
-
-        bool Live() => ReferenceEquals(owner.Work.Metamagic, selection) && !owner.WasSteered
-            && !owner.Work.StopToken.IsCancellationRequested && !owner.Token.IsCancellationRequested
-            && !context.ProtectedContent && lease.Provider.Endpoint == endpointName
-            && ((selection.Harness.Selection == MetamagicSelectionPolicy.None && selection.Harness.Manifest is null) ||
-                (ReferenceEquals(claim, context.ClaimLease) && claim.IsExecutable && claim.HoldsActiveExecution == true))
-            && ReferenceEquals(native, ToolExecutionPipeline.ResolveRegisteredFunction(options, selection.ObserveChecks ? Check : Read))
-            && tools == PromptCachePlanner.ComputeToolSchemaDigest(options.Tools);
-
-        bool Current() => ReferenceEquals(owner, InferenceWorkAttempt.Current) && Live();
+            || endpoint.AbsolutePath.TrimEnd('/') != "/v1") return null;
 
         var independent = selection.Harness.IndependentReads(request.Prompt);
 
@@ -453,18 +440,79 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         if (independent.IsEmpty && selection.Harness.Manifest?.Scope == "reads" && pair is null) return null;
 
-        return Current() ? new(native, canonicalRoot!, selection, Current)
+        disposition = MetamagicDisposition.DeniedOperation;
+
+        string name = selection.ObserveChecks ? Check : Read;
+
+        var operation = selection.ObserveChecks ? MetamagicOperation.WorkspaceCheck : MetamagicOperation.Read;
+
+        if (ToolExecutionPipeline.ResolveRegisteredFunction(options, name) is not McpBridgeTool native
+            || !WorkspacePathPolicy.TryCanonicalize(root, out string? canonicalRoot, out bool exists) || !exists
+            || !WorkspacePathPolicy.TryCanonicalize(selection.Workspace, out string? canonicalFixture, out bool fixtureExists) || !fixtureExists
+            || !string.Equals(canonicalRoot, canonicalFixture, StringComparison.Ordinal)) return null;
+
+        disposition = MetamagicDisposition.StalePrerequisite;
+
+        var owner = InferenceWorkAttempt.Current;
+
+        if (owner is null || !selection.Compatible(options, canonicalRoot!, out var schema)) return null;
+
+        var claim = context.ClaimLease;
+
+        string endpointName = lease.Provider.Endpoint;
+
+        MetamagicDisposition Evaluate(MetamagicOperation action, bool registered)
         {
+            var facts = new MetamagicAccess(context.Invocation?.Surface,
+                LocalActor: lease.Provider.Type == AiProviderKind.OpenAICompatible && lease.Provider.Endpoint == endpointName,
+                Delegated: delegated || context.Invocation?.GuildBinding is not null || context.GuildTools is not null,
+                Protected: context.ProtectedContent || protectedInputs(),
+                RestrictedWorkspace: context.CampaignId is not null || context.SanctumEnabled || context.SanctumPolicyUnreadable,
+                WorkCurrent: ReferenceEquals(owner.Work.Metamagic, selection) && !owner.WasSteered
+                    && !owner.Work.StopToken.IsCancellationRequested && !owner.Token.IsCancellationRequested,
+                ClaimCurrent: ReferenceEquals(claim, context.ClaimLease) && claim is { IsExecutable: true, HoldsActiveExecution: true },
+                ReadAvailable: registered && native.OwnsNativeReadFile,
+                CheckAvailable: registered && native.OwnsWorkspaceCheckResult && context.WorkspaceWrite is null);
+
+            return facts.Decide(action);
+        }
+
+        MetamagicDisposition Recheck(MetamagicOperation action) => Evaluate(action,
+            ReferenceEquals(native, ToolExecutionPipeline.ResolveRegisteredFunction(options, name))
+            && schema == MetamagicSelection.OperationDigest(options, name));
+
+        bool Live() => Recheck(operation) == MetamagicDisposition.Eligible;
+
+        bool Current() => ReferenceEquals(owner, InferenceWorkAttempt.Current) && Live();
+
+        bool OwnsEffect() => owner.Work.OwnsToolEffect(owner) && Live();
+
+        disposition = Evaluate(operation, registered: true);
+
+        if (disposition != MetamagicDisposition.Eligible) return null;
+
+        if (selection.Harness.VerifiesBuild && (selection.FixtureSnapshot is null
+            || NativeCheckObservation.Snapshot(canonicalRoot!) != selection.FixtureSnapshot))
+        {
+            disposition = MetamagicDisposition.StalePrerequisite;
+
+            return null;
+        }
+
+        return new(native, canonicalRoot!, selection, Current)
+        {
+            Assess = Recheck,
             LiteralPair = pair,
             _remainingReads = independent.IsEmpty ? null : [.. independent],
-            CheckReadBinding = () => owner.Work.OwnsToolEffect(owner) && Live(),
-            CheckLaunchBinding = selection.Harness.VerifiesBuild ? Live : null,
-        } : null;
+            CheckReadBinding = OwnsEffect,
+            CheckLaunchBinding = selection.ObserveChecks ? OwnsEffect : null,
+        };
     }
 
     internal ChatOptions DescribeToProvider(ChatOptions nativeOptions)
     {
-        if (PlanBudgetSpent || _harness.Next(_harness.Entry, Prepared).Strategy == WizardV1) return nativeOptions;
+        if (PlanBudgetSpent || _harness.Next(_harness.Entry, Prepared).Strategy == WizardV1
+            || CurrentAccess != MetamagicDisposition.Eligible) return nativeOptions;
 
         if (_remainingReads is not null)
         {
@@ -514,20 +562,17 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         // Any new provider pass, including a cache retry, retires the entire prior plan.
         if (toolRounds > 0 && _harness.Entry.Strategy == CompactWorkspaceV1) ledger.CompactOptionalWorkspace();
 
-        if (_harness.UsesReadPlans || _harness.VerifiesBuild || IsSearch)
+        lock (_settlement)
         {
-            lock (_settlement)
-            {
-                _batch = null;
+            _batch = null;
 
-                _pending = null;
+            _pending = null;
 
-                _choice = null;
+            _choice = null;
 
-                _selectorCurrent = null;
+            _selectorCurrent = null;
 
-                PlanOutcome = null;
-            }
+            PlanOutcome = null;
         }
 
         ProposalOutcome = "unknown";
@@ -554,7 +599,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
             {
                 EligibleCount = 1;
 
-                if (IsSearch && batch.Proposal is ReadDecision)
+                if (batch.Proposal is ReadDecision || (batch.Proposal is BuildDecision && !_harness.VerifiesBuild))
                     Volatile.Write(ref _pending, new Reservation(callback, null));
             }
             else if ((SupportsSelection || IsSearch) && batch.Proposal is null) PlanOutcome = ProposalOutcome;

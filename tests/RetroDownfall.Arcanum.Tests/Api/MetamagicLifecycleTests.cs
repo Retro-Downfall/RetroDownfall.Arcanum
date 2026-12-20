@@ -2,19 +2,94 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Api.Intelligence;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Infrastructure.Data;
+using RetroDownfall.Arcanum.Infrastructure.Mcp;
 using RetroDownfall.Arcanum.Tests.Fixtures;
+using RetroDownfall.Arcanum.Tests.Support;
 
 namespace RetroDownfall.Arcanum.Tests.Api;
 
 [Collection("ApiHost")]
 public sealed class MetamagicLifecycleTests
 {
+    [Fact]
+    public void Metamagic_settings_survive_reload_and_restart_without_rewriting_feature_requests()
+    {
+        string path = Path.GetTempFileName();
+
+        try
+        {
+            CheckSettings(path);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static void CheckSettings(string path)
+    {
+        File.WriteAllText(path, "{}");
+
+        var verifier = new MetamagicVerifier("test");
+
+        string? initial = null;
+
+        using var configuration = new ConfigurationManager();
+
+        configuration.AddJsonFile(path, optional: true, reloadOnChange: false);
+
+        static ServiceProvider Bind(IConfiguration configuration) =>
+            new ServiceCollection().Configure<ArcanumSettings>(configuration.GetSection("Arcanum")).BuildServiceProvider();
+
+        using var host = Bind(configuration);
+
+        var current = host.GetRequiredService<IOptionsMonitor<ArcanumSettings>>();
+
+        foreach (var (guild, covenant) in new[] { (false, false), (true, false), (true, true), (false, true), (false, false) })
+        {
+            string json = new JsonObject
+            {
+                ["Arcanum"] = new JsonObject
+                {
+                    ["Features"] = new JsonObject { ["Guild"] = guild, ["Covenant"] = covenant },
+                },
+            }.ToJsonString();
+
+            File.WriteAllText(path, json);
+
+            ((IConfigurationRoot)configuration).Reload();
+
+            using var restarted = new ConfigurationManager();
+
+            restarted.AddJsonFile(path);
+
+            using var fresh = Bind(restarted);
+
+            foreach (var settings in new[] { current.CurrentValue, fresh.GetRequiredService<IOptions<ArcanumSettings>>().Value })
+            {
+                initial ??= verifier.Contract(settings);
+
+                Assert.Equal(initial, verifier.Contract(settings));
+
+                Assert.Equal((guild, covenant), (settings.Features.Guild, settings.Features.Covenant));
+
+                Assert.NotEqual(initial, verifier.Contract(settings with { DefaultModel = "changed" }));
+            }
+
+            Assert.Equal(json, File.ReadAllText(path));
+        }
+    }
+
     private sealed class Inspector : ILocalRuntimeAdapter
     {
         public string AdapterId => "ollama";
@@ -89,6 +164,30 @@ public sealed class MetamagicLifecycleTests
         MetamagicBinding binding = new(Guid.NewGuid(), hash, contract, MetamagicVerifier.ProtocolV2,
             MetamagicVerifier.GradingV2, hash, hash, hash, hash, hash, hash, hash, graph.Digest,
             manifest.Lineage[^1].Parent, graph.PatchDigest!, manifest);
+
+        await using var transport = new ScriptedMcpClient(1);
+
+        using var schema = JsonDocument.Parse("{}");
+
+        var read = new McpBridgeTool("read_file", "read", schema.RootElement, transport, 4096);
+
+        var other = new McpBridgeTool("unrelated", "other", schema.RootElement, transport, 4096);
+
+        var changed = new McpBridgeTool("read_file", "changed", schema.RootElement, transport, 4096);
+
+        var selectedRead = new MetamagicSelection(graph, factory.TempHome, binding: binding with
+        {
+            Workspace = MetamagicVerifier.Hash(factory.TempHome),
+            Tools = PromptCachePlanner.ComputeToolSchemaDigest([read]),
+        });
+
+        Assert.True(selectedRead.Compatible(new() { Tools = [other, read] }, factory.TempHome, out _));
+
+        Assert.False(selectedRead.Compatible(new() { Tools = [changed] }, factory.TempHome, out _));
+
+        Assert.False(selectedRead.Compatible(new() { Tools = [read, changed] }, factory.TempHome, out _));
+
+        Assert.False(selectedRead.Compatible(new() { Tools = [read] }, "different", out _));
 
         var evidence = Encoding.ASCII.GetBytes("arcanum.metamagic.receipts.v2\0" + graph.Digest + graph.PatchDigest + "fixture");
 
@@ -256,6 +355,23 @@ public sealed class MetamagicLifecycleTests
         }
 
         Assert.Equal(first, await Pin());
+
+        var settings = factory.Services.GetRequiredService<IOptionsMonitor<ArcanumSettings>>().CurrentValue;
+
+        var original = settings.Features;
+
+        try
+        {
+            settings.Features = original with { Guild = !original.Guild, Covenant = !original.Covenant };
+
+            Assert.Equal(first, await Pin());
+
+            Assert.Equal(first, await Pin(first.Id));
+        }
+        finally
+        {
+            settings.Features = original;
+        }
 
         Assert.Equal(combined.Digest, await Select("activate", 1, second.Id));
 

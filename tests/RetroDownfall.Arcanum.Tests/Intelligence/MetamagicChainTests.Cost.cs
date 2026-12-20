@@ -65,7 +65,9 @@ public sealed partial class MetamagicChainTests
 
         IList<AITool> tools = [_read];
 
-        string schema = PromptCachePlanner.ComputeToolSchemaDigest(tools);
+        ChatOptions options = new() { Tools = tools };
+
+        string schema = PromptCachePlanner.ComputeToolSchemaDigest(tools).ToLowerInvariant();
 
         // Each of the five schema fields has a four-byte length prefix, even when absent.
         int schemaBytes = 5 * sizeof(int) + Encoding.UTF8.GetByteCount(_read.Name + _read.Description
@@ -78,7 +80,7 @@ public sealed partial class MetamagicChainTests
         {
             schemas++;
 
-            return PromptCachePlanner.ComputeToolSchemaDigest(tools) == schema;
+            return MetamagicSelection.OperationDigest(options) == schema;
         }
 
         string[] files = ["a.txt", "b.txt", "c.txt", "d.txt"];
@@ -113,6 +115,10 @@ public sealed partial class MetamagicChainTests
 
                     for (int hop = 0; hop < 3; hop++)
                     {
+                        // Reload an unrelated preference between settled effects. The measured
+                        // path still performs one lease probe and two exact authority reads.
+                        settings.Features = settings.Features with { Guild = hop == 1, Covenant = hop == 2 };
+
                         var receipt = Receipt(files[hop]);
 
                         reads = schemas = probe.Count = 0;

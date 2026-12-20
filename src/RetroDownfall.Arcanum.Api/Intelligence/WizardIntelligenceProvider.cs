@@ -2818,6 +2818,8 @@ public sealed partial class WizardIntelligenceProvider(
             // exist: measuring head-room without them would overstate what fits.
             CovenantDispatchPlan streamCovenantDispatch = CovenantDispatchPlan.Empty;
 
+            bool localReadContinuation = false;
+
             CovenantPromptContent? streamCovenantContent = null;
 
             SystemPromptDocument baseSystemPromptDocument = SystemPromptBuilder.BuildDocument(
@@ -3529,26 +3531,6 @@ public sealed partial class WizardIntelligenceProvider(
 
                 ChatOptions streamChatOptions = CreateInferenceChatOptions(streamUsesTools, streamTurnContext.InferenceTools, request, lease);
 
-                if (workAttempt?.Work.ObserveOrdinaryTools == true && streamChatOptions.Tools is { Count: > 0 })
-                {
-                    logger.LogInformation("Metamagic ordinary tools {Digest}",
-                        PromptCachePlanner.ComputeToolSchemaDigest(streamChatOptions.Tools).ToLowerInvariant());
-                }
-
-                MetamagicAttempt? metamagic = MetamagicAttempt.TryCreate(
-                    workAttempt?.Work.ForAttempt(request), lease, streamChatOptions, streamTurnContext, request,
-                    workAttempt is not null && !request.ForwardClientTools && streamActiveSpell is null
-                        && (covenantScope is null or { Protection: null, HistoryTainted: false, DerivedSensitivity: null })
-                        && memoryDelegation is null
-                        && !settings.Value.Features.Guild && !settings.Value.Features.Covenant);
-
-                var metamagicInspector = metamagic is null ? null : serviceProvider?.GetService<LocalRuntimeInspector>();
-
-                if (metamagic is not null && !await workAttempt!.Work.Metamagic!.IsValidAsync(
-                    lease, metamagicInspector, settings.Value, inferenceToken).ConfigureAwait(false)) metamagic = null;
-
-                ChatOptions providerChatOptions = metamagic?.DescribeToProvider(streamChatOptions) ?? streamChatOptions;
-
                 if (streamCovenantContent is not null)
                 {
                     // Head-room is measured against the transcript as it stands, and only a Covenant-free
@@ -3561,12 +3543,50 @@ public sealed partial class WizardIntelligenceProvider(
                     RebuildMaterializedSystemPrompt();
                 }
 
+                // Give ordinary Covenant content its full budget before offering an optional declaration.
                 streamCovenantDispatch = ResolveCovenantAdmission(
                     covenantScope,
                     lease,
                     request,
                     chatMessages,
-                    providerChatOptions);
+                    streamChatOptions);
+
+                bool ProtectedInputs() => streamCovenantDispatch.HasAdmittedContent || covenantScope?.HistoryTainted == true
+                    || covenantScope?.Protection is not null || covenantScope?.DerivedSensitivity is not null
+                    || campaignTurn?.Artifact?.Sensitivity is ContentSensitivity.CovenantDerived;
+
+                if (workAttempt?.Work.ObserveOrdinaryTools == true
+                    && MetamagicSelection.OperationDigest(streamChatOptions) is { } digest)
+                    logger.LogInformation("Metamagic ordinary tools {Digest}", digest);
+
+                void RecordDecision(MetamagicDisposition outcome) =>
+                    logger.LogInformation("Metamagic decision {Attempt} {Outcome}", workAttempt!.Id, outcome);
+
+                MetamagicAttempt? metamagic = null;
+
+                LocalRuntimeInspector? metamagicInspector = null;
+
+                if (workAttempt?.Work.ForAttempt(request) is { } revision)
+                {
+                    metamagic = MetamagicAttempt.TryCreate(revision, lease, streamChatOptions, streamTurnContext,
+                        request, memoryDelegation is not null, streamActiveSpell is not null, ProtectedInputs, out var disposition);
+
+                    if (metamagic is not null)
+                    {
+                        metamagicInspector = serviceProvider?.GetService<LocalRuntimeInspector>();
+
+                        if (!await revision.IsValidAsync(lease, metamagicInspector, settings.Value, inferenceToken).ConfigureAwait(false))
+                        {
+                            disposition = MetamagicDisposition.StalePrerequisite;
+
+                            metamagic = null;
+                        }
+                    }
+
+                    RecordDecision(disposition);
+                }
+
+                ChatOptions providerChatOptions = metamagic?.DescribeToProvider(streamChatOptions) ?? streamChatOptions;
 
                 if (streamCovenantDispatch.HasAdmittedContent)
                 {
@@ -3674,6 +3694,12 @@ public sealed partial class WizardIntelligenceProvider(
 
                 int hostToolRoundCount = 0;
 
+                bool onlyLocalReads = memoryDelegation is null && streamActiveSpell is null
+                    && invocationContext is { Surface: ArcanumExecutionSurface.SessionBackedOperatorTurn, GuildBinding: null }
+                    && !request.ForwardClientTools && !streamTurnContext.SanctumEnabled && !streamTurnContext.SanctumPolicyUnreadable;
+
+                localReadContinuation = false;
+
                 MetamagicAttempt.Callback? scheduledAction = null;
 
                 string? metamagicAuthor = null;
@@ -3723,16 +3749,24 @@ public sealed partial class WizardIntelligenceProvider(
                             metamagicMiss ?? metamagic.FallbackReason)
                         : null;
 
-                    if (metamagic is not null && streamToolRoundCount > 0 && !await workAttempt!.Work.Metamagic!.IsValidAsync(
-                        lease, metamagicInspector, settings.Value, inferenceToken).ConfigureAwait(false))
+                    if (metamagic is not null && streamToolRoundCount > 0)
                     {
-                        if (hostAction is not null) continuation?.Retire(logger, "authorityChanged");
+                        var access = await workAttempt!.Work.Metamagic!.IsValidAsync(
+                            lease, metamagicInspector, settings.Value, inferenceToken).ConfigureAwait(false)
+                            ? metamagic.CurrentAccess : MetamagicDisposition.StalePrerequisite;
 
-                        hostAction = null;
+                        if (access != MetamagicDisposition.Eligible)
+                        {
+                            RecordDecision(access);
 
-                        metamagic = null;
+                            if (hostAction is not null) continuation?.Retire(logger, "authorityChanged");
 
-                        providerChatOptions = streamChatOptions;
+                            hostAction = null;
+
+                            metamagic = null;
+
+                            providerChatOptions = streamChatOptions;
+                        }
                     }
 
                     if (hostAction is not null && metamagic!.TryConsume(hostAction))
@@ -3748,7 +3782,12 @@ public sealed partial class WizardIntelligenceProvider(
                     }
                     else
                     {
-                        if (hostAction is not null) continuation?.Retire(logger, "inputChanged");
+                        if (hostAction is not null)
+                        {
+                            RecordDecision(MetamagicDisposition.StalePrerequisite);
+
+                            continuation?.Retire(logger, "inputChanged");
+                        }
 
                         hostAction = null;
 
@@ -3771,7 +3810,7 @@ public sealed partial class WizardIntelligenceProvider(
                         // Scope substitutions to this physical provider pass, including cache binding,
                         // budget attribution and disclosure. Restore on every exit, including retries.
                         using var historyProjection = metamagic?.History?.Project(chatMessages, request.Prompt,
-                            !streamTurnContext.ProtectedContent && workAttempt is { WasSteered: false }, inferenceToken);
+                            metamagic.CanProjectHistory, inferenceToken);
 
                         await RefreshCacheLayoutAsync(providerChatOptions, inferenceToken).ConfigureAwait(false);
 
@@ -3840,6 +3879,9 @@ public sealed partial class WizardIntelligenceProvider(
                         // may stage also passes through, discloses nothing, and earns the admission its
                         // proposal tool runs under — the two obligations are separate, and treating them
                         // as one is what made a first proposal impossible to author.
+                        localReadContinuation = onlyLocalReads && streamToolRoundCount > 0 && !ProtectedInputs()
+                            && !streamTurnContext.ProtectedContent && covenantScope?.MayStage != true;
+
                         Result<CovenantDispatchAdmission?> streamCovenantGate = await AcknowledgeCovenantDispatchAsync(
                                 covenantScope,
                                 streamCovenantDispatch,
@@ -3850,7 +3892,7 @@ public sealed partial class WizardIntelligenceProvider(
                                 chatMessages,
                                 providerChatOptions,
                                 callBreakdown,
-                                inferenceToken)
+                                inferenceToken, localReadContinuation)
                             .ConfigureAwait(false);
 
                         if (streamCovenantGate.IsFailure)
@@ -4457,6 +4499,9 @@ public sealed partial class WizardIntelligenceProvider(
                             logger.LogInformation("Metamagic proposal {Attempt} {Round} {Outcome}",
                                 workAttempt!.Id, streamToolRoundCount, metamagic.ProposalOutcome);
 
+                        if (metamagic?.ProposalOutcome == "absent" && toolCalls.Count == 1)
+                            RecordDecision(MetamagicDisposition.NoAuthoredPlan);
+
                         if (metamagic?.IsSearch == true && toolCalls.Count != 0)
                             logger.LogInformation("Metamagic input {Attempt} {Round} {Outcome}",
                                 workAttempt!.Id, streamToolRoundCount, metamagic.InputOutcome);
@@ -4833,6 +4878,11 @@ public sealed partial class WizardIntelligenceProvider(
 
                                 ToolExecutionPipeline.ProcessedToolCall processed = await processTask.ConfigureAwait(false);
 
+                                onlyLocalReads &= processed.ConfirmedReadFile;
+
+                                if (metamagic is not null && processed.Denied)
+                                    RecordDecision(MetamagicDisposition.DeniedOperation);
+
                                 confirmedRead = processed.NativeRead;
 
                                 confirmedCheck = processed.NativeCheck;
@@ -5090,7 +5140,11 @@ public sealed partial class WizardIntelligenceProvider(
                     if (hostAction is not null)
                     {
                         if ((confirmedRead?.ReceiptId ?? confirmedCheck?.Receipt) is { } successor)
+                        {
                             continuation?.Confirm(logger, successor);
+
+                            RecordDecision(MetamagicDisposition.ExecutedCallback);
+                        }
                         else
                             continuation?.Retire(logger, "unconfirmed");
 
@@ -5380,7 +5434,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                                         Result<CovenantDispatchAdmission?> retryAdmission = await AcknowledgeCovenantDispatchAsync(
                                             covenantScope, streamCovenantDispatch, lease, targetModel, false,
-                                            streamSystemPromptDocument, chatMessages, retryOptions, retryContextBreakdown, ct)
+                                            streamSystemPromptDocument, chatMessages, retryOptions, retryContextBreakdown, ct, localReadContinuation)
                                             .ConfigureAwait(false);
 
                                         if (retryAdmission.IsFailure)
@@ -8726,13 +8780,13 @@ public sealed partial class WizardIntelligenceProvider(
         IReadOnlyList<MeAiChatMessage> messages,
         ChatOptions chatOptions,
         ContextTokenBreakdown breakdown,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool localReadContinuation)
     {
         if (covenantScope?.CampaignPreparation is { IsCompletedSuccessfully: true } prepared
             && prepared.Result.IsSuccess
             && prepared.Result.Value is { } campaign)
         {
-            Result valid = await campaign.ValidateAsync(cancellationToken).ConfigureAwait(false);
+            Result valid = await campaign.ValidateAsync(cancellationToken, localReadContinuation).ConfigureAwait(false);
 
             if (valid.IsFailure)
             {
@@ -8805,7 +8859,7 @@ public sealed partial class WizardIntelligenceProvider(
             && acknowledgedPreparation.Result.IsSuccess
             && acknowledgedPreparation.Result.Value is { } acknowledgedCampaign)
         {
-            Result valid = await acknowledgedCampaign.ValidateAsync(cancellationToken).ConfigureAwait(false);
+            Result valid = await acknowledgedCampaign.ValidateAsync(cancellationToken, localReadContinuation).ConfigureAwait(false);
 
             if (valid.IsFailure)
             {

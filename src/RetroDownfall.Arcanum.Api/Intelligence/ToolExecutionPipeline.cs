@@ -223,6 +223,9 @@ public sealed class ToolExecutionPipeline(
 
         internal ConfirmedNativeRead? NativeRead { get; init; }
 
+        // Ordinary reads also settle a receipt, even when no range observation was requested.
+        internal bool ConfirmedReadFile { get; init; }
+
         internal bool CanReadWorkspaceCheckOutput { get; init; }
 
         internal bool CompletedReadOnlyMcpCall { get; init; }
@@ -948,6 +951,11 @@ public sealed class ToolExecutionPipeline(
                 ? output
                 : null;
 
+        bool confirmedReadFile = recovery is { ResultConfirmed: true, ReusedReceipt: false }
+            && wardedExecution.FailureEvidence is null && executedSuccessfully
+            && !turnContext.ProtectedContent && wardedExecution.Sensitivity is null
+            && registeredFunction is McpBridgeTool { OwnsNativeReadFile: true };
+
         return new ProcessedToolCall(
             callId,
             toolName,
@@ -964,12 +972,10 @@ public sealed class ToolExecutionPipeline(
                 && !turnContext.ProtectedContent && wardedExecution.Sensitivity is null
                     ? check?.Confirm(recovery.ReceiptId, recovery.ResultConfirmed, recovery.ReusedReceipt)
                     : null,
-            NativeRead = readObservation?.Completed is { } read
-                && recovery is { ResultConfirmed: true, ReusedReceipt: false }
-                && wardedExecution.FailureEvidence is null && executedSuccessfully
-                && !turnContext.ProtectedContent && wardedExecution.Sensitivity is null
-                    ? new(recovery.ReceiptId, read)
-                    : null,
+            ConfirmedReadFile = confirmedReadFile,
+            NativeRead = confirmedReadFile && readObservation?.Completed is { } read
+                ? new(recovery!.ReceiptId, read)
+                : null,
             CanReadWorkspaceCheckOutput = readableCheckOutput is not null,
             CompletedReadOnlyMcpCall = executedSuccessfully && !turnContext.ProtectedContent
                 && wardedExecution.Sensitivity is null && registeredFunction is McpBridgeTool { ReportsReadOnly: true },

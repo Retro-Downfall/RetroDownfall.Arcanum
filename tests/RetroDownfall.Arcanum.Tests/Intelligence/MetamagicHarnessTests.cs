@@ -44,9 +44,11 @@ public sealed class MetamagicHarnessTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Only_one_receipt_can_consume_a_literal_and_a_fresh_attempt_cannot_replay_it(bool compact)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Only_one_receipt_can_consume_a_literal_and_a_fresh_attempt_cannot_replay_it(bool compact, bool revoked)
     {
         TempWorkspace workspace = new();
 
@@ -66,7 +68,9 @@ public sealed class MetamagicHarnessTests
 
             var selection = new MetamagicSelection(compact ? MetamagicHarness.HistoryCombined : MetamagicHarness.Guarded, workspace.Root);
 
-            MetamagicAttempt attempt = new(read, workspace.Root, selection);
+            bool authorized = true;
+
+            MetamagicAttempt attempt = new(read, workspace.Root, selection, () => authorized);
 
             ContextMaterializationLedger ledger = new(null, new(4, 4, 4096, 4096));
 
@@ -126,6 +130,23 @@ public sealed class MetamagicHarnessTests
             MetamagicAttempt retry = new(read, workspace.Root, selection);
 
             Assert.Null(retry.Settle(0, receipt, true));
+
+            Assert.False(retry.TryConsume(winner));
+
+            authorized = !revoked;
+
+            Assert.Equal(!revoked, attempt.TryConsume(winner));
+
+            if (revoked)
+            {
+                ChatOptions ordinary = new() { Tools = [read] };
+
+                Assert.Same(ordinary, attempt.DescribeToProvider(ordinary));
+            }
+
+            authorized = true;
+
+            Assert.False(attempt.TryConsume(winner));
 
             retry.Prepare(ledger, 0);
 

@@ -53,6 +53,8 @@ The navigation is intentionally limited to:
 
 The host reads `ARCANUM_METAMAGIC_GRADER_PUBLIC_KEY` at startup. It is the independent verifier's public P-256 key in base64 DER SubjectPublicKeyInfo format. Keep the private signing key outside the host, tool workspaces and model processes. A missing key leaves ordinary Wizard active. Changing the key invalidates existing qualifications. The [qualification protocol](Arcanum.METAMAGIC.md#qualification-and-activation) and [operator controls](Arcanum.Command.Reference.md#arcanum-metamagic) govern activation. The fast model cannot approve a candidate. The isolated experiment overrides require a Testing host using in-memory test credentials.
 
+`features.guild` and `features.covenant` retain their saved values independently of the selected Metamagic revision. Enabling either service leaves an otherwise eligible local read available. Actual delegation, protected input and changes to relevant authority still restrict reuse. See [per-operation eligibility](Arcanum.METAMAGIC.md#per-operation-eligibility) for the shared Session behavior.
+
 ## Preset workflow
 
 Compendium consumes the same `IConfigurationPresetService`, immutable catalog, planner, state, and persistence results as `arcanum preset`; it does not maintain UI-only descriptions or duplicate overlay/apply logic. A preset is a versioned partial overlay, not a new `arcanum.json` section or a hidden runtime mode. The five workflow presets are current v2 definitions; Advanced/Custom remains v1:

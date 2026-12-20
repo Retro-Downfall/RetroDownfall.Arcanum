@@ -27,6 +27,9 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
     {
         MetamagicSelection? selected = pinned ?? MetamagicSelection.Capture(configuration, request);
 
+        if (selected is null)
+            _logger.LogInformation("Metamagic decision {Outcome}", MetamagicDisposition.NoSelectedRevision);
+
         selected = Applicable(selected, request);
 
         lock (_gate)
@@ -52,7 +55,12 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
             _logger.LogInformation("Metamagic applicability {Revision} {Outcome} {Microseconds}",
                 candidate.Digest, applies ? "applied" : "ordinary", (long)Stopwatch.GetElapsedTime(start).TotalMicroseconds);
 
-            if (!applies) return null;
+            if (!applies)
+            {
+                _logger.LogInformation("Metamagic decision {Outcome}", MetamagicDisposition.UnsupportedRequest);
+
+                return null;
+            }
         }
 
         return selected;

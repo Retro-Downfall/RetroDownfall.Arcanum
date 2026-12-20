@@ -6,10 +6,13 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Api.Intelligence;
 using RetroDownfall.Arcanum.Api.Security;
 using RetroDownfall.Arcanum.Api.Serialization;
 using RetroDownfall.Arcanum.Core.Configuration;
+using RetroDownfall.Arcanum.Core.Covenant;
+using RetroDownfall.Arcanum.Tests.LongRest;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
@@ -65,6 +68,8 @@ public sealed class MetamagicQualificationEndpointTests
             scoped: known, conditional: true);
 
         AssertSuccessful(run, marker, count);
+
+        Assert.Contains(!known ? "UnsupportedRequest" : replace ? "StalePrerequisite" : "ExecutedCallback", run.Decisions);
 
         string Description(RequestObservation request)
         {
@@ -366,6 +371,8 @@ public sealed class MetamagicQualificationEndpointTests
         var run = await RunAsync("search-v2", true, marker, task: NegativeRead, scenario: scenario, manifest: RecoveryRead);
 
         AssertSuccessful(run, marker, count);
+
+        Assert.Contains(scenario is null ? "ExecutedCallback" : "NoAuthoredPlan", run.Decisions);
 
         Assert.All(run.Requests, r => Assert.DoesNotContain("The prerequisite read failed.", r.Body));
     }
@@ -745,6 +752,69 @@ public sealed class MetamagicQualificationEndpointTests
         AssertSuccessful(combined, marker, 2);
 
         Assert.True(combined.AdvertisedProposal);
+    }
+
+    [SkippableTheory]
+    [InlineData(CovenantTurnAbsence.Empty)]
+    [InlineData(CovenantTurnAbsence.CapabilityUnavailable)]
+    public async Task Local_read_survives_unrelated_changes_during_confirmation(CovenantTurnAbsence absence)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var baseline = new OptionalContext(absence);
+
+        var ordinary = await RunAsync(null, true, marker, confirmation: new(BoundaryAction.Toggle),
+            guild: true, covenant: true, optional: baseline);
+
+        AssertSuccessful(ordinary, marker, 3);
+
+        Assert.Equal(1, baseline.Acquisitions);
+
+        var context = new OptionalContext(absence);
+
+        var boundary = new ConfirmationBoundary(BoundaryAction.Toggle);
+
+        var run = await RunAsync("guarded", true, marker, confirmation: boundary, guild: true, covenant: true, optional: context);
+
+        AssertSuccessful(run, marker, 2);
+
+        Assert.Equal([0, 1], boundary.Rounds);
+
+        Assert.Equal(1, context.Acquisitions);
+
+        Assert.Single(run.Decisions, value => value == "ExecutedCallback");
+
+        Assert.DoesNotContain("ExecutedCallback", ordinary.Decisions);
+    }
+
+    [SkippableTheory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task Idle_features_preserve_confirmed_native_reads(bool streaming, bool guild, bool covenant)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var ordinary = await RunAsync(null, streaming, marker, guild: guild, covenant: covenant);
+
+        AssertSuccessful(ordinary, marker, 3);
+
+        Assert.Contains("NoSelectedRevision", ordinary.Decisions);
+
+        var guarded = await RunAsync("guarded", streaming, marker, guild: guild, covenant: covenant);
+
+        Assert.True(guarded.AdvertisedProposal);
+
+        AssertSuccessful(guarded, marker, 2);
     }
 
     [SkippableTheory]
@@ -1308,7 +1378,8 @@ public sealed class MetamagicQualificationEndpointTests
         bool writeReady = true, int predecessorEndLine = 1, string? proposalFault = null,
         ConfirmationBoundary? confirmation = null, bool capPredecessor = false, bool writeResult = true, string? scenario = null,
         string? selection = null, bool? scoped = null, bool conditional = false,
-        string? manifest = null, string? task = null, bool? parallel = null)
+        string? manifest = null, string? task = null, bool? parallel = null,
+        bool guild = false, bool covenant = false, OptionalContext? optional = null)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(60));
 
@@ -1345,8 +1416,8 @@ public sealed class MetamagicQualificationEndpointTests
             }],
             Features = settings.Features with
             {
-                Guild = false,
-                Covenant = false,
+                Guild = guild,
+                Covenant = covenant,
                 Apprentices = false,
                 Lexicon = false,
                 Reasoning = false,
@@ -1363,6 +1434,24 @@ public sealed class MetamagicQualificationEndpointTests
 
         factory.ServiceOverrides = services =>
         {
+            if (optional is not null)
+            {
+                var original = services.Last(d => d.ServiceType == typeof(IOptionsMonitor<ArcanumSettings>));
+
+                services.Remove(original);
+
+                services.AddSingleton<IOptionsMonitor<ArcanumSettings>>(sp =>
+                {
+                    var monitor = (IOptionsMonitor<ArcanumSettings>)original.ImplementationFactory!(sp);
+
+                    return new LongRestConfigurationEpochTests.NotifyingOptions(monitor.CurrentValue);
+                });
+
+                services.RemoveAll<ICovenantContextProvider>();
+
+                services.AddSingleton<ICovenantContextProvider>(optional);
+            }
+
             services.RemoveAll<ILoggerFactory>();
 
             services.AddSingleton<ILoggerFactory>(_ => new LoggerFactory([observer]));
@@ -1488,7 +1577,25 @@ public sealed class MetamagicQualificationEndpointTests
             {
                 await confirmation.Reached.Task.WaitAsync(ct);
 
-                if (confirmation.Action == BoundaryAction.Replace)
+                if (confirmation.Action == BoundaryAction.Toggle)
+                {
+                    var monitor = Assert.IsType<LongRestConfigurationEpochTests.NotifyingOptions>(
+                        factory.Services.GetRequiredService<IOptionsMonitor<ArcanumSettings>>());
+
+                    var features = monitor.CurrentValue.Features;
+
+                    Assert.Equal(guild, features.Guild);
+
+                    Assert.Equal(covenant, features.Covenant);
+
+                    monitor.Set(monitor.CurrentValue with
+                    {
+                        Features = features with { Guild = !guild, Covenant = !covenant },
+                    });
+
+                    Assert.Equal((!guild, !covenant), (monitor.CurrentValue.Features.Guild, monitor.CurrentValue.Features.Covenant));
+                }
+                else if (confirmation.Action == BoundaryAction.Replace)
                 {
                     string original = Path.Combine(workspace, scenario == "long" ? "docs/page2.txt" : ResultPath);
                     string replacement = original + ".replacement";
@@ -1575,7 +1682,7 @@ public sealed class MetamagicQualificationEndpointTests
             continuations = frames.Count(frame => frame.Type == IntelligenceEventType.WorkContinuation);
 
             if (scenario != "pressure" && !capPredecessor && proposalFault is null
-                && (confirmation is null || confirmation.Action is BoundaryAction.Steer or BoundaryAction.Replace))
+                && (confirmation is null || confirmation.Action is BoundaryAction.Steer or BoundaryAction.Replace or BoundaryAction.Toggle))
             {
                 Assert.True(terminal.Type == IntelligenceEventType.Result, response);
 
@@ -1759,6 +1866,8 @@ public sealed class MetamagicQualificationEndpointTests
             && scenario is null or "ranked" && !capPredecessor && proposalFault is null && confirmation is null
             && entries.Data!.Any(e => e.Content == marker))
         {
+            Assert.True(provider.AdvertisedProposal, $"Missing declaration with Guild={guild}, Covenant={covenant}, sends={provider.Requests.Count}");
+
             Assert.Equal(3, callbacks.Length);
 
             Assert.Contains(" register ", callbacks[0]);
@@ -1772,15 +1881,32 @@ public sealed class MetamagicQualificationEndpointTests
             Assert.NotEqual(callbacks[0].Split(' ')[2], callbacks[2].Split(' ')[2]);
         }
 
-        return new(answer, entries.Data!, provider.Requests.ToArray(), provider.AdvertisedProposal, error, continuations, usage, finishReason);
+        var outcomes = observer.Entries.Select(e => e.Message)
+            .Where(message => message.StartsWith("Metamagic decision ", StringComparison.Ordinal))
+            .Select(message => message.Split(' ')[^1]).ToArray();
+
+        return new(answer, entries.Data!, provider.Requests.ToArray(), provider.AdvertisedProposal, error, continuations, usage, finishReason, outcomes);
     }
 
     private sealed record RunObservation(string Answer, EntryDto[] Entries, IReadOnlyList<RequestObservation> Requests,
-        bool AdvertisedProposal, string? Error, int Continuations, ChatCompletionUsage? Usage, string? FinishReason);
+        bool AdvertisedProposal, string? Error, int Continuations, ChatCompletionUsage? Usage, string? FinishReason, string[] Decisions);
 
     private sealed record RequestObservation(string Body, string[] ReadPaths, string[] ToolResults);
 
-    private enum BoundaryAction { Lose, LoseSuccessor, Stop, Steer, Replace }
+    private enum BoundaryAction { Lose, LoseSuccessor, Stop, Steer, Replace, Toggle }
+
+    private sealed class OptionalContext(CovenantTurnAbsence absence) : ICovenantContextProvider
+    {
+        internal int Acquisitions { get; private set; }
+
+        public ValueTask<Result<CovenantTurnContext>> BeginTurnAsync(ArcanumInvocationContext invocation,
+            Guid logicalTurnId, CancellationToken cancellationToken)
+        {
+            Acquisitions++;
+
+            return ValueTask.FromResult(Result<CovenantTurnContext>.Success(CovenantTurnContext.Absent(absence)));
+        }
+    }
 
     private sealed class ConfirmationBoundary(BoundaryAction action, int round = 0)
     {

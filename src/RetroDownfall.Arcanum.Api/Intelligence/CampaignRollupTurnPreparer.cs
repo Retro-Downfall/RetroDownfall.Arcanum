@@ -60,9 +60,22 @@ public sealed class CampaignRollupTurnSnapshot(
     internal void RecordTerminal(Error error) => _terminalOutcome = SessionTurnClaimOutcome.Discarded(
         error.Code, Primitives.ArcanumErrorMapper.ResolveStatusCode(error.Code), []);
 
-    private Result ValidateConfiguration()
+    internal (bool Guild, bool Covenant)? ReadPreferences { get; init; }
+
+    private Result ValidateConfiguration(bool localReadContinuation)
     {
         ArcanumSettings configuration = settings.CurrentValue;
+
+        // A Session claim can exist solely for tool persistence. Preserve the original claim digest
+        // and every other configuration dependency. Never relax maintenance or protected dispatch.
+        if (localReadContinuation && ReadPreferences is { } accepted
+            && (configuration.Features.Guild != accepted.Guild || configuration.Features.Covenant != accepted.Covenant))
+        {
+            configuration = configuration with
+            {
+                Features = configuration.Features with { Guild = accepted.Guild, Covenant = accepted.Covenant },
+            };
+        }
 
         if ((requiresRollups && !configuration.ResolveIntelligence().EnableCampaignRollups)
             || CampaignRollupTurnPreparer.ConfigurationDigest(configuration) != _configurationDigest)
@@ -79,9 +92,11 @@ public sealed class CampaignRollupTurnSnapshot(
         return Result.Success();
     }
 
-    public async Task<Result> ValidateAsync(CancellationToken cancellationToken)
+    public Task<Result> ValidateAsync(CancellationToken cancellationToken) => ValidateAsync(cancellationToken, false);
+
+    internal async Task<Result> ValidateAsync(CancellationToken cancellationToken, bool localReadContinuation)
     {
-        Result configuration = ValidateConfiguration();
+        Result configuration = ValidateConfiguration(localReadContinuation);
 
         if (configuration.IsFailure)
         {
@@ -143,7 +158,7 @@ public sealed class CampaignRollupTurnSnapshot(
 
         // Every awaited validator can observe a configuration transition. Recheck the full
         // settings and the monotonic Long Rest stamp at the actual successful dispatch boundary.
-        return ValidateConfiguration();
+        return ValidateConfiguration(localReadContinuation);
     }
 
     public async ValueTask DisposeAsync()
@@ -257,6 +272,8 @@ public sealed class CampaignRollupTurnPreparer(
         TurnIdempotencyRequestIdentity? accepted = TurnIdempotencyAmbient.RequestIdentity;
 
         ArcanumSettings preparationSettings = settings.CurrentValue;
+
+        var requestedFeatures = (preparationSettings.Features.Guild, preparationSettings.Features.Covenant);
 
         if (!IsLiveEligible(preparationSettings, request, invocation, requireProtectedToolPersistence))
         {
@@ -688,7 +705,11 @@ public sealed class CampaignRollupTurnPreparer(
             }
 
             CampaignRollupTurnSnapshot snapshot = new(artifact, campaign, boundRequest, store, settings, resolver, authority, lease, claims,
-                configurationDigest, maintainRollups, longRestStamp, longRestConfiguration, rootEnricher, invocation.UsesGlobalWorkspaceSelection);
+                configurationDigest, maintainRollups, longRestStamp, longRestConfiguration, rootEnricher, invocation.UsesGlobalWorkspaceSelection)
+            {
+                ReadPreferences = campaign == CanonicalCampaignContext.GlobalOnly && !maintainRollups && artifact is null
+                    ? requestedFeatures : null,
+            };
 
             transferred = true;
 

@@ -54,8 +54,11 @@ internal sealed class MetamagicVerifier(string? publicKey)
     internal static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
     internal string Contract(ArcanumSettings settings) =>
-        Hash(string.Join("\n", "metamagic-v1", Runtime.Value, System.Environment.Version.ToString(), publicKey,
-            JsonSerializer.Serialize(settings, ConfigurationJsonContext.Default.ArcanumSettings)));
+        Hash(string.Join("\n", "metamagic-read-v2", Runtime.Value, System.Environment.Version.ToString(), publicKey,
+            JsonSerializer.Serialize(settings with
+            {
+                Features = settings.Features with { Guild = false, Covenant = false },
+            }, ConfigurationJsonContext.Default.ArcanumSettings)));
 
     internal static bool Matches(byte[]? bytes, string expected) =>
         bytes is { Length: > 0 and <= 10485760 } && Convert.ToHexStringLower(SHA256.HashData(bytes)) == expected;
