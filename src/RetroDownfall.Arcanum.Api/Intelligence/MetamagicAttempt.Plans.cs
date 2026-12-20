@@ -165,6 +165,12 @@ internal sealed partial class MetamagicAttempt
         return callback;
     }
 
+    internal bool IsSequenceDiscovery(ChatOptions native, List<FunctionCallContent> calls) =>
+        _harness.Manifest?.UsesSequence == true && !RetireDeclaration && calls.Count > 0
+        && calls.TrueForAll(call => call.Name is "list_directory" or "search_workspace"
+            && ToolExecutionPipeline.ResolveRegisteredFunction(native, call.Name) is { } tool
+            && ReadOnlyToolProvenance.IsCurrent(tool));
+
     private sealed class SequenceDeclaration(McpBridgeTool native) : AIFunctionDeclaration
     {
         public override string Name => native.Name;

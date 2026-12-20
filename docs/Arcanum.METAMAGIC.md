@@ -859,16 +859,17 @@ For example, propose `["plan:guarded","prompt:hint"]`. When the parent incurs mi
 
 ### Compact read sequences
 
-In an open-ended coding task the actor may learn the exact source and test paths only after searching the workspace. With `prompt:sequence`, the Wizard keeps the optional declaration available after discovery. The actor supplies a normal root read and one to five literal follow-ups. For example, once both files and ranges are known the actor can request
+In an open-ended coding task the actor may learn the exact source and test paths only after listing a directory or searching the workspace. With `prompt:sequence`, the Wizard keeps the optional declaration available after discovery. The actor chooses bounded ranges when the user supplied none and preserves explicitly requested ranges. It supplies a normal root read and one to five literal follow-ups. For example, a model that needs two consecutive pages of a long source file followed by its test can request
 
 ```json
 {
   "relativePath": "src/Parser.cs",
-  "startLine": 12,
-  "endLine": 24,
+  "startLine": 1,
+  "endLine": 100,
   "metamagic": {
     "version": 3,
     "reads": [
+      { "relativePath": "src/Parser.cs", "startLine": 101, "endLine": 200 },
       { "relativePath": "tests/ParserTests.cs", "startLine": 4, "endLine": 12 }
     ]
   }
@@ -877,7 +878,11 @@ In an open-ended coding task the actor may learn the exact source and test paths
 
 Control version 3 applies only to this declaration. Use the existing version 2 search manifest with the ordered edits `["plan:chain","context:history","prompt:sequence"]` from the ordinary baseline. The default scope is `always`. The [Core compiler](../src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicPlan.cs) produces `root → read1 → …` with one `readRangeCompleted` guard per link. The resulting plan uses the same fingerprint, binding, settlement, budgets and invalidation rules as a fully specified version 2 graph with those node IDs and edges. The declaration is a Microsoft.Extensions.AI function description. The original native tool owns every execution.
 
-The provider sees a short hint on the read declaration and one example in `ChatOptions.Instructions`. This keeps the guidance with the eligible call, outside the user's request and stored history. The Wizard clones the options, preserves the caller's instructions and accounts for the added text before dispatch. A change to either piece of guidance changes the sequence revision. A structured-output repair uses the native options because it cannot interpret new proposals. Other prompt families keep their existing revision identity.
+The provider sees a hint on the read declaration and one example in `ChatOptions.Instructions`. The Wizard clones the options and preserves the caller's instructions. A structured-output repair uses the native options because it cannot interpret new proposals. Other prompt families keep their existing revision identity.
+
+After a successful round consisting entirely of native `list_directory` or `search_workspace` calls, the next model request can include a short planning hint beside the last result. The Wizard checks the registered tools' provenance, the completed round and the matching result ID. Repetition, recovery advice, steering or loss of eligibility suppresses the hint. The fixed text contains no tool output, inferred path or executable instruction from the workspace. The existing guidance delimiters keep the provider's message order intact. The hint contributes to the measured request and yields to context pressure before semantic material or tool evidence is dropped. It disappears on scope exit, including cancellation and fallback. The original result remains in history. The sequence revision binds all three pieces of guidance.
+
+Count schema exposure, read decisions and confirmed callbacks separately. The proposal stage reports `absent` when the model supplied no control on a tool round with the declaration available. For sequences, the narrower `NoAuthoredPlan` decision requires a sole `read_file` with a valid literal path and range. Listings, searches, writes, batches, tests and final answers cannot contribute to that count. Even two consecutive completed reads do not prove that the model could choose both before seeing the first result.
 
 When a result determines the next target, the model should omit the control and inspect that result. The host never infers paths or dependencies from adjacent calls. An incomplete range, stale file identity or unavailable receipt cannot release the next read. The current decision model only orders independent eligible reads. This sequence has a single eligible successor and requires no selector, embedding or additional authoring call.
 

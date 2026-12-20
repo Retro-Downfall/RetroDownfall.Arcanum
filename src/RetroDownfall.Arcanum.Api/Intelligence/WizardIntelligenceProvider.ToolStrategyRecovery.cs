@@ -16,6 +16,31 @@ public sealed partial class WizardIntelligenceProvider
 
         private const string CloseGuidance = "</arcanum_recovery_guidance>";
 
+        private static string EscapeGuidance(string output) =>
+            output.Replace(OpenGuidance, "&lt;arcanum_recovery_guidance>", StringComparison.Ordinal)
+                .Replace(CloseGuidance, "&lt;/arcanum_recovery_guidance>", StringComparison.Ordinal);
+
+        private static string WithGuidance(string output, string guidance) =>
+            $"{output}\n\n{OpenGuidance}\n{guidance}\n{CloseGuidance}";
+
+        // Scope the static hint to one physical send. Keep the provider's role order
+        // and restore the original observation even on cancellation or fallback.
+        internal sealed class DiscoveryHint(FunctionResultContent result, string original) : IDisposable
+        {
+            public void Dispose() => result.Result = original;
+        }
+
+        internal static DiscoveryHint? ProjectDiscovery(List<MeAiChatMessage> messages, string? callId)
+        {
+            if (callId is null || messages is not [.., { Role: var role,
+                Contents: [FunctionResultContent { Result: string output } result] }]
+                || role != ChatRole.Tool || result.CallId != callId || string.IsNullOrWhiteSpace(output)) return null;
+
+            result.Result = WithGuidance(EscapeGuidance(output), MetamagicManifest.DiscoveryInstruction);
+
+            return new(result, output);
+        }
+
         private MeAiChatMessage? _guidance;
 
         private (MeAiChatMessage Message, FunctionResultContent Content, string Output, string Advice)? _toolGuidance;
@@ -36,8 +61,7 @@ public sealed partial class WizardIntelligenceProvider
                 {
                     if (content is not FunctionResultContent { Result: string output } result) continue;
 
-                    result.Result = output.Replace(OpenGuidance, "&lt;arcanum_recovery_guidance>", StringComparison.Ordinal)
-                        .Replace(CloseGuidance, "&lt;/arcanum_recovery_guidance>", StringComparison.Ordinal);
+                    result.Result = EscapeGuidance(output);
                 }
             }
         }
@@ -204,7 +228,7 @@ public sealed partial class WizardIntelligenceProvider
 
                 _toolGuidance = (message, result, output, guidance);
 
-                result.Result = $"{output}\n\n{OpenGuidance}\n{guidance}\n{CloseGuidance}";
+                result.Result = WithGuidance(output, guidance);
 
                 return true;
             }

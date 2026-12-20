@@ -3708,6 +3708,8 @@ public sealed partial class WizardIntelligenceProvider(
 
                 string? metamagicMiss = null;
 
+                string? discoveryCall = null;
+
                 inferenceError = null;
 
                 inferenceTypedError = null;
@@ -3814,6 +3816,11 @@ public sealed partial class WizardIntelligenceProvider(
                         using var historyProjection = metamagic?.History?.Project(chatMessages, request.Prompt,
                             metamagic.CanProjectHistory, inferenceToken);
 
+                        using var discoveryHint = metamagic is { RetireDeclaration: false }
+                            ? ToolStrategyRecovery.ProjectDiscovery(chatMessages, discoveryCall) : null;
+
+                        discoveryCall = null;
+
                         await RefreshCacheLayoutAsync(providerChatOptions, inferenceToken).ConfigureAwait(false);
 
                         Result AdmitProviderPass(out ContextTokenBreakdown breakdown) => EnsureContextBudgetWithMaterializations(
@@ -3827,7 +3834,8 @@ public sealed partial class WizardIntelligenceProvider(
                             systemPromptAttribution: () => selectedSystemPromptBuild.Attribution,
                             progress: toolLoopProgressDetector,
                             discloseWorkspaceMutations: CanDiscloseWorkspaceMutations(),
-                            strategyRecovery: strategyRecovery);
+                            strategyRecovery: strategyRecovery,
+                            discoveryHint: discoveryHint);
 
                         Result streamContextGate = AdmitProviderPass(out ContextTokenBreakdown callBreakdown);
 
@@ -3835,6 +3843,8 @@ public sealed partial class WizardIntelligenceProvider(
                         // actual tool sequence can invalidate its ordinal references.
                         if (historyProjection is { IsIntact: false })
                         {
+                            discoveryHint?.Dispose();
+
                             historyProjection.Dispose();
 
                             // Prepare already retired the prior plan. No callback or new proposal
@@ -4501,7 +4511,7 @@ public sealed partial class WizardIntelligenceProvider(
                             logger.LogInformation("Metamagic proposal {Attempt} {Round} {Outcome}",
                                 workAttempt!.Id, streamToolRoundCount, metamagic.ProposalOutcome);
 
-                        if (metamagic?.ProposalOutcome == "absent" && toolCalls.Count == 1)
+                        if (metamagic?.IsUnplannedCall(toolCalls, roundUpdates) == true)
                             RecordDecision(MetamagicDisposition.NoAuthoredPlan);
 
                         if (metamagic?.IsSearch == true && toolCalls.Count != 0)
@@ -5202,6 +5212,9 @@ public sealed partial class WizardIntelligenceProvider(
 
                         bool mayReuse = !repeatedRound && !offeredGuidance && roundCompletedSuccessfully
                             && workAttempt is { WasSteered: false };
+
+                        discoveryCall = mayReuse && metamagic.IsSequenceDiscovery(streamChatOptions, toolCalls)
+                            ? toolCalls[^1].CallId : null;
 
                         if (metamagic.SupportsSelection)
                         {
@@ -8982,7 +8995,8 @@ public sealed partial class WizardIntelligenceProvider(
         Func<SystemPromptAttributionMap?>? systemPromptAttribution = null,
         ToolLoopProgressDetector? progress = null,
         bool discloseWorkspaceMutations = false,
-        ToolStrategyRecovery? strategyRecovery = null)
+        ToolStrategyRecovery? strategyRecovery = null,
+        ToolStrategyRecovery.DiscoveryHint? discoveryHint = null)
     {
         int contextWindowLimit = ArcanumSettingClamps.ContextWindowLimit(lease.Provider.ContextWindowLimit);
         ModelCallContext context = BuildModelCallContext(lease, request);
@@ -9014,7 +9028,15 @@ public sealed partial class WizardIntelligenceProvider(
         // Last call's optional facts must not evict fresh evidence or semantic materializations.
         progress?.WorkspaceMutations.RemoveProjection(chatMessages);
 
-        if (ledger is not null && onSemanticDropped is not null)
+        // Optional guidance must yield before any evidence or semantic material.
+        if (discoveryHint is not null && Count(chatMessages) > contextWindowLimit)
+        {
+            discoveryHint.Dispose();
+
+            latestFullBreakdown = null;
+        }
+
+        if (latestFullBreakdown is null && ledger is not null && onSemanticDropped is not null)
         {
             CascadeSemanticDrops(
                 ledger,

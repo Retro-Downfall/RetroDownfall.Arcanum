@@ -101,6 +101,31 @@ public sealed partial class MetamagicChainTests
     }
 
     [Fact]
+    public void Sequence_example_compiles_adjacent_pages_and_another_file_as_one_guarded_plan()
+    {
+        var options = SequenceAttempt().DescribeToProvider(new ChatOptions { Tools = [_read] });
+
+        string example = Assert.Single(options.Instructions!.Split('\n'), line => line.StartsWith('{'));
+
+        var call = JsonElement.Parse(example);
+
+        Assert.True(MetamagicAttempt.ReadArguments.TryRead(call, out var root));
+
+        var graph = MetamagicPlan.Compile(call.GetProperty("metamagic"),
+            new(root.RelativePath, root.StartLine, root.EndLine), sequence: true);
+
+        Assert.NotNull(graph);
+
+        var next = graph.Nodes[1].Read;
+
+        Assert.Equal(root.RelativePath, next.RelativePath);
+
+        Assert.Equal(root.EndLine + 1, next.StartLine);
+
+        Assert.NotEqual(root.RelativePath, graph.Nodes[2].Read.RelativePath);
+    }
+
+    [Fact]
     public void Sequence_guidance_follows_the_projected_native_read_and_preserves_existing_instructions()
     {
         var sequence = SequenceAttempt();
@@ -118,6 +143,34 @@ public sealed partial class MetamagicChainTests
         Assert.Equal(options.Instructions + "\n\n" + MetamagicManifest.SequenceInstruction, presented.Instructions);
 
         Assert.Same(_read, Assert.Single(options.Tools));
+    }
+
+    [Fact]
+    public void Sequence_counts_only_single_literal_reads_without_a_plan()
+    {
+        var attempt = SequenceAttempt();
+
+        var call = new MetamagicAttempt.ReadArguments("a.txt", 1, 1).CreateCall("read");
+
+        List<FunctionCallContent> calls = [call];
+
+        attempt.Prepare(_ledger, 0);
+
+        Assert.Null(attempt.Decode(calls, [], 0).Value);
+
+        Assert.False(attempt.IsUnplannedCall(calls, []));
+
+        call.RawRepresentation = OpenAI.Chat.ChatToolCall.CreateFunctionToolCall("read", "read_file",
+            BinaryData.FromString("""{"relativePath":"a.txt","startLine":1,"endLine":1}"""));
+
+        Assert.True(attempt.IsUnplannedCall(calls, []));
+
+        Assert.False(attempt.IsUnplannedCall([call, new("search", "search_workspace", null)], []));
+
+        call.RawRepresentation = OpenAI.Chat.ChatToolCall.CreateFunctionToolCall("read", "read_file",
+            BinaryData.FromString("""{"relativePath":"../a.txt","startLine":1,"endLine":1}"""));
+
+        Assert.False(attempt.IsUnplannedCall(calls, []));
     }
 
     [Fact]

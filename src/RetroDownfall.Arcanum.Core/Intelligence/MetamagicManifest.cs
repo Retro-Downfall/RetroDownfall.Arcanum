@@ -69,7 +69,7 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         // policy keeps the earlier precise declaration. Historical scopes are unchanged.
         string domain = Scope == "reads" ? "arcanum.metamagic.revision.v2.exact-ranges\0" : "arcanum.metamagic.revision.v2\0";
 
-        if (UsesSequence) domain += "ordered-reads.v3\0" + SequenceInstruction + "\0" + SequenceHint + "\0";
+        if (UsesSequence) domain += "ordered-reads.v3.discovery.v1\0" + SequenceInstruction + "\0" + SequenceHint + "\0" + DiscoveryInstruction + "\0";
 
         return MetamagicVerifier.Hash(domain + JsonSerializer.Serialize(revision, MetamagicJson.Default.MetamagicRevision));
     }
@@ -132,10 +132,14 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
 
     internal const string SequenceHint = " Include the remaining known ranges in metamagic.reads when the next read depends only on success.";
 
+    internal const string DiscoveryInstruction = """
+        For a source and its test, use read_file ONCE including metamagic with version 3 and reads. This safely implements a requirement that each read must succeed before the next. Use small ranges. If the content determines the next read, omit metamagic.
+        """;
+
     internal const string SequenceInstruction = """
         Always obey the following read_file tool schema. For 2 to 6 distinct known ranges where each follow-up depends only on the previous read succeeding, issue ONE tool call using the metamagic parameter. The host checks that each file read succeeds before it runs the next. Here is a three-range example.
-        {"relativePath":"lib/a.cs","startLine":2,"endLine":7,"metamagic":{"version":3,"reads":[{"relativePath":"lib/b.cs","startLine":2,"endLine":6},{"relativePath":"lib/c.cs","startLine":4,"endLine":8}]}}
-        Use exact requested paths and ranges. If you need to inspect a result first to determine the next range, omit metamagic. Issue the tool call directly without commentary.
+        {"relativePath":"src/a.cs","startLine":1,"endLine":100,"metamagic":{"version":3,"reads":[{"relativePath":"src/a.cs","startLine":101,"endLine":200},{"relativePath":"tests/a.cs","startLine":1,"endLine":40}]}}
+        Use exact requested paths and ranges. During exploration, choose your own ranges on paths found by listing or search. Plan related reads together, including a source and its tests. If you need to inspect a result first to determine the next range, omit metamagic. Issue the tool call directly without commentary.
         """;
 
     internal const string PairedInstruction = """

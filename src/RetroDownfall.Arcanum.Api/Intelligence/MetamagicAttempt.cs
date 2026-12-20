@@ -714,6 +714,13 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         return proposal;
     }
 
+    // Schema exposure includes discovery and mutation calls. Count a missing
+    // sequence only on a reply that could have carried a literal read root.
+    internal bool IsUnplannedCall(List<FunctionCallContent> calls, IReadOnlyList<ChatResponseUpdate> updates) =>
+        ProposalOutcome == "absent" && calls.Count == 1
+        && (_harness.Manifest?.UsesSequence != true || TryDecodeLiteral(calls, updates, 0, out var root)
+            && MetamagicPlan.ValidLiteral(new(root.RelativePath, root.StartLine, root.EndLine)));
+
     private Result<Proposal?> DecodeBatch(MetamagicNode model, MetamagicNode tools,
         List<FunctionCallContent> calls, IReadOnlyList<ChatResponseUpdate> updates, int round)
     {

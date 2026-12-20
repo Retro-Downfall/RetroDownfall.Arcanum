@@ -378,7 +378,7 @@ internal sealed class MetamagicPlan
     private static int? ReadInteger(JsonElement value) =>
         value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) ? number : null;
 
-    private static bool ValidLiteral(MetamagicLiteral read) =>
+    internal static bool ValidLiteral(MetamagicLiteral read) =>
         read.StartLine is >= 1 and <= MaxStartLine && read.EndLine >= read.StartLine
         && read.EndLine - read.StartLine < MaxReadLines && ValidRelativePath(read.RelativePath);
 

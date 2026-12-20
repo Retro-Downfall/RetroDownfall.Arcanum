@@ -55,6 +55,68 @@ public sealed class MetamagicQualificationEndpointTests
                      "operations":["plan:guarded","scope:knownPair","prompt:precise"]}]}
         """;
 
+    [SkippableTheory]
+    [InlineData(true, 1)]
+    [InlineData(false, 1)]
+    [InlineData(true, 3)]
+    public async Task Sequence_after_directory_discovery_only_advances_on_a_full_page(bool streaming, int firstEnd)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("search-v2", streaming, marker, predecessorEndLine: firstEnd,
+            scenario: "discover", manifest: MetamagicChainTests.SequenceManifest,
+            task: "Find the result in the documentation and return its last value.");
+
+        Assert.Equal(3, run.Requests.Count);
+
+        Assert.DoesNotContain("NoAuthoredPlan", run.Decisions);
+
+        Assert.Equal(firstEnd == 1, run.Decisions.Contains("ExecutedCallback"));
+
+        Assert.Equal(firstEnd == 1 ? marker : "STOP", run.Answer);
+
+        Assert.DoesNotContain(marker, run.Requests[1].Body);
+
+        var request = JsonNode.Parse(run.Requests[1].Body)!;
+
+        var read = request["tools"]!.AsArray().Single(t => t!["function"]!["name"]!.ToString() == "read_file")!["function"]!;
+
+        var control = read["parameters"]!["properties"]!["metamagic"]!;
+
+        Assert.Equal(3, control["properties"]!["version"]!["enum"]![0]!.GetValue<int>());
+
+        var messages = request["messages"]!.AsArray();
+
+        Assert.Contains(messages, message => message!["role"]!.ToString() == "system"
+            && message["content"]!.ToString().Contains(MetamagicManifest.SequenceInstruction, StringComparison.Ordinal));
+
+        Assert.Equal("tool", messages[^1]!["role"]!.ToString());
+
+        string listing = messages[^1]!["content"]!.ToString();
+
+        string original = run.Requests[2].ToolResults[0];
+
+        Assert.Contains("result.txt", original);
+
+        Assert.StartsWith(original, listing);
+
+        string guidance = listing[original.Length..];
+
+        Assert.Contains("metamagic", guidance);
+
+        Assert.DoesNotContain(ResultPath, guidance);
+
+        Assert.DoesNotContain("metamagic", original);
+
+        Assert.DoesNotContain(run.Requests[2].ToolResults, result => result.Contains("metamagic", StringComparison.Ordinal));
+
+        Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains(guidance, StringComparison.Ordinal));
+
+        Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains(MetamagicManifest.SequenceInstruction, StringComparison.Ordinal));
+    }
+
     [SkippableFact]
     public async Task Sequence_instructions_and_control_are_absent_from_structured_output_repairs()
     {
@@ -1556,7 +1618,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         if (writeResult)
         {
-            await File.WriteAllTextAsync(Path.Combine(workspace, ResultPath), marker, ct);
+            await File.WriteAllTextAsync(Path.Combine(workspace, ResultPath), scenario == "discover" ? "ready\n" + marker : marker, ct);
         }
 
         using HttpClient client = factory.CreateAuthenticatedClient();
@@ -1731,6 +1793,7 @@ public sealed class MetamagicQualificationEndpointTests
                     {
                         "long" or "trim" or "duplicateTrim" => 5,
                         "chain" or "pair" => 3,
+                        "discover" => predecessorEndLine == 1 ? 3 : 2,
                         "shortMiddle" or "noProgress" => 2,
                         "replan" => 4,
                         "repeat" => 3,
@@ -2071,6 +2134,42 @@ public sealed class MetamagicQualificationEndpointTests
                 output["content"] = "STEERED";
                 finishReason = "stop";
             }
+            else if (scenario == "discover")
+            {
+                if (results.Length == 0)
+                {
+                    output["tool_calls"] = new JsonArray(new JsonObject
+                    {
+                        ["id"] = "listing", ["type"] = "function",
+                        ["function"] = new JsonObject { ["name"] = "list_directory", ["arguments"] = """{"relativePath":"docs"}""" },
+                    });
+
+                    finishReason = "tool_calls";
+                }
+                else if (results.Length == 1)
+                {
+                    Assert.Contains("result.txt", results[0]);
+
+                    var call = ReadCall(ResultPath, "page", false);
+
+                    int next = predecessorEndLine + 1;
+
+                    call["function"]!["arguments"] = $$$"""
+                        {"relativePath":"docs/result.txt","startLine":1,"endLine":{{{predecessorEndLine}}},"metamagic":{"version":3,
+                        "reads":[{"relativePath":"docs/result.txt","startLine":{{{next}}},"endLine":{{{next}}}}]}}
+                        """;
+
+                    output["tool_calls"] = new JsonArray(call);
+
+                    finishReason = "tool_calls";
+                }
+                else
+                {
+                    output["content"] = results.Length == 3 ? results[2].Trim() : "STOP";
+
+                    finishReason = "stop";
+                }
+            }
             else if (scenario is "trim" or "duplicateTrim")
             {
                 int index = Requests.Count - 1;
@@ -2310,11 +2409,32 @@ public sealed class MetamagicQualificationEndpointTests
         {
             JsonElement function = call.GetProperty("function");
 
+            if (scenario == "discover" && call.GetProperty("id").GetString() == "listing")
+            {
+                Assert.Equal("list_directory", function.GetProperty("name").GetString());
+
+                return "docs";
+            }
+
             Assert.Equal("read_file", function.GetProperty("name").GetString());
 
             using var arguments = JsonDocument.Parse(function.GetProperty("arguments").GetString()!);
 
             Assert.False(arguments.RootElement.TryGetProperty("metamagic", out _));
+
+            if (scenario == "discover")
+            {
+                Assert.Equal(ResultPath, arguments.RootElement.GetProperty("relativePath").GetString());
+
+                bool root = call.GetProperty("id").GetString() == "page";
+
+                Assert.Equal(root ? 1 : 2, arguments.RootElement.GetProperty("startLine").GetInt32());
+
+                Assert.Equal(root ? predecessorEndLine : 2, arguments.RootElement.GetProperty("endLine").GetInt32());
+
+                return ResultPath;
+            }
+
             Assert.Equal(1, arguments.RootElement.GetProperty("startLine").GetInt32());
             string path = arguments.RootElement.GetProperty("relativePath").GetString()!;
 
@@ -2413,7 +2533,7 @@ public sealed class MetamagicQualificationEndpointTests
 
             string fragments = string.Empty;
 
-            if (delta["tool_calls"] is JsonArray { Count: 1 } single && (scenario is "replan" or "chain" or "noProgress" or "shortMiddle" || proposalFault is not null))
+            if (delta["tool_calls"] is JsonArray { Count: 1 } single && (scenario is "replan" or "chain" or "noProgress" or "shortMiddle" or "discover" || proposalFault is not null))
             {
                 JsonNode function = single[0]!["function"]!;
 
