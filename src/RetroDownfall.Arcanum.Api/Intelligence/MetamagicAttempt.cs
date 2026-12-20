@@ -114,6 +114,13 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
         return compiled.IsSuccess ? compiled.Value : null;
     }
 
+    // An isolated operator needs the exact host schema before signing. The provider projection is lossy.
+    internal static bool ObserveOrdinaryTools(IConfiguration? configuration) =>
+        configuration?["ASPNETCORE_ENVIRONMENT"] == "Testing"
+        && configuration["ARCANUM_TEST_IN_MEMORY_CREDENTIALS"] == "1"
+        && configuration["ARCANUM_METAMAGIC_GRADER_PUBLIC_KEY"] is { Length: > 0 }
+        && configuration["ARCANUM_METAMAGIC_QUALIFICATION"] is null;
+
     internal static MetamagicSelection? Capture(IConfiguration? configuration, PingRequest request)
     {
         if (configuration?["ARCANUM_TEST_IN_MEMORY_CREDENTIALS"] != "1"
@@ -174,6 +181,8 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 {
     // The internal MCP receiver has its own execution context. Capture the owner
     // explicitly for pre-start checks and require ambient identity in Wizard itself.
+    private Func<bool>? CheckReadBinding { get; init; }
+
     private Func<bool>? CheckLaunchBinding { get; init; }
 
     private const string Control = "metamagic";
@@ -260,7 +269,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     {
         if (selection.CheckAuthority is { } check && !await check(token).ConfigureAwait(false)) return false;
 
-        return bindingCurrent?.Invoke() == true && _selectorCurrent?.Invoke() != false;
+        return (CheckReadBinding ?? bindingCurrent)?.Invoke() == true && _selectorCurrent?.Invoke() != false;
     }
 
     internal string FallbackReason => _harness.Next(_harness.Entry, Prepared).Strategy == WizardV1
@@ -418,6 +427,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
         return Current() ? new(native, canonicalRoot!, selection, Current)
         {
+            CheckReadBinding = () => owner.Work.OwnsToolEffect(owner) && Live(),
             CheckLaunchBinding = selection.Harness.VerifiesBuild ? Live : null,
         } : null;
     }

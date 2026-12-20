@@ -27,7 +27,7 @@ internal sealed class ScriptedProvider : IAsyncDisposable
         get { lock (sends) return [.. sends]; }
     }
 
-    private ScriptedProvider(string model, Respond respond)
+    private ScriptedProvider(string model, Respond respond, Func<string, Task<JsonObject?>>? management, int limit)
     {
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
 
@@ -42,12 +42,13 @@ internal sealed class ScriptedProvider : IAsyncDisposable
 
         app = builder.Build();
 
-        app.Run(context => HandleAsync(context, model, respond));
+        app.Run(context => HandleAsync(context, model, respond, management, limit));
     }
 
-    internal static async Task<ScriptedProvider> StartAsync(string model, Respond respond, CancellationToken token)
+    internal static async Task<ScriptedProvider> StartAsync(string model, Respond respond, CancellationToken token,
+        Func<string, Task<JsonObject?>>? management = null, int limit = 4)
     {
-        var server = new ScriptedProvider(model, respond);
+        var server = new ScriptedProvider(model, respond, management, limit);
 
         try
         {
@@ -85,11 +86,28 @@ internal sealed class ScriptedProvider : IAsyncDisposable
 
     internal static JsonObject Answer(string value) => new() { ["role"] = "assistant", ["content"] = value };
 
-    private async Task HandleAsync(HttpContext context, string model, Respond respond)
+    private async Task HandleAsync(HttpContext context, string model, Respond respond,
+        Func<string, Task<JsonObject?>>? management, int limit)
     {
         try
         {
             var token = context.RequestAborted;
+
+            if (management is not null && HttpMethods.IsGet(context.Request.Method)
+                && context.Request.Path.Value is "/api/version" or "/api/ps")
+            {
+                var result = await management(context.Request.Path.Value);
+
+                if (result is null) context.Response.StatusCode = 503;
+                else
+                {
+                    context.Response.ContentType = "application/json";
+
+                    await context.Response.WriteAsync(Compact(result), token);
+                }
+
+                return;
+            }
 
             // Wizard discovers the configured model before the first chat. Discovery neither
             // enters the scripted turn nor consumes a physical inference slot.
@@ -126,7 +144,7 @@ internal sealed class ScriptedProvider : IAsyncDisposable
                 ordinal = sends.Count;
             }
 
-            Require(ordinal <= 4 && request["model"].Text() == model && request["stream"].Yes(), "providerSequence");
+            Require(ordinal <= limit && request["model"].Text() == model && request["stream"].Yes(), "providerSequence");
 
             var delta = await respond(request, count, ordinal, token);
 

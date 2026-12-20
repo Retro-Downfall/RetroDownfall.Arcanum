@@ -110,7 +110,8 @@ internal static partial class Operator
     private static JsonObject EnvironmentFor(string[] fields) =>
         new(fields.ToDictionary(k => k, k => (JsonNode?)Digest(new JsonArray("fixture", k))));
 
-    internal static JsonObject SyntheticV2(string path, string contract, Func<byte[], byte[]> sign, Action<JsonObject> publish)
+    internal static JsonObject SyntheticV2(string path, string contract, Func<byte[], byte[]> sign, Action<JsonObject> publish,
+        Dependencies installed)
     {
         static JsonArray Families(int start) => new([.. Enumerable.Range(start, 1024).Select(i => new JsonObject
         {
@@ -120,6 +121,14 @@ internal static partial class Operator
         var environment = EnvironmentFor(["model", "lease", "tools", "fixture", "suite", "workspace"]);
 
         environment["contract"] = contract;
+
+        environment["model"] = installed.Model;
+
+        environment["lease"] = installed.Lease;
+
+        environment["tools"] = installed.Tools;
+
+        environment["workspace"] = installed.Workspace;
 
         var reserved = Families(2048);
 

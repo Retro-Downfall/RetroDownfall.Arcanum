@@ -16,7 +16,7 @@ The [continuation witness](#verifying-skipped-continuations) verifies the origin
 - Extend [typed selection](#selecting-independent-reads) evidence beyond a coached read pair.
 - Extend [multi-generation read search](#composed-read-policies) to additional measured adapters and representative populations.
 - Qualify [visual grounding](#visual-grounding) on a future authorized surface. The offline replay runs on both platforms.
-- Qualify sustained savings across representative task families.
+- Expand the [sustained qualification pilot](#sustained-qualification-pilot) to independently owned populations before claiming savings.
 
 The chain fixture requires three dependent reads A, B and C. A successful receipt for A permits B. B's own receipt permits C. Ordinary Wizard makes four requests when it chooses one action per request and then answers. A persistent plan can specify all three literal reads in the initial request and answer in the second. Require two independently verified omissions from the same plan. Change the file before C, stop the Work, or make the next choice depend on the meaning of B. In each case withhold C and let the appropriate owner settle or resume reasoning. When all actions were independent, compare with ordinary native batching.
 
@@ -915,6 +915,43 @@ No resumable prompt, answer, raw proposal, credential or protected checkpoint is
 "$MM" erase --state "$out/model"
 ```
 
+## Sustained qualification pilot
+
+Use the [sustained driver](../tools/RetroDownfall.Arcanum.Metamagic/Search/SustainedCommand.cs) to compare one fixed policy against simpler strategies. The pilot has no signing key and cannot select a revision. Run the synthetic check on either native platform first. It must reject a cheaper candidate that loses every recovery task. Keep the visual suite and the installed control below separate.
+
+```sh
+"$MM" sustain --self-test
+parent=$(mktemp -d)
+state="$parent/study"
+"$MM" sustain --live --state "$state" --executable "$APP" \
+    --model qwen4:35b --model-digest "$MODEL_DIGEST" > "$parent/summary.json"
+```
+
+For live work use the macOS arm64 publish, an installed local model and its full artifact digest. Set `APP` to the verified host binary. Use a private local parent and a new state directory. Keep the plan digest printed before dispatch and the resulting `reportDigest` independently. Read the disposition even after a nonzero exit. Treat an interrupted owner as exposed. Do not replace a failed row or reroll the prompt. Recompute the score offline on either platform using the saved `result` and the independent report digest.
+
+```sh
+"$MM" sustain --inspect --state "$state" --report-digest "$REPORT_DIGEST"
+```
+
+### Assignment and cost
+
+[Study construction](../tools/RetroDownfall.Arcanum.Metamagic/Search/SustainedStudy.cs) verifies the pinned [pre-tuning policy](../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Evaluation.v2.json) and commits the inputs, environment, ordering and ceilings before inference. Each generated family keeps both fixed wordings together. Every strategy sees the same files and prompt in a fresh profile and Session. Reverse strategy order on the second repeat. A generated search, validation or final slot exercises partition checks only. It supplies no private example. Only the independent owner can reserve real splits after merging connected repositories, workspaces, near duplicates and equivalent prompts.
+
+- The primary cold block has 308 assignments. Each of seven families has two wordings, eleven arms and two repeats. [The fixtures](../tools/RetroDownfall.Arcanum.Metamagic/Probes/SustainedCase.cs) trace a C# expression across four sources, follow a conditional dependency, read a large routing table, answer a single read, choose a file from new evidence, stop at a missing manifest and read three independent values in any order. The coding task measures source inspection. It provides no evidence of repository repair.
+- A separate 44-assignment negative control requires a directory listing to discover an unknown filename. A further 44 assignments repeat the dependency case with a preloaded model and fresh Sessions. Preloading sends no task content. Record startup, turn latency and the reported model and accelerator bytes separately. Keep cold and warm results separate.
+- The 396 assignments cap exposure at 12,976,128 tokens and zero paid external inference. Reserve a complete 22-assignment block before either order runs. Each assignment allows 300 seconds, 32 calls and 32,768 tokens, subject to tighter transport limits. Check the estimated next request with its output allowance before sending and reconcile reported usage afterwards. An estimate cannot guarantee the final charge. Preserve observed partial costs. Budget exhaustion, missing totals or an invariant failure stop further dispatch. Unattempted work stays in the denominator.
+- This sample exercises the matrix at bounded cost. Repeats, wording changes and cache blocks do not increase the independent family count. The minimum final population is 1,024 independent families per critical stratum, at least 7,168 total. The owner must justify precision and total cost from pilot variation before search. One family per stratum cannot estimate within-stratum variation. Keep the reference commit and final evidence requirements in the policy intact.
+
+### Reading the result
+
+The ordinary arm runs Wizard from the measured binary with the graph inactive. The graph baseline adds no declaration. Native batching permits multiple independent calls only in the batching family. A fixed guarded sequence applies to a known conditional pair. Both controls fall back to ordinary when inapplicable. The retained arm advertises the original callback without dispatch. Single-use and persistent plans exercise different continuation limits. Context-only uses bounded history. The selector uses fixed ordering with no extra inference. The combined revision uses a precise declaration, known-pair scope, guarded execution and history references. Its matched no-execution control retains the proposal. These are frozen research arms. The deployed comparison still requires the historical reference and a signed finalist.
+
+The [observer](../tools/RetroDownfall.Arcanum.Metamagic/Probes/SustainedProbe.cs) limits replies to fixture operations, checks provider settings and compares physical usage with the host. Grade the answer, observed arguments, ordered results and stored Session independently of reuse. A host-issued call needs a verified callback, matching native receipts, call identities and a gap in physical sends before it counts as certified. Repeated requests and history references alone provide no such evidence.
+
+Read [the score](../tools/RetroDownfall.Arcanum.Metamagic/Search/SustainedScoring.cs) by block, critical stratum and wording. Compare verified, failed, inconclusive and late rows. Include refused replies, malformed proposals, no-plan turns and scope misses. Stage totals count events. Stage rates count distinct turns over all assignments. Inspect unknown counts before interpreting a zero. Compare completion, paired family differences and uncertainty, total and uncached input, output, calls, tokens per assignment and per verified task, repeated declaration bytes and p95. Output tokens per second uses whole turn time including tool work. All physical model sends here use the same actor. Authoring cost covers the entire output of proposal-bearing sends. The fixed comparison spends zero new offline tuning tokens. A conditional break-even estimate excludes earlier development and historical search.
+
+Equal-call context savings are descriptive. A critical loss vetoes an aggregate win. The simplest adequate arm must clear every measured critical group before comparison with the combined policy. A null result means none qualified for that comparison. Even a complete pilot returns `noSelection` and `eligible: false`. Keep the local evidence private. Share aggregate losses, unknowns and scope limits alongside successes. Crucible remains the owner of general task outcomes.
+
 ## Qualification and activation
 
 The selected candidate remains inactive for ordinary turns through final evaluation. Atomically reserve the sealed workload for the exact finalist and protocol before the first final dispatch. Only one owner can acquire it. Record exposure durably before sending any task. Concurrent or interrupted attempts cannot reuse an exposed workload as fresh. Apply the frozen paired protocol once. Preserve a failing or inconclusive outcome. Any adaptive retry requires a fresh sealed population. The installer or operator can always select ordinary Wizard for subsequent work.
@@ -929,7 +966,9 @@ Only the independent benchmark owner calls [`Final.Execute` or `Final.ExecuteV2`
 4. A trusted `observe` adapter returns all paired assignments, invariant outcomes, independently observed facts and grading cost. The task agent receives only its authorized inputs. Compare exact markers, ordered reads and source revisions. A process check requires completed execution, correct exit, all required tests, no failures or skipped cases and the independent check. Verify transport accounting for every assigned row. Missing evidence cannot count as a pass.
 5. Store the signed measurement and the digest-bound compressed report in the encrypted Grimoire. A failure or inconclusive decision cannot activate. At most 64 qualifications can be retained at once. Revoke unused records to release capacity. Selection requires the [operator command](Arcanum.Command.Reference.md#arcanum-metamagic). A different selection changes future admissions. Revocation invalidates the pinned evidence itself.
 
-For an installed **control-plane test** on macOS arm64, run the following against an isolated publish. It generates a disposable signer, two version 1 controls and a synthetic two-generation version 2 comparison inside a temporary profile. It uses no inference and provides no evidence of production savings.
+For an **installed selection and execution test** on macOS arm64, run the following against an isolated publish. A disposable signer and scripted provider exercise real admission, negotiation, tool execution and settlement. The published host runs without a qualification override. It observes the ordinary tool schema fingerprint before provider projection only in the isolated Testing profile with in-memory credentials and a grader key. Compare selected and actual revision on each turn. Confirm an eligible read from fresh and bound Sessions, replay the bound turn under its original key without a new effect and exercise concurrent eligible and out-of-scope turns. Require ordinary fallback on drift and degraded service, rollback to the prior revision, and retirement on revocation during a pending action. End on ordinary Wizard.
+
+Read the physical request ceiling, cold host startup and warm CLI status timings independently. This control does not run a model or establish credential recovery across a process restart. Its synthetic signatures exercise the publication path. Its confirmed native effects do not count as live certificates.
 
 ```bash
 "$MM" operator --executable /absolute/path/to/arcanum

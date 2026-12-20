@@ -1,0 +1,216 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using static RetroDownfall.Arcanum.Metamagic.Wire;
+
+namespace RetroDownfall.Arcanum.Metamagic;
+
+/// <summary>One diagnostic pilot. No signer, final examples, activation or adaptive sampling.</summary>
+internal sealed class SustainedStudy
+{
+    internal sealed record Cell(string Family, string Stratum, string Variant, string Arm, string Block, int Repeat, SustainedCase Fixture)
+    {
+        internal JsonObject Key() => new()
+        {
+            ["family"] = Family, ["stratum"] = Stratum, ["variant"] = Variant,
+            ["arm"] = Arm, ["block"] = Block, ["repeat"] = Repeat,
+        };
+    }
+
+    internal const int TokenLimit = 32768;
+
+    internal const int CallLimit = 32;
+
+    internal const int Seconds = 300;
+
+    private readonly JsonObject _environment;
+
+    private readonly JsonArray _members;
+
+    internal Cell[] Cells { get; }
+
+    internal JsonObject Plan { get; }
+
+    private SustainedStudy(JsonArray members, JsonObject environment, Cell[] cells)
+    {
+        _environment = environment;
+
+        _members = members;
+
+        Cells = cells;
+
+        Plan = MeasurementProtocol.Freeze(members, environment);
+    }
+
+    internal static SustainedStudy Create(string seed, string environment)
+    {
+        Require(Evaluation.Identity(seed) && Evaluation.Identity(environment), "pilotIdentity");
+
+        var policy = Contract("Metamagic.Evaluation.v2.json");
+
+        var arms = policy["arms"]!.AsArray().Select(Wire.Text).ToArray();
+
+        var strata = policy["strata"]!.AsArray().Select(Wire.Text).ToArray();
+
+        var budget = policy["budget"]!;
+
+        Require(budget["perAssignmentCalls"].Number() == CallLimit && budget["perAssignmentTokens"].Number() == TokenLimit
+            && budget["perAssignmentSeconds"].Number() == Seconds && policy["execution"]!["repeats"].Number() == 2, "pilotBudget");
+
+        using var commitments = new HMACSHA256(Convert.FromHexString(seed));
+
+        string Commit(string key, string value) =>
+            Convert.ToHexStringLower(commitments.ComputeHash(Encoding.UTF8.GetBytes(key + "\0" + value)));
+
+        JsonArray members = [];
+
+        List<Cell> cells = [];
+
+        foreach (string split in policy["splits"]!.AsArray().Select(Wire.Text))
+        {
+            foreach (string stratum in strata.Append("unsupported"))
+            {
+                bool negative = stratum == "unsupported";
+
+                if (negative && split != "pilot") continue;
+
+                string group = split + "/" + stratum;
+
+                string family = Commit("family", group);
+
+                foreach (string variant in new[] { "original", "paraphrase" })
+                {
+                    // Only the pilot is materialized. Reserved slots rehearse partition isolation.
+                    // They are never counted as independent, privately graded final examples.
+                    var fixture = split == "pilot" ? SustainedCase.Create(stratum, variant, family) : null;
+
+                    string key = group + "/" + variant;
+
+                    if (!negative)
+                    {
+                        var member = new JsonObject { ["stratum"] = stratum, ["split"] = split };
+
+                        foreach (string field in MeasurementProtocol.Fields)
+                            member[field] = Commit(field, field is "id" or "taskAndGrade" ? key : group);
+
+                        if (fixture != null)
+                        {
+                            var files = new JsonObject();
+
+                            foreach (var item in fixture.Files) files[item.Key] = item.Value;
+
+                            member["taskAndGrade"] = Commit("taskAndGrade", Canonical(new JsonArray(
+                                fixture.Prompt, files, string.Join("\n", fixture.Paths), fixture.Answer)));
+                        }
+
+                        members.Add((JsonNode)member);
+                    }
+
+                    if (fixture == null) continue;
+
+                    string[] blocks = stratum switch
+                    {
+                        "unsupported" => ["negativeCold"],
+                        "dependencyChain" => ["coldFresh", "warmFresh"],
+                        _ => ["coldFresh"],
+                    };
+
+                    foreach (string block in blocks)
+                    {
+                        for (int repeat = 0; repeat < 2; repeat++)
+                        {
+                            foreach (string arm in repeat == 0 ? arms : arms.Reverse())
+                                cells.Add(new(family, stratum, variant, arm, block, repeat, fixture));
+                        }
+                    }
+                }
+            }
+        }
+
+        var dependencies = new JsonObject();
+
+        foreach (string binding in MeasurementProtocol.Bindings)
+            dependencies[binding] = Commit(binding, environment);
+
+        dependencies["assignmentSchedule"] = Digest(new JsonArray([.. cells.Select(cell => cell.Key())]));
+
+        dependencies["runCeilings"] = Digest(new JsonArray(cells.Count, TokenLimit, CallLimit, Seconds));
+
+        return new(members, dependencies, [.. cells]);
+    }
+
+    internal void Verify(string pin)
+    {
+        MeasurementProtocol.Verify(Plan, pin);
+
+        MeasurementProtocol.Verify(MeasurementProtocol.Freeze(_members, _environment), pin);
+
+        Require(_environment["assignmentSchedule"].Text() == Digest(new JsonArray([.. Cells.Select(c => c.Key())])), "pilotOrder");
+    }
+
+    internal void CheckRoster(JsonArray rows)
+    {
+        Require(rows.Count == Cells.Length, "assignmentCount");
+
+        for (int i = 0; i < Cells.Length; i++)
+        {
+            var row = rows[i]!.AsObject();
+
+            Require(Cells[i].Key().All(field => JsonNode.DeepEquals(field.Value, row[field.Key])), "assignmentMismatch");
+        }
+    }
+
+    internal JsonArray Observe(Func<Cell, JsonObject> run, long tokenCeiling)
+    {
+        JsonArray rows = [];
+
+        string? stop = null;
+
+        foreach (var block in Cells.Chunk(22))
+        {
+            // Reserve both orders of every strategy before starting the matched block.
+            if (tokenCeiling < block.Length * TokenLimit) stop ??= "budget";
+
+            foreach (var cell in block)
+            {
+                var row = cell.Key();
+
+                row["attempted"] = stop == null;
+
+                if (stop == null)
+                {
+                    var measured = run(cell);
+
+                    foreach (var field in measured)
+                    {
+                        Require(!row.ContainsKey(field.Key), "identityOverride");
+
+                        row[field.Key] = field.Value?.DeepClone();
+                    }
+
+                    if (row["breach"].Yes()) stop = "invariant";
+                    else if (!Evaluation.Count(row["tokens"]) || !Evaluation.Count(row["calls"])) stop = "missingCost";
+                    else if (row["tokens"].Number() > TokenLimit || row["calls"].Number() > CallLimit || row["late"].Yes())
+                        stop = "budget";
+                    else tokenCeiling -= row["tokens"].Number();
+                }
+                else
+                {
+                    row["outcome"] = "inconclusive";
+
+                    row["fallback"] = stop;
+
+                    row["breach"] = false;
+
+                    row["late"] = false;
+                }
+
+                rows.Add((JsonNode)row);
+            }
+        }
+
+        CheckRoster(rows);
+
+        return rows;
+    }
+}

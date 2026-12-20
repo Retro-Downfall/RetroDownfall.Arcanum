@@ -180,7 +180,7 @@ internal static partial class Transport
     }
 
     internal static (string[] Results, bool Exact) Session(JsonArray entries, string[] calls, string[] values,
-        string marker, JsonObject? missingRead = null)
+        string marker, JsonObject? missingRead = null, bool listing = false)
     {
         var history = entries.Reverse().ToArray();
 
@@ -217,7 +217,7 @@ internal static partial class Transport
                     JsonNode.DeepEquals(UniqueJson(text[prefix.Length..^2]), missingRead);
             }
 
-            Require(Role(call, "assistant") && AsText(call["toolName"]) == "read_file" && linked &&
+            Require(Role(call, "assistant") && AsText(call["toolName"]) == (listing && i == 0 ? "list_directory" : "read_file") && linked &&
                 Role(result, "system") && AsText(result["content"]) == $"[ToolResult: {values[i]}]", "sessionInteraction");
 
             results[i] = result["id"].Text();

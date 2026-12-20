@@ -4,6 +4,8 @@ using RetroDownfall.Arcanum.Core.Configuration;
 
 namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
+// Both listeners observe every provider wait in the process, including unrelated hosts.
+[Collection(TelemetryCollectionName.Value)]
 public sealed class ProviderWorkCoordinatorTests
 {
     private static ProviderResourceKey Key(string endpoint) => ProviderResourceKey.FromEndpoint(endpoint)!.Value;

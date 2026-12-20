@@ -137,6 +137,16 @@ internal sealed class InferenceWorkAttempt : IAsyncDisposable
         lock (_gate) _safe = false;
     }
 
+    internal bool HasLiveToolEffect
+    {
+        get
+        {
+            lock (_gate)
+                return _toolActive && !_closed && !_steer && !_operatorStopToken.IsCancellationRequested
+                    && !_execution.IsCancellationRequested;
+        }
+    }
+
     internal ToolEffect BeginToolEffect()
     {
         lock (_gate)

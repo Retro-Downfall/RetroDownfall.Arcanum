@@ -12,6 +12,8 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 {
     private readonly ILogger<InferenceWorkRegistry> _logger = logger;
 
+    private readonly bool _observeTools = MetamagicSelection.ObserveOrdinaryTools(configuration);
+
     private const int RecentSettledCount = 128;
 
     private readonly Lock _gate = new();
@@ -107,6 +109,8 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
     internal sealed class Work(InferenceWorkRegistry owner, InferenceWorkStatusDto status, PingRequest request,
         bool supportsMessages, MetamagicSelection? metamagic)
     {
+        internal bool ObserveOrdinaryTools => owner._observeTools;
+
         internal MetamagicSelection? Metamagic { get; private set; } = metamagic;
 
         // A correction can narrow the original admission. It cannot enable a policy on ordinary work.
@@ -243,6 +247,14 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
                 return attempt;
             }
+        }
+
+        // The in-process MCP worker can outlive the request that first opened its transport.
+        // Use the registered owner under the same lock as replacement, steering and stop.
+        internal bool OwnsToolEffect(InferenceWorkAttempt attempt)
+        {
+            lock (owner._gate)
+                return ReferenceEquals(_attempt, attempt) && Status.State == "running" && attempt.HasLiveToolEffect;
         }
 
         internal void EndAttempt(InferenceWorkAttempt attempt)

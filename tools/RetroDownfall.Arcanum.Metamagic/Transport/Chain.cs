@@ -100,6 +100,15 @@ internal static partial class Chain
 
             raw["model"] = provider.Model;
 
+            if (probe is SustainedProbe { Preload: true })
+            {
+                var load = await PayloadAsync(provider.Port, "/api/generate", null, token,
+                    new JsonObject { ["model"] = provider.Model, ["stream"] = false, ["prompt"] = "" }, 90);
+
+                Require(load["done"].Yes() && load["done_reason"]?.ToString() == "load"
+                    && !load["eval_count"].Positive() && !load["prompt_eval_count"].Positive(), "modelPreload");
+            }
+
             if (provider.Version.Length is > 0 and <= 64 && char.IsAsciiDigit(provider.Version[0]) &&
                 provider.Version.All(c => char.IsAsciiLetterOrDigit(c) || ".+-".Contains(c)))
             {
@@ -134,6 +143,8 @@ internal static partial class Chain
                 var turn = fixture.Turn(prompt, provider.Model, session, mode == "batch", Seed, budget, effort);
 
                 Console.Error.WriteLine($"Running {mode} turn...");
+
+                if (probe is SustainedProbe) report["startupMs"] = clock.ElapsedMilliseconds;
 
                 var timer = Stopwatch.StartNew();
 
@@ -188,6 +199,19 @@ internal static partial class Chain
 
             await provider.VerifyAsync(token);
 
+            if (probe is SustainedProbe)
+            {
+                var loaded = (await PayloadAsync(provider.Port, "/api/ps", null, token))["models"]!.AsArray();
+
+                if (loaded is [JsonObject model] && model["name"]?.ToString() == provider.Model
+                    && model["digest"]?.ToString()?.Replace("sha256:", "") == provider.Digest)
+                {
+                    report["modelBytes"] = model["size"]?.DeepClone();
+
+                    report["acceleratorBytes"] = model["size_vram"]?.DeepClone();
+                }
+            }
+
             checks["modelDigestUnchanged"] = true;
 
             checks["apphostUnchanged"] = BinaryDigest(executable) == apphost;
@@ -196,6 +220,11 @@ internal static partial class Chain
             {
                 report["disposition"] = "passed";
             }
+        }
+        catch (OperationCanceledException) when (probe is SustainedProbe && token.IsCancellationRequested)
+        {
+            // Keep the proxy's original send list even if the session did not settle before the deadline.
+            report["deadline"] = true;
         }
         catch (Exception error) when (!token.IsCancellationRequested && ReadFixture.CaptureFailure(error))
         {

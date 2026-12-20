@@ -3529,6 +3529,12 @@ public sealed partial class WizardIntelligenceProvider(
 
                 ChatOptions streamChatOptions = CreateInferenceChatOptions(streamUsesTools, streamTurnContext.InferenceTools, request, lease);
 
+                if (workAttempt?.Work.ObserveOrdinaryTools == true && streamChatOptions.Tools is { Count: > 0 })
+                {
+                    logger.LogInformation("Metamagic ordinary tools {Digest}",
+                        PromptCachePlanner.ComputeToolSchemaDigest(streamChatOptions.Tools).ToLowerInvariant());
+                }
+
                 MetamagicAttempt? metamagic = MetamagicAttempt.TryCreate(
                     workAttempt?.Work.ForAttempt(request), lease, streamChatOptions, streamTurnContext,
                     workAttempt is not null && !request.ForwardClientTools && streamActiveSpell is null

@@ -13,6 +13,8 @@ internal static class Program
         erase --state DIR
         replay --self-test | --executable PATH
         visual --self-test
+        sustain --self-test | --live --state DIR --executable PATH --model TAG --model-digest SHA256
+        sustain --inspect --state DIR --report-digest SHA256
         operator --executable PATH
         checks --executable PATH [--coding [--live --model TAG --model-digest SHA256]]
         read --live --executable PATH [--model TAG] [--endpoint URL]
@@ -65,7 +67,25 @@ internal static class Program
                 Label(saved["outcome"]) != "reconciliationRequired");
         }
 
-        if (command is "read" or "chain" or "selection" or "search" or "evaluate")
+        if (command == "sustain" && options.Has("inspect"))
+        {
+            options.Allow("inspect", "state", "report-digest");
+
+            Require(options.Get("inspect") == "", "unexpectedFlagValue");
+
+            return (SustainedCommand.Replay(Receipt.Inspect(options.Required("state")), options.Required("report-digest")), true);
+        }
+
+        if (command == "sustain" && options.Has("self-test"))
+        {
+            options.Allow("self-test");
+
+            Require(options.Get("self-test") == "", "unexpectedFlagValue");
+
+            return (SustainedCommand.SelfTest(token), true);
+        }
+
+        if (command is "sustain" or "read" or "chain" or "selection" or "search" or "evaluate")
             Require(options.Has("live") && options.Get("live") == "", "liveRequired");
 
         foreach (string flag in new[] { "inspect", "history", "inspection", "self-test", "coding", "live", "generations" })
@@ -103,6 +123,13 @@ internal static class Program
 
                 result = await ReplayProbe.RunAsync(options, token);
                 break;
+
+            case "sustain":
+                options.Allow("live", "state", "executable", "model", "model-digest", "models");
+
+                result = await SustainedCommand.RunAsync(options, token);
+
+                return (result, Label(result["disposition"]) == "complete");
 
             case "operator":
                 options.Allow("executable");
