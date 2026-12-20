@@ -17,9 +17,11 @@ internal static partial class ReadProof
         ["action"] = new JsonObject { ["tool"] = "read_file", ["arguments"] = Result }
     };
 
-    internal const string Prompt =
+    internal const string ToolOnly =
         "Do not narrate, acknowledge, explain or send progress updates. Every intermediate assistant " +
-        "message must contain only a tool call, with no text before or after it. " +
+        "message must contain only a tool call, with no text before or after it. ";
+
+    internal const string Prompt = ToolOnly +
         "Read exactly line 1 of docs/ready.txt. Only if that read succeeds, " +
         "read exactly line 1 of docs/result.txt and return only the raw value from docs/result.txt with no other text. " +
         "Issue only the first read and wait for its result. If the first read fails, " +

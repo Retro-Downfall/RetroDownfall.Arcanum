@@ -169,7 +169,7 @@ internal sealed partial class MetamagicAttempt
     {
         public override string Name => native.Name;
 
-        public override string Description => native.Description + MetamagicManifest.SequenceInstruction;
+        public override string Description => native.Description + MetamagicManifest.SequenceHint;
 
         public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema);
 

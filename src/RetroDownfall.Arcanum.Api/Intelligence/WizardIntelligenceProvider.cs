@@ -3614,7 +3614,9 @@ public sealed partial class WizardIntelligenceProvider(
                     streamMaterializationLedger.RecordCovenantConfirmedNoFit();
                 }
 
-                lastInferenceChatOptions = providerChatOptions;
+                // Structured-output repair cannot interpret a Metamagic proposal.
+                // Retain the native options even if the initial declaration is later retired.
+                lastInferenceChatOptions = streamChatOptions;
 
                 if (!streaming || !streamingContextPrepared)
                 {

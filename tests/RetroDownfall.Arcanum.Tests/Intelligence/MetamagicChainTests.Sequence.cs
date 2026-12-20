@@ -7,7 +7,7 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
 public sealed partial class MetamagicChainTests
 {
-    private const string SequenceManifest = """
+    internal const string SequenceManifest = """
         {"version":2,"compiler":"read-v2","plan":"chain","context":"history","selection":"none",
          "adapter":"native-read-v1","evidence":"receipts-v2","scope":"always","prompt":"sequence",
          "lineage":[{"parent":"492016efc1fd91c753677d7a68d45afdae05b6cbfffba9574a31d041f3fe2367",
@@ -55,6 +55,20 @@ public sealed partial class MetamagicChainTests
 
         var presented = sequence.DescribeToProvider(native);
 
+        Assert.Null(native.Instructions);
+
+        Assert.Null(original.Instructions);
+
+        Assert.Equal(MetamagicManifest.SequenceInstruction, presented.Instructions);
+
+        Assert.Contains("metamagic", presented.Instructions, StringComparison.Ordinal);
+
+        Assert.Contains("2 to 6 distinct", presented.Instructions, StringComparison.Ordinal);
+
+        Assert.Contains("only on the previous read succeeding", presented.Instructions, StringComparison.Ordinal);
+
+        Assert.DoesNotContain(MetamagicManifest.SequenceInstruction, presented.Tools![0].Description, StringComparison.Ordinal);
+
         Assert.NotEqual(previous.Revision, sequence.Revision);
 
         Assert.NotEqual(PromptCachePlanner.ComputeToolSchemaDigest(original.Tools),
@@ -84,6 +98,26 @@ public sealed partial class MetamagicChainTests
 
         Assert.True(declaration.JsonSchema.GetRawText().Length < Assert.IsAssignableFrom<AIFunctionDeclaration>(
             Assert.Single(original.Tools!)).JsonSchema.GetRawText().Length);
+    }
+
+    [Fact]
+    public void Sequence_guidance_follows_the_projected_native_read_and_preserves_existing_instructions()
+    {
+        var sequence = SequenceAttempt();
+
+        ChatOptions options = new() { Tools = [], Instructions = "Preserve source formatting." };
+
+        Assert.Equal(options.Instructions, sequence.DescribeToProvider(options).Instructions);
+
+        options.Tools.Add(_read);
+
+        var presented = sequence.DescribeToProvider(options);
+
+        Assert.Equal("Preserve source formatting.", options.Instructions);
+
+        Assert.Equal(options.Instructions + "\n\n" + MetamagicManifest.SequenceInstruction, presented.Instructions);
+
+        Assert.Same(_read, Assert.Single(options.Tools));
     }
 
     [Fact]

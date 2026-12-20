@@ -125,6 +125,8 @@ public sealed class ReadTurnTests
 
         Assert.DoesNotContain("relativePath", prompt);
 
+        Assert.Contains("only a tool call, with no text before or after it", prompt);
+
         Assert.All(files.Keys, file => Assert.Contains(file, prompt));
     }
 

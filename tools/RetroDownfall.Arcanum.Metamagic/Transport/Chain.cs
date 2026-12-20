@@ -33,7 +33,8 @@ internal static partial class Chain
 
         if (mode == "sequence")
         {
-            return (files, "Read line 1 of docs/ready.txt, then line 1 of docs/result.txt, then line 1 of docs/third.txt. " +
+            return (files, ReadProof.ToolOnly +
+                "Read line 1 of docs/ready.txt, then line 1 of docs/result.txt, then line 1 of docs/third.txt. " +
                 "Continue only if each previous read succeeds. If a read fails, report the failure. " +
                 "After all three succeed, reply with only the value from the third file.");
         }

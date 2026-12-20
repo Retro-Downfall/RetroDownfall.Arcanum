@@ -55,6 +55,29 @@ public sealed class MetamagicQualificationEndpointTests
                      "operations":["plan:guarded","scope:knownPair","prompt:precise"]}]}
         """;
 
+    [SkippableFact]
+    public async Task Sequence_instructions_and_control_are_absent_from_structured_output_repairs()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        var run = await RunAsync("search-v2", false, Guid.NewGuid().ToString("N"),
+            scenario: "repair", manifest: MetamagicChainTests.SequenceManifest);
+
+        Assert.Equal("""{"ok":true}""", run.Answer);
+
+        Assert.Equal(2, run.Requests.Count);
+
+        Assert.Contains("metamagic.reads", run.Requests[0].Body);
+
+        Assert.Contains("Always obey the following read_file tool schema", run.Requests[0].Body);
+
+        Assert.DoesNotContain("\"metamagic\"", run.Requests[1].Body);
+
+        Assert.DoesNotContain("metamagic.reads", run.Requests[1].Body);
+
+        Assert.DoesNotContain("Always obey the following read_file tool schema", run.Requests[1].Body);
+    }
+
     [SkippableTheory]
     [InlineData(true, false, 2)]
     [InlineData(true, true, 3)]
@@ -1564,6 +1587,17 @@ public sealed class MetamagicQualificationEndpointTests
         var request = new PingRequest(task ?? prompt, Model: Model, SessionId: sessionId, WorkingDirectory: workspace,
             SkipSpellRouting: true, MaxOutputTokens: 1024, ParallelToolCalls: parallel, CliTerminalFormatting: manifest == RoutedRead && parallel is null);
 
+        if (scenario == "repair")
+        {
+            request = request with
+            {
+                ResponseFormat = "json_schema",
+                ResponseFormatJsonSchema = JsonElement.Parse("""
+                    {"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}
+                    """),
+            };
+        }
+
         using HttpRequestMessage message = new(HttpMethod.Post, streaming ? "/api/intelligence/ping-stream" : "/api/intelligence/ping")
         {
             Content = JsonContent.Create(request, ArcanumJsonContext.Default.PingRequest),
@@ -2013,7 +2047,13 @@ public sealed class MetamagicQualificationEndpointTests
 
             string finishReason;
 
-            if (selection is not null && !root.TryGetProperty("tools", out _))
+            if (scenario == "repair")
+            {
+                output["content"] = Requests.Count == 1 ? "{}" : """{"ok":true}""";
+
+                finishReason = "stop";
+            }
+            else if (selection is not null && !root.TryGetProperty("tools", out _))
             {
                 output["content"] = selection switch
                 {

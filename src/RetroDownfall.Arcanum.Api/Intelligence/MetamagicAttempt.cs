@@ -539,6 +539,14 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
                 : _harness.UsesReadPlans ? new PlanDeclaration(nativeTool, _harness.RepeatsReads, SupportsSelection, hint)
                 : new ReadDeclaration(nativeTool, hint, _harness.Manifest)).ToList();
 
+        // Keep the provider guidance on the same budgeted projection as the optional declaration.
+        if (_harness.Manifest?.UsesSequence == true && provider.Tools.Any(tool => tool is SequenceDeclaration))
+        {
+            provider.Instructions = string.IsNullOrEmpty(nativeOptions.Instructions)
+                ? MetamagicManifest.SequenceInstruction
+                : nativeOptions.Instructions + "\n\n" + MetamagicManifest.SequenceInstruction;
+        }
+
         return provider;
     }
 
