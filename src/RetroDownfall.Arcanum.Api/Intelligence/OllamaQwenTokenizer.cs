@@ -43,7 +43,8 @@ internal sealed partial class OllamaQwenTokenizer
     internal static bool SupportsRuntimeVersion(string digest, string version) => digest switch
     {
         OrnithGgufManifestDigest => version is "0.40.22" or "0.40.23" or "0.40.24",
-        GgufManifestDigest or OrnithManifestDigest => version == "0.40.21",
+        GgufManifestDigest => version is "0.40.21" or "0.40.25",
+        OrnithManifestDigest => version == "0.40.21",
         _ => true,
     };
 

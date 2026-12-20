@@ -10,7 +10,7 @@ internal sealed partial class OllamaQwenTokenizer
 {
     internal const string GgufEncodingId = "qwen3.8-flash-next-gguf";
 
-    private const string GgufManifestDigest = "f9cd258de5323a15a04b9b732dda1fae53ef34563d79201b55e10bd8dd659723";
+    internal const string GgufManifestDigest = "f9cd258de5323a15a04b9b732dda1fae53ef34563d79201b55e10bd8dd659723";
 
     private const string GgufConfigDigest = "9856be5e3a8f0fcda2ee399fe3a64dd39f17d838eee6252adb36b0c5bfe5d1a8";
 

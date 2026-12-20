@@ -28,11 +28,23 @@ internal static partial class Chain
         return call;
     }
 
-    internal static string PlanFingerprint(JsonObject[] reads) => Hash(Compact(new JsonArray(
+    private static JsonObject Sequence(JsonObject[] reads)
+    {
+        var call = reads[0].Copy();
+
+        call["metamagic"] = new JsonObject
+        {
+            ["version"] = 3, ["reads"] = new JsonArray(reads[1].Copy(), reads[2].Copy())
+        };
+
+        return call;
+    }
+
+    internal static string PlanFingerprint(JsonObject[] reads, string first = "b", string second = "c") => Hash(Compact(new JsonArray(
         "arcanum.metamagic.plan.v2",
         new JsonArray("root", reads[0]["relativePath"].Text(), 1, 1, new JsonArray()),
-        new JsonArray("b", reads[1]["relativePath"].Text(), 1, 1, new JsonArray(new JsonArray("root", When))),
-        new JsonArray("c", reads[2]["relativePath"].Text(), 1, 1, new JsonArray(new JsonArray("b", When))))));
+        new JsonArray(first, reads[1]["relativePath"].Text(), 1, 1, new JsonArray(new JsonArray("root", When))),
+        new JsonArray(second, reads[2]["relativePath"].Text(), 1, 1, new JsonArray(new JsonArray(first, When))))));
 
     internal static (JsonObject Checks, JsonObject Costs) InspectArm(JsonObject raw, string mode, string marker,
         byte[] witness, Func<string, JsonObject> fetch, Dictionary<string, string>? files = null)
@@ -45,7 +57,7 @@ internal static partial class Chain
 
         var completions = CompletedUsage(raw["hostEvents"] as JsonArray ?? []);
 
-        int[] indices = mode switch { "chain-v2" => [0], "plan-v2" => [0, 2], _ => [0, 1, 2] };
+        int[] indices = mode switch { "chain-v2" or "sequence" => [0], "plan-v2" => [0, 2], _ => [0, 1, 2] };
 
         int[] counts = mode == "batch" ? [0, 3] : [.. indices, 3];
 
@@ -58,7 +70,14 @@ internal static partial class Chain
                 !IsTrue(item?["refused"]) && !IsTrue(item?["rejected"]) && item?["error"] is null).All(ok => ok),
             ["markerWithheldUntilThirdRead"] = sends.Count == counts.Length && sends.Select((item, i) =>
                 item?["markerPresent"] is JsonValue v && v.TryGetValue<bool>(out var visible) && visible == (i == sends.Count - 1)).All(ok => ok),
-            ["schemaMatchesMode"] = mode is "chain-v2" or "plan-v2" ? SchemaAdvertisesV2(declaration) : declaration is null
+            ["schemaMatchesMode"] = mode switch
+            {
+                "sequence" => declaration?["properties"] is JsonObject properties
+                    && properties["version"]?["enum"] is JsonArray { Count: 1 } versions && Integer(versions[0]) == 3
+                    && properties["reads"]?["type"]?.ToString() == "array",
+                "chain-v2" or "plan-v2" => SchemaAdvertisesV2(declaration),
+                _ => declaration is null
+            }
         };
 
         JsonObject[][] expected = mode switch
@@ -67,6 +86,7 @@ internal static partial class Chain
             "batch" => [reads],
             "plan-v2" => [[Plan(reads)], [reads[2]]],
             "chain-v2" => [[Plan(reads)]],
+            "sequence" => [[Sequence(reads)]],
             _ => throw new InvalidDataException("mode")
         };
 
@@ -74,7 +94,7 @@ internal static partial class Chain
 
         string proof = mode switch
         {
-            "chain-v2" => "twoCertifiedLinks", "plan-v2" => "singleCertifiedLink", _ => "ordinaryWithoutCallbacks"
+            "chain-v2" or "sequence" => "twoCertifiedLinks", "plan-v2" => "singleCertifiedLink", _ => "ordinaryWithoutCallbacks"
         };
 
         try
@@ -83,7 +103,7 @@ internal static partial class Chain
 
             string work = raw["workId"].Text();
 
-            if (mode == "chain-v2")
+            if (mode is "chain-v2" or "sequence")
             {
                 Require(IsTrue(checks["providerCompletions"]) && IsTrue(checks["physicalSendSequence"]) &&
                     IsTrue(checks["actorCallIdsMatchHost"]), "actorGraph");
@@ -93,8 +113,13 @@ internal static partial class Chain
                 var receipts = new JsonArray(fetch(callbacks[0]!["predecessorReceipt"].Text()).Copy(),
                     fetch(callbacks[0]!["successorReceipt"].Text()).Copy(), fetch(callbacks[1]!["successorReceipt"].Text()).Copy());
 
+                string[] ids = mode == "sequence" ? ["read1", "read2"] : ["b", "c"];
+
                 VerifyReadReceipts(callbacks, witness, work, completions[0]!["modelCallId"].Text(), calls, results,
-                    receipts, reads, PlanFingerprint(reads), ["b", "c"]);
+                    receipts, reads, PlanFingerprint(reads, ids[0], ids[1]), ids);
+
+                if (mode == "sequence")
+                    checks["sequenceRevision"] = callbacks[0]!["revision"].Text() == Manifest.Revision(SequenceManifest());
 
                 if (files is not null)
                 {

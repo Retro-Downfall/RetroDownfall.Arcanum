@@ -69,10 +69,13 @@ internal sealed class MetamagicPlan
         Fingerprint = FingerprintFor(steps, independent);
     }
 
-    internal static MetamagicPlan? Compile(JsonElement control, MetamagicLiteral root, bool allowIndependent = false)
+    internal static MetamagicPlan? Compile(JsonElement control, MetamagicLiteral root, bool allowIndependent = false,
+        bool sequence = false)
     {
         if (control.ValueKind != JsonValueKind.Object || JsonMarshal.GetRawUtf8Value(control).Length > MaxControlBytes
             || !ValidLiteral(root)) return null;
+
+        if (sequence) return allowIndependent ? null : CompileSequence(control, root);
 
         bool independent = allowIndependent && HasFields(control, "version", "nodes", "order")
             && ReadString(control.GetProperty("order")) == "independent";
@@ -99,6 +102,41 @@ internal sealed class MetamagicPlan
             if (edges > MaxEdges) return null;
         }
 
+        return Create(pending, root, independent);
+    }
+
+    // The actor fixes every literal before execution. Only node IDs and the single
+    // success edge per step are generated here. The normalized graph owns execution.
+    private static MetamagicPlan? CompileSequence(JsonElement control, MetamagicLiteral root)
+    {
+        if (!HasFields(control, "version", "reads") || ReadInteger(control.GetProperty("version")) != 3) return null;
+
+        var reads = control.GetProperty("reads");
+
+        if (reads.ValueKind != JsonValueKind.Array || reads.GetArrayLength() is < 1 or >= MaxDepth) return null;
+
+        SortedDictionary<string, Step> pending = new(StringComparer.Ordinal);
+
+        HashSet<MetamagicLiteral> seen = [root];
+
+        string predecessor = RootId;
+
+        foreach (var item in reads.EnumerateArray())
+        {
+            if (ReadLiteral(item) is not { } read || !seen.Add(read)) return null;
+
+            string id = "read" + (pending.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            pending.Add(id, new(new(id, read), [new(predecessor, MetamagicReadOutcome.Completed)]));
+
+            predecessor = id;
+        }
+
+        return Create(pending, root, independent: false);
+    }
+
+    private static MetamagicPlan? Create(SortedDictionary<string, Step> pending, MetamagicLiteral root, bool independent)
+    {
         var steps = OrderAndCheck(pending, root);
 
         if (steps.IsDefault || (independent && !IndependentPair(steps))) return null;
@@ -257,8 +295,11 @@ internal sealed class MetamagicPlan
         if (requires.IsDefault || !HasFields(action, "tool", "arguments")
             || ReadString(action.GetProperty("tool")) != "read_file") return null;
 
-        JsonElement args = action.GetProperty("arguments");
+        return ReadLiteral(action.GetProperty("arguments")) is { } literal ? new(new(id, literal), requires) : null;
+    }
 
+    private static MetamagicLiteral? ReadLiteral(JsonElement args)
+    {
         if (!HasFields(args, "relativePath", "startLine", "endLine")
             || ReadString(args.GetProperty("relativePath")) is not { } path
             || ReadInteger(args.GetProperty("startLine")) is not { } start
@@ -266,7 +307,7 @@ internal sealed class MetamagicPlan
 
         MetamagicLiteral literal = new(path, start, end);
 
-        return ValidLiteral(literal) ? new(new(id, literal), requires) : null;
+        return ValidLiteral(literal) ? literal : null;
     }
 
     private static ImmutableArray<Requirement> ReadRequirements(JsonElement item)

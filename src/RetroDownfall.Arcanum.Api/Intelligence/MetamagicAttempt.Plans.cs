@@ -39,7 +39,8 @@ internal sealed partial class MetamagicAttempt
     private Result<Proposal?> DecodePlan(List<FunctionCallContent> calls, int index, int round,
         ReadArguments root, JsonElement control)
     {
-        var graph = MetamagicPlan.Compile(control, new(root.RelativePath, root.StartLine, root.EndLine), SupportsSelection);
+        var graph = MetamagicPlan.Compile(control, new(root.RelativePath, root.StartLine, root.EndLine), SupportsSelection,
+            sequence: _harness.Manifest?.UsesSequence == true);
 
         if (graph is null) return Invalid(index);
 
@@ -162,6 +163,39 @@ internal sealed partial class MetamagicAttempt
         Volatile.Write(ref _pending, new Reservation(callback, next));
 
         return callback;
+    }
+
+    private sealed class SequenceDeclaration(McpBridgeTool native) : AIFunctionDeclaration
+    {
+        public override string Name => native.Name;
+
+        public override string Description => native.Description + MetamagicManifest.SequenceInstruction;
+
+        public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema);
+
+        private static JsonElement Extend(JsonElement schema)
+        {
+            var tree = JsonNode.Parse(schema.GetRawText())!.AsObject();
+
+            tree["properties"]![Control] = JsonNode.Parse("""
+                {
+                  "type":"object","additionalProperties":false,"required":["version","reads"],
+                  "properties":{
+                    "version":{"type":"integer","enum":[3]},
+                    "reads":{"type":"array","minItems":1,"maxItems":5,"items":{
+                      "type":"object","additionalProperties":false,"required":["relativePath","startLine","endLine"],
+                      "properties":{
+                        "relativePath":{"type":"string","pattern":"^[A-Za-z0-9._/-]+$"},
+                        "startLine":{"type":"integer","minimum":1,"maximum":1000000},
+                        "endLine":{"type":"integer","minimum":1,"maximum":1001999}
+                      }
+                    }}
+                  }
+                }
+                """);
+
+            return JsonElement.Parse(tree.ToJsonString());
+        }
     }
 
     private sealed class PlanDeclaration(McpBridgeTool native, bool chain, bool selectionMode, string hint) : AIFunctionDeclaration

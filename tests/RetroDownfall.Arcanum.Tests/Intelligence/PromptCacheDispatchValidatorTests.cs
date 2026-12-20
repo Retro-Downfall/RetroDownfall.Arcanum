@@ -70,6 +70,58 @@ public sealed class PromptCacheDispatchValidatorTests
         Assert.NotEqual(first.ScopeMarkerDigest, (await f.Prepare())!.ScopeMarkerDigest);
     }
 
+    [SkippableFact]
+    public async Task Verified_Ollama_tokenizer_on_a_cold_lease_is_bound_to_the_next_dispatch_only_while_current()
+    {
+        string model = global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_QWEN_GGUF") ?? "";
+
+        Skip.If(string.IsNullOrWhiteSpace(model), "Set ARCANUM_TEST_OLLAMA_QWEN_GGUF to the pinned local Qwen3.8 GGUF tag.");
+
+        const string Digest = "f9cd258de5323a15a04b9b732dda1fae53ef34563d79201b55e10bd8dd659723";
+
+        using Fixture f = new();
+
+        f.Provider.Endpoint = "http://127.0.0.1:11434/v1";
+
+        f.Provider.LocalRuntimeId = "local-ollama";
+
+        f.Provider.Models = [model];
+
+        using ChatClientLease lease = new(f.Chat, f.Provider, model, null,
+            new PromptCacheClientIdentity(f.Chat, f.Provider, model, f.Epoch.Capture().Stamp, f.Credentials.Stamp))
+        {
+            PendingOllamaTokenizerObservation = _ => Task.FromResult<(string, string)?>((model, Digest)),
+        };
+
+        async Task<PromptCachePreparedPrompt> PrepareAsync() =>
+            (await f.Validator.PrepareAsync(lease, f.Ordinary, f.Options, CanonicalCampaignContext.GlobalOnly,
+                ContentSensitivity.None, CancellationToken.None))!;
+
+        PromptCachePreparedPrompt cold = await PrepareAsync();
+
+        Assert.True(cold.Tokenizer.UsesUtf8ByteFloor);
+
+        await lease.RefreshOllamaTokenizerAsync(CancellationToken.None);
+
+        Assert.Equal(OllamaQwenTokenizer.GgufEncodingId, f.Estimator.ResolveEffectiveProfile(lease.Provider, model).TokenizerId);
+
+        PromptCachePreparedPrompt warm = await PrepareAsync();
+
+        List<ChatMessage> messages = [new(ChatRole.System, warm.Build.Prompt), new(ChatRole.User, "hello")];
+
+        ModelCallContext context = new(lease.Provider, model, 0, 0, PromptCacheBinding: warm.Bind(messages, f.Options));
+
+        Assert.Equal(PromptCacheDispatchStatus.Current,
+            (await f.Validator.ValidateAsync(f.Chat, messages, f.Options, context, CancellationToken.None)).Value);
+
+        Assert.NotEqual(cold.ScopeMarkerDigest, warm.ScopeMarkerDigest);
+
+        lease.Provider.LoadedOllamaModel = null;
+
+        Assert.Equal(PromptCacheDispatchStatus.ReplanRequired,
+            (await f.Validator.ValidateAsync(f.Chat, messages, f.Options, context, CancellationToken.None)).Value);
+    }
+
     [Theory]
     [InlineData("messages")]
     [InlineData("tools")]

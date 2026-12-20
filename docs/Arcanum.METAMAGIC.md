@@ -841,6 +841,7 @@ Use [the generation controller](../tools/RetroDownfall.Arcanum.Metamagic/Search/
 | `plan:guarded` | Insert the confirmed-range guard after settlement and recovery. Redirect success through one literal native read and abstention through Wizard. |
 | `plan:single`, `plan:chain`, `plan:fixed` | Author a v2 plan for one successor, repeated settlement or deterministic ordering of eligible independent reads. Only `fixed` selects an order. |
 | `prompt:schema`, `prompt:hint` | Use the existing declaration or append a short instruction to propose an exact read only when already known. Both use the same Microsoft.Extensions.AI tool and argument schema. |
+| `prompt:sequence` | Offer [compact read sequences](#compact-read-sequences) on eligible calls. Requires `plan:chain` and `scope:always`. |
 | `prompt:conditional` | Show a generic template for a first-call literal proposal only with `scope:knownPair` and a guarded or retained plan. Remove it after the first result. |
 | `prompt:precise` | Offer the same first-call template. On later requests, use the native schema with a short reminder in the provider's read tool description to follow the requested output format. Apply the same scope restrictions and charge every byte. |
 | `prompt:paired` | Show a complete, generic four-argument example for the first read. Use the same range and terminal fallback checks as `prompt:recovery`. |
@@ -855,6 +856,37 @@ Each generation starts with the exact parent digest. The first starts at ordinar
 For example, propose `["plan:guarded","prompt:hint"]`. When the parent incurs misses or repeated input, compare `["scope:knownPair"]` and `["plan:retained"]` against that parent. The former can avoid authoring entirely. The latter measures the effect of withholding the callback while paying for the same declaration.
 
 `knownPair` inspects only the current prompt. It accepts up to 4,096 ASCII characters with the word “if” outside exactly two backtick spans containing distinct simple relative filenames, each at most 256 characters. A match is a cheap prediction. It cannot establish that either path is safe, the model knows the next action or the prerequisite succeeded. Work admission records the result and elapsed microseconds. A correction must still match and cannot turn ordinary Work into an admitted revision. The live claim, provider, tool, workspace, authority and input identities are checked again before a single-use handoff. A failed check leaves the ordinary continuation available when safe.
+
+### Compact read sequences
+
+In an open-ended coding task the actor may learn the exact source and test paths only after searching the workspace. With `prompt:sequence`, the Wizard keeps the optional declaration available after discovery. The actor supplies a normal root read and one to five literal follow-ups. For example, once both files and ranges are known the actor can request
+
+```json
+{
+  "relativePath": "src/Parser.cs",
+  "startLine": 12,
+  "endLine": 24,
+  "metamagic": {
+    "version": 3,
+    "reads": [
+      { "relativePath": "tests/ParserTests.cs", "startLine": 4, "endLine": 12 }
+    ]
+  }
+}
+```
+
+Control version 3 applies only to this declaration. Use the existing version 2 search manifest with the ordered edits `["plan:chain","context:history","prompt:sequence"]` from the ordinary baseline. The default scope is `always`. The [Core compiler](../src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicPlan.cs) produces `root → read1 → …` with one `readRangeCompleted` guard per link. The resulting plan uses the same fingerprint, binding, settlement, budgets and invalidation rules as a fully specified version 2 graph with those node IDs and edges. The declaration is a Microsoft.Extensions.AI function description. The original native tool owns every execution.
+
+When a result determines the next target, the model should omit the control and inspect that result. The host never infers paths or dependencies from adjacent calls. An incomplete range, stale file identity or unavailable receipt cannot release the next read. The current decision model only orders independent eligible reads. This sequence has a single eligible successor and requires no selector, embedding or additional authoring call.
+
+For a paired check on macOS, run the Native AOT [qualification tool](#native-aot-qualification-tool) with the retained host and the digest of the installed model.
+
+```bash
+"$MM" chain --live --sequence --executable "$APPHOST" \
+  --model "$MODEL" --model-digest "$MODEL_DIGEST"
+```
+
+The two arms receive the same three ordered reads. The prompt contains no control syntax or expected answer. The observer checks the actor's exact literals, the normalized plan, both receipt links, the selected revision, the hidden marker and the physical sends. A successful comparison requires four sends in the ordinary arm and two with the sequence. An absent proposal or failed grade cannot count as a skip. This probe supplies mechanism evidence only. Production activation still requires [independent qualification](#qualification-and-activation).
 
 ### Uncoached local comparison
 

@@ -201,7 +201,9 @@ public sealed class PromptCacheDispatchValidator(
 
         PromptCacheAuthoritySnapshot captured = authority.Capture();
 
-        ResolvedModelTokenizationProfile tokenizer = estimator.ResolveEffectiveProfile(identity.Provider, identity.ResolvedModel);
+        // The frozen configuration omits lease-local observations such as an Ollama model
+        // loaded by the previous call. Resolve the same profile the dispatch check will see.
+        ResolvedModelTokenizationProfile tokenizer = estimator.ResolveEffectiveProfile(lease.Provider, identity.ResolvedModel);
 
         string provider = JsonSerializer.Serialize(identity.Provider, ConfigurationJsonContext.Default.ProviderSettings);
 

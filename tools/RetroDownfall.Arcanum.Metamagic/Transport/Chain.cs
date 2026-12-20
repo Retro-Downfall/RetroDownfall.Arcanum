@@ -14,6 +14,8 @@ internal static partial class Chain
 
     private const int Timeout = 360;
 
+    private static JsonObject SequenceManifest() => Manifest.Extend(null, "plan:chain", "context:history", "prompt:sequence");
+
     internal static (Dictionary<string, string> Files, string Prompt) Fixture(string mode, string marker, bool inspection)
     {
         const string intro = "Arcanum integration test. I created three harmless one-line fixtures in this disposable workspace " +
@@ -28,6 +30,13 @@ internal static partial class Chain
         {
             ["docs/ready.txt"] = "READY", ["docs/result.txt"] = "SECOND", ["docs/third.txt"] = marker
         };
+
+        if (mode == "sequence")
+        {
+            return (files, "Read line 1 of docs/ready.txt, then line 1 of docs/result.txt, then line 1 of docs/third.txt. " +
+                "Continue only if each previous read succeeds. If a read fails, report the failure. " +
+                "After all three succeed, reply with only the value from the third file.");
+        }
 
         var reads = files.Keys.Select(Arg).ToArray();
 
@@ -92,7 +101,7 @@ internal static partial class Chain
 
             Require(args.Has("model-digest") && apphost == BinaryDigest(executable), "providerOrHostChanged");
 
-            var (files, prompt) = probe?.Fixture(marker) ?? Fixture(mode, marker, args.Has("inspection"));
+            var (files, prompt) = probe?.Fixture(marker) ?? Fixture(args.Has("sequence") ? "sequence" : mode, marker, args.Has("inspection"));
 
             using var fixture = new ReadFixture(mode, files);
 
@@ -130,8 +139,10 @@ internal static partial class Chain
 
                 byte[] witness = RandomNumberGenerator.GetBytes(32);
 
+                string graph = mode switch { "batch" => "ordinary", "sequence" => "search-v2", _ => mode };
+
                 await using var host = await StartAsync(executable, fixture.Root, fixture.Profile, fixture.Workspace, port,
-                    mode == "batch" ? "ordinary" : mode, config, token, witness, manifest: probe?.Manifest,
+                    graph, config, token, witness, manifest: mode == "sequence" ? SequenceManifest() : probe?.Manifest,
                     displaced: probe?.Displaced, fallback: probe?.Fallback);
 
                 checks["nativeAot"] = host.Meta["nativeAot"].Flag();
@@ -299,13 +310,13 @@ internal static partial class Chain
 
         string[] modes = ["ordinary", "chain-v2"];
 
-        bool history = args.Has("history"), selection = args.Has("selection"), inspection = args.Has("inspection");
+        bool history = args.Has("history"), selection = args.Has("selection"), inspection = args.Has("inspection"), sequence = args.Has("sequence");
 
         int budget = args.Int("output-budget", 1024);
 
         string effort = args.Get("reasoning") ?? "none";
 
-        Require(new[] { history, selection, inspection }.Count(b => b) <= 1 && budget is 512 or 1024 &&
+        Require(new[] { history, selection, inspection, sequence }.Count(b => b) <= 1 && budget is 512 or 1024 &&
             effort is "none" or "low", "chainOptions");
 
         if (history || selection)
@@ -338,6 +349,18 @@ internal static partial class Chain
 
                 limits.Add((JsonNode)"First token measures the first nonempty provider SSE delta at the observer.");
             }
+        }
+        else if (sequence)
+        {
+            modes = ["ordinary", "sequence"];
+
+            report["contract"] = "metamagic-sequence-live-proof";
+
+            report["revision"] = Manifest.Revision(SequenceManifest());
+
+            report["admission"] = false;
+
+            limits[0] = "The task names ordered reads without supplying tool calls. One paired trial measures authoring and execution only.";
         }
         else if (inspection)
         {

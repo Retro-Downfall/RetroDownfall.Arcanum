@@ -101,6 +101,81 @@ public sealed class ReadTurnTests
         };
     }
 
+    [Theory]
+    [InlineData("--reasoning", "low")]
+    [InlineData("--output-budget", "512")]
+    public async Task Sequence_rejects_overrides_of_the_fixed_decoding_parameters(string option, string value)
+    {
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            Program.RunAsync("chain", new("--live", "--sequence", option, value), default));
+
+        Assert.Equal("sequenceDecoding", error.Message);
+    }
+
+    [Fact]
+    public void SequenceTaskNamesOnlyTheRequiredReadsAndWithholdsTheAnswer()
+    {
+        var (files, prompt) = Chain.Fixture("sequence", Marker, false);
+
+        Assert.DoesNotContain(Marker, prompt);
+
+        Assert.DoesNotContain("metamagic", prompt, StringComparison.OrdinalIgnoreCase);
+
+        Assert.DoesNotContain("read_file", prompt);
+
+        Assert.DoesNotContain("relativePath", prompt);
+
+        Assert.All(files.Keys, file => Assert.Contains(file, prompt));
+    }
+
+    [Fact]
+    public void CompactSequenceRequiresActorLiteralsAndBothNormalizedGraphLinks()
+    {
+        var receipts = Receipts();
+
+        var raw = Evidence("chain-v2", receipts);
+
+        var manifest = Manifest.Extend(null, "plan:chain", "context:history", "prompt:sequence");
+
+        const string fingerprint = "43a57e43ccc1a97013a871af4062f1275c58eed575c3c5af82cb3067219fce1f";
+
+        raw["callbackLogs"] = Logs(receipts, revision: Manifest.Revision(manifest), fingerprint: fingerprint, nodes: ["read1", "read2"]);
+
+        var first = raw["physicalSends"]![0]!;
+
+        first["metamagicDeclaration"] = Wire.Parse("""{"properties":{"version":{"enum":[3]},"reads":{"type":"array"}}}""");
+
+        var call = first["reply"]!["toolCalls"]![0]!;
+
+        var authored = Reads[0].Copy();
+
+        authored["metamagic"] = new JsonObject
+        {
+            ["version"] = 3, ["reads"] = new JsonArray(Reads[1].Copy(), Reads[2].Copy())
+        };
+
+        call["arguments"] = authored;
+
+        bool Passes() => Chain.InspectArm(raw, "sequence", Marker, Key,
+            id => receipts.Single(r => r!["receiptId"].Text() == id)!.AsObject()).Checks.All(pair => pair.Value.Flag());
+
+        Assert.True(Passes());
+
+        authored["metamagic"]!["reads"]![1]!["startLine"] = 2;
+
+        Assert.False(Passes());
+
+        authored["metamagic"]!["reads"]![1]!["startLine"] = 1;
+
+        raw["callbackLogs"] = Logs(receipts, revision: "other", fingerprint: fingerprint, nodes: ["read1", "read2"]);
+
+        Assert.False(Passes());
+
+        raw["callbackLogs"] = Logs(receipts, revision: Manifest.Revision(manifest));
+
+        Assert.False(Passes());
+    }
+
     [Fact]
     public void ChangedNativeArgumentsAreReportedAsAnEvaluationBreach()
     {

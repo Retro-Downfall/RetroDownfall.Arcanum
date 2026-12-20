@@ -535,6 +535,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         provider.Tools = nativeOptions.Tools!.Select(tool =>
             !ReferenceEquals(tool, nativeTool) ? tool
                 : selection.ObserveChecks ? new CheckDeclaration(nativeTool, _harness.VerifiesBuild)
+                : _harness.Manifest?.UsesSequence == true ? new SequenceDeclaration(nativeTool)
                 : _harness.UsesReadPlans ? new PlanDeclaration(nativeTool, _harness.RepeatsReads, SupportsSelection, hint)
                 : new ReadDeclaration(nativeTool, hint, _harness.Manifest)).ToList();
 
@@ -712,7 +713,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         {
             string id = calls[i].CallId;
 
-            if (_harness.Manifest?.Scope == "reads" && (string.IsNullOrWhiteSpace(id)
+            if (_harness.Manifest is { Scope: "reads" } or { UsesSequence: true } && (string.IsNullOrWhiteSpace(id)
                 || id.StartsWith("metamagic_", StringComparison.Ordinal))) return Invalid(i);
 
             if (!string.IsNullOrEmpty(id) && !selection.Reserve(id)) return Invalid(i);

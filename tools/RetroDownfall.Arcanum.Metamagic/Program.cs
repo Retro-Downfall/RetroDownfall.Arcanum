@@ -18,7 +18,7 @@ internal static class Program
         operator --executable PATH
         checks --executable PATH [--coding [--live --model TAG --model-digest SHA256]]
         read --live --executable PATH [--model TAG] [--endpoint URL]
-        chain --live --executable PATH --model TAG --model-digest SHA256 [--history | --inspection]
+        chain --live --executable PATH --model TAG --model-digest SHA256 [--history | --inspection | --sequence]
         selection --live --executable PATH --model TAG --model-digest SHA256
         evaluate --live --executable PATH --trx FILE --checks FILE [--model TAG]
         search --live --state DIR --executable PATH --proposer fixture|model --trx FILE --checks FILE [--model TAG]
@@ -111,6 +111,9 @@ internal static class Program
             return (await ReplayProbe.RunAsync(options, token), true);
         }
 
+        if (command == "chain" && options.Has("sequence"))
+            Require(!options.Has("reasoning") && !options.Has("output-budget"), "sequenceDecoding");
+
         Require(OperatingSystem.IsMacOS() && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CI"))
             && Environment.GetEnvironmentVariable("GITHUB_ACTIONS")?.ToLowerInvariant() is not ("true" or "1"), "localMacOnly");
 
@@ -153,9 +156,9 @@ internal static class Program
 
             case "selection":
             case "chain":
-                options.Allow("live", "executable", "model", "models", "model-digest", "output-budget", "reasoning", "history", "inspection");
+                options.Allow("live", "executable", "model", "models", "model-digest", "output-budget", "reasoning", "history", "inspection", "sequence");
 
-                Require(new[] { command == "selection", options.Has("history"), options.Has("inspection") }.Count(b => b) <= 1, "exclusiveModes");
+                Require(new[] { command == "selection", options.Has("history"), options.Has("inspection"), options.Has("sequence") }.Count(b => b) <= 1, "exclusiveModes");
 
                 result = await Chain.RunAsync(command == "selection" ? options.With("selection", "") : options, token);
                 break;

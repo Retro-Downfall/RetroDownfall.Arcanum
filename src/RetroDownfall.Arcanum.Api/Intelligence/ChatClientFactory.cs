@@ -201,8 +201,10 @@ public sealed class ChatClientFactory(
             || management!.AbsolutePath != "/" || management.Scheme != endpoint.Scheme || management.Port != endpoint.Port
             || !string.Equals(management.IdnHost, endpoint.IdnHost, StringComparison.Ordinal)
             || tokenizerResolver.FindQualifiedOllamaManifestDigest(model) is not { } manifestDigest
-            // The pinned Ornith GGUF has also been measured on isolated loopback listeners.
-            || (endpoint.Port != 11434 && manifestDigest != OllamaQwenTokenizer.OrnithGgufManifestDigest))
+            // Keep the prefix intact on isolated loopback listeners for the two pinned GGUF renderers.
+            // A matching loaded digest and an independently qualified runtime version are still required.
+            || (endpoint.Port != 11434 && manifestDigest is not
+                (OllamaQwenTokenizer.OrnithGgufManifestDigest or OllamaQwenTokenizer.GgufManifestDigest)))
         {
             return null;
         }

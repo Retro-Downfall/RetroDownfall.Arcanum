@@ -100,7 +100,7 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
                     next = next with { Scope = value };
                     break;
 
-                case ("prompt", "schema" or "hint" or "conditional" or "precise" or "literal" or "recovery" or "paired") when value != Prompt:
+                case ("prompt", "schema" or "hint" or "conditional" or "precise" or "literal" or "recovery" or "paired" or "sequence") when value != Prompt:
                     next = next with { Prompt = value };
                     break;
 
@@ -108,6 +108,9 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
                     return null;
             }
         }
+
+        // Only the repeated read interpreter accepts compact, ordered successors.
+        if (next.UsesSequence && (next.Scope != "always" || next.Plan != "chain")) return null;
 
         // The conditional template describes exactly one literal successor. It cannot describe a v2 plan.
         if (next.Scope == "reads" && next.Prompt != "precise" && !next.UsesLiteralPair) return null;
@@ -122,6 +125,14 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
     internal bool UsesLiteralPair => Prompt == "literal" || UsesTerminalFallback;
 
     internal bool UsesTerminalFallback => Prompt is "recovery" or "paired";
+
+    internal bool UsesSequence => Prompt == "sequence";
+
+    internal const string SequenceInstruction = """
+         When you already need multiple ranges, such as source and tests, make ONE read_file call. Put the remaining ranges in metamagic.reads in order. Each runs only after a complete read of the preceding range. Replace the example paths and line numbers with exact ranges you expect to exist.
+        {"relativePath":"src/File.cs","startLine":1,"endLine":8,"metamagic":{"version":3,"reads":[{"relativePath":"tests/FileTests.cs","startLine":1,"endLine":8}]}}
+        Omit metamagic when the next decision depends on the contents. Check the returned results before requesting anything further. Never repeat a completed read.
+        """;
 
     internal const string PairedInstruction = """
          For this ordered pair, call read_file ONCE with all four arguments including metamagic. Put the first range at the top level and the second inside metamagic.action.arguments. Use this complete call shape with BOTH paths and ranges replaced from the request

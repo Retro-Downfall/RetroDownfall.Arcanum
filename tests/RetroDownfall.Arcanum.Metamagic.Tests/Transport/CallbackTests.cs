@@ -29,7 +29,8 @@ public sealed class CallbackTests
         };
     }).ToArray());
 
-    internal static JsonArray Logs(JsonArray receipts, bool chain = true, string? target = null, string? revision = null, int slot = 1)
+    internal static JsonArray Logs(JsonArray receipts, bool chain = true, string? target = null, string? revision = null, int slot = 1,
+        string fingerprint = Fingerprint, string[]? nodes = null)
     {
         var events = new JsonArray();
 
@@ -41,7 +42,7 @@ public sealed class CallbackTests
 
             string action = target ?? (i == 0 ? Literals[2] : "read_file:1:1:docs/third.txt");
 
-            string plan = chain ? Seal(Key, "plan-v2", Fingerprint, i == 0 ? "b" : "c")
+            string plan = chain ? Seal(Key, "plan-v2", fingerprint, nodes?[i] ?? (i == 0 ? "b" : "c"))
                 : Seal(Key, "plan-v1", Literals[0], Literals[1], action);
 
             string binding = $"{scope}|{i + slot}|{Id(10 + i)}|{receipts[i]!["receiptId"]}|{plan}|{Seal(Key, "action-v1", action)}";
