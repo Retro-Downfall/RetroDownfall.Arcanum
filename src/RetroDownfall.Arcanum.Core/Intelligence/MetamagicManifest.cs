@@ -97,7 +97,7 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
                     next = next with { Scope = value };
                     break;
 
-                case ("prompt", "schema" or "hint") when value != Prompt:
+                case ("prompt", "schema" or "hint" or "conditional" or "precise") when value != Prompt:
                     next = next with { Prompt = value };
                     break;
 
@@ -106,8 +106,19 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
             }
         }
 
+        // The conditional template describes exactly one literal successor. It cannot describe a v2 plan.
+        if (next.Prompt is "conditional" or "precise" && (next.Scope != "knownPair" || next.Plan is not ("guarded" or "retained"))) return null;
+
         return next;
     }
+
+    internal const string ResponseInstruction = " Follow the user's requested output format exactly. If they request only a value, return the raw value alone, without labels, quotes, Markdown or explanation.";
+
+    internal const string ConditionalInstruction = """
+         For two reads where the second depends ONLY on successful completion of the first, include ALL FOUR arguments in your first read_file call. Use this JSON shape with the actual paths and line numbers from the request
+        {"relativePath":"FIRST_PATH","startLine":1,"endLine":1,"metamagic":{"version":1,"when":"readRangeCompleted","action":{"tool":"read_file","arguments":{"relativePath":"SECOND_PATH","startLine":1,"endLine":1}}}}
+        Replace both paths and both ranges. Send one tool call without narration. The host checks the first result before reading the second. If you receive both results, answer directly. If the target or decision depends on the contents, omit metamagic and wait.
+        """;
 }
 
 internal sealed partial class MetamagicHarness

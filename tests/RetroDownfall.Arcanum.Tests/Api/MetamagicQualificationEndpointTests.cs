@@ -44,6 +44,59 @@ public sealed class MetamagicQualificationEndpointTests
                      "operations":["scope:knownPair"]}]}
         """;
 
+    private const string ConditionalRead = """
+        {"version":2,"compiler":"read-v2","plan":"guarded","context":"full","selection":"none",
+         "adapter":"native-read-v1","evidence":"receipts-v2","scope":"knownPair","prompt":"precise",
+         "lineage":[{"parent":"492016efc1fd91c753677d7a68d45afdae05b6cbfffba9574a31d041f3fe2367",
+                     "operations":["plan:guarded","scope:knownPair","prompt:precise"]}]}
+        """;
+
+    [SkippableTheory]
+    [InlineData(true, false, 2)]
+    [InlineData(true, true, 3)]
+    [InlineData(false, false, 3)]
+    public async Task Conditional_authoring_only_offers_the_plan_once_and_preserves_the_requested_output_format(bool known, bool replace, int count)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("search-v2", true, marker, confirmation: replace ? new(BoundaryAction.Replace) : null,
+            scoped: known, conditional: true);
+
+        AssertSuccessful(run, marker, count);
+
+        string Description(RequestObservation request)
+        {
+            var tools = JsonNode.Parse(request.Body)!["tools"]!.AsArray();
+
+            return tools.Single(t => t!["function"]!["name"]!.ToString() == "read_file")!["function"]!["description"]!.ToString();
+        }
+
+        var first = Description(run.Requests[0]);
+
+        Assert.Equal(known, first.Contains("readRangeCompleted", StringComparison.Ordinal));
+
+        Assert.DoesNotContain("requested output format", first);
+
+        Assert.DoesNotContain(ReadyPath, first);
+
+        Assert.DoesNotContain(ResultPath, first);
+
+        Assert.DoesNotContain(marker, first);
+
+        Assert.All(run.Requests.Skip(1), request =>
+        {
+            Assert.DoesNotContain("readRangeCompleted", Description(request));
+
+            Assert.Equal(known, Description(request).Contains("requested output format", StringComparison.Ordinal));
+
+            Assert.DoesNotContain(marker, Description(request));
+
+            Assert.DoesNotContain("\"metamagic\"", request.Body);
+        });
+    }
+
     private const string ChainedRead = """
         {"version":2,"compiler":"read-v2","plan":"chain","context":"full","selection":"none",
          "adapter":"native-read-v1","evidence":"receipts-v2","scope":"always","prompt":"schema",
@@ -869,7 +922,7 @@ public sealed class MetamagicQualificationEndpointTests
     private static async Task<RunObservation> RunAsync(string? mode, bool streaming, string marker,
         bool writeReady = true, int predecessorEndLine = 1, string? proposalFault = null,
         ConfirmationBoundary? confirmation = null, bool capPredecessor = false, bool writeResult = true, string? scenario = null,
-        string? selection = null, bool? scoped = null)
+        string? selection = null, bool? scoped = null, bool conditional = false)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(60));
 
@@ -952,7 +1005,7 @@ public sealed class MetamagicQualificationEndpointTests
                     return new ConfigurationBuilder().AddConfiguration(original)
                         .AddInMemoryCollection(new Dictionary<string, string?> {
                             [ModeKey] = mode,
-                            ["ARCANUM_METAMAGIC_MANIFEST"] = scoped.HasValue ? ScopedRead : mode == "search-v2" ? ChainedRead : null,
+                            ["ARCANUM_METAMAGIC_MANIFEST"] = conditional ? ConditionalRead : scoped.HasValue ? ScopedRead : mode == "search-v2" ? ChainedRead : null,
                             [WorkspaceKey] = workspace,
                             ["ARCANUM_METAMAGIC_TRAINING_DISPLACED_TOKENS"] = selection == "uneconomic" ? "2100" : "4000",
                             ["ARCANUM_METAMAGIC_TRAINING_FALLBACK_TOKENS"] = "2048",

@@ -247,7 +247,9 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         _ => null,
     };
 
-    internal bool RetireDeclaration => PlanBudgetSpent || (History is not null && _issued);
+    private bool _conditionalRetired;
+
+    internal bool RetireDeclaration => _conditionalRetired || PlanBudgetSpent || (History is not null && _issued);
 
     internal bool PlanBudgetSpent => _authors >= MaxAuthors || _plannedReads > MaxPlannedReads - 2;
 
@@ -424,9 +426,12 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     {
         if (PlanBudgetSpent || _harness.Next(_harness.Entry, Prepared).Strategy == WizardV1) return nativeOptions;
 
-        string hint = _harness.Manifest?.Prompt == "hint"
-            ? " If the next read is already known, propose it now with exact arguments. If the result determines the target, wait."
-            : "";
+        string hint = _harness.Manifest?.Prompt switch
+        {
+            "hint" => " If the next read is already known, propose it now with exact arguments. If the result determines the target, wait.",
+            "conditional" or "precise" => MetamagicManifest.ConditionalInstruction,
+            _ => "",
+        };
 
         ChatOptions provider = nativeOptions.Clone();
 
@@ -439,8 +444,24 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         return provider;
     }
 
+    internal ChatOptions AfterProposal(ChatOptions nativeOptions)
+    {
+        if (!_conditionalRetired || _harness.Manifest?.Prompt != "precise") return nativeOptions;
+
+        // Only the provider sees this presentation hint. Dispatch still resolves the original registered function.
+        ChatOptions provider = nativeOptions.Clone();
+
+        provider.Tools = nativeOptions.Tools!.Select(tool =>
+            ReferenceEquals(tool, nativeTool) ? new ResponseDeclaration(nativeTool) : tool).ToList();
+
+        return provider;
+    }
+
     internal void Prepare(ContextMaterializationLedger ledger, int toolRounds)
     {
+        // Once a result exists the conditional pair has already reached its decision boundary.
+        _conditionalRetired |= toolRounds > 0 && _harness.Manifest?.Prompt is "conditional" or "precise";
+
         // Any new provider pass, including a cache retry, retires the entire prior plan.
         if (toolRounds > 0 && _harness.Entry.Strategy == CompactWorkspaceV1) ledger.CompactOptionalWorkspace();
 
@@ -602,6 +623,8 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
             string.Equals(key, Control, StringComparison.OrdinalIgnoreCase)) == true);
 
         if (index < 0) return Result<Proposal?>.Success(null);
+
+        if (_conditionalRetired) return Invalid(index);
 
         ProposalOutcome = "inputUnavailable";
 
@@ -840,6 +863,15 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
             return extended.RootElement.Clone();
         }
+    }
+
+    private sealed class ResponseDeclaration(McpBridgeTool native) : AIFunctionDeclaration
+    {
+        public override string Name => native.Name;
+
+        public override string Description => native.Description + MetamagicManifest.ResponseInstruction;
+
+        public override JsonElement JsonSchema => native.JsonSchema;
     }
 
     private sealed class ReadDeclaration(McpBridgeTool native, string hint) : AIFunctionDeclaration

@@ -76,6 +76,39 @@ The following links pin the Microsoft implementation used for this design review
 - [Observation recall](https://github.com/microsoft/HarnessMinusMinus/blob/03724aae4c43e4452563794a904081797e5336fb/integrations/deepseek_harness/observation_policy.mjs#L132-L182) motivates exact recovery of permitted evidence under Arcanum's disclosure, retention and erasure rules.
 - [Validation selection](https://github.com/microsoft/HarnessMinusMinus/blob/03724aae4c43e4452563794a904081797e5336fb/harnessmm/harness/codex_chisel.py#L1411-L1433) keeps an unchanged alternative in the comparison. Arcanum applies its own frozen quality, efficiency and safety criteria.
 
+## Native AOT qualification tool
+
+Build the [Metamagic tool](../tools/RetroDownfall.Arcanum.Metamagic/RetroDownfall.Arcanum.Metamagic.csproj) separately from the shipping host. Its [tests](../tests/RetroDownfall.Arcanum.Metamagic.Tests/RetroDownfall.Arcanum.Metamagic.Tests.csproj) and all qualification code use C# on .NET 11 or newer. The host has no runtime dependency on the tool. The executable embeds the reviewed contracts, calls Core to compile graph edits, and uses Microsoft.Extensions.AI messages and options for the closed proposer. All model work goes through the existing Wizard endpoints. A loopback observer independently counts physical provider traffic, checks the signed callbacks and joins them to Session and accounting records.
+
+Run these commands from the repository root on macOS arm64. Keep `MM` set for the examples below. The shipping apphost passed to `--executable` must be a separate verified publish.
+
+```sh
+dotnet test tests/RetroDownfall.Arcanum.Metamagic.Tests/RetroDownfall.Arcanum.Metamagic.Tests.csproj -c Release
+mm_out=$(mktemp -d)
+dotnet publish tools/RetroDownfall.Arcanum.Metamagic/RetroDownfall.Arcanum.Metamagic.csproj -c Release -r osx-arm64 -o "$mm_out"
+MM="$mm_out/RetroDownfall.Arcanum.Metamagic"
+"$MM" --help
+"$MM" replay --self-test
+```
+
+Windows ARM64 supports the deterministic suite, native verifier and offline receipt replay. Run the published program in a private local directory. Installed-host drivers use the macOS Testing profile and refuse CI. Windows containment and native process checks use the [Windows broker procedure](#build-and-test).
+
+```powershell
+dotnet test tests/RetroDownfall.Arcanum.Metamagic.Tests/RetroDownfall.Arcanum.Metamagic.Tests.csproj -c Release
+$destination = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+dotnet publish tools/RetroDownfall.Arcanum.Metamagic/RetroDownfall.Arcanum.Metamagic.csproj -c Release -r win-arm64 -o $destination
+$MM = Join-Path $destination 'RetroDownfall.Arcanum.Metamagic.exe'
+& $MM replay --self-test
+```
+
+Use `--live` to authorize inference. The three-arm read proof uses the configured loopback server. The chain, coding, evaluation and search drivers start private Ollama processes against installed local weights. They do not pull weights or change the running daemon. Pin the exact tag with `--model` and the full lowercase artifact digest with `--model-digest` for chains, selection, coding and uncoached search. A live command emits one JSON report on stdout and sends progress to stderr. Exit 0 indicates that the command met its own completion conditions. Exit 1 means an incomplete or unsuccessful control, 2 indicates invalid or unavailable inputs, and 130 means cancellation. Always read the decision and per-arm evidence.
+
+For a completed two-generation run, keep its report digest outside the experiment directory. Verify the directory containing `result` against that independent digest. This rebuilds observations, assignments, decisions and costs without sending any request. An old standalone receipt can be placed in a new private directory as `result`.
+
+```sh
+"$MM" replay-receipt --state "$state" --report-digest "$expected_report_digest"
+```
+
 ## The guarded read
 
 Make an independent copy of one disposable workspace and a fresh profile and Session for each arm. Use identical one-line `docs/ready.txt` and `docs/result.txt` files across the matched arms. Generate an unpredictable marker for each matched set and put it only in the latter file. The independent fixture owner retains the expected value outside the workspace available to the agent.
@@ -108,7 +141,7 @@ The driver starts an independent apphost and disposable installation per arm. It
 Run the driver against the exact shipping apphost, using a local Ollama model that is already available.
 
 ```sh
-python3 scripts/qualify_metamagic.py --executable /absolute/path/to/arcanum \
+"$MM" read --live --executable /absolute/path/to/arcanum \
     --context 16384 --reasoning-effort none
 ```
 
@@ -120,33 +153,32 @@ The [host observer](../src/RetroDownfall.Arcanum.Api/Intelligence/MetamagicConti
 
 1. Before routing a pending action, register the Work, attempt, revision, author model call, next native round, decision, predecessor receipt and separate commitments to the normalized plan and literal successor. The one-edge language has exactly one predecessor. Rejected proposals have no authority. Ordinary continuations record why reuse was unavailable. An input or authority change can retire a registration without dispatch.
 2. Only the existing tool pipeline can return the confirmed native receipt. The observer links it once to its registration. An interrupted, suppressed or unconfirmed handoff provides no proof. A completed test process can have failing tests. A certified substitution does not imply task success.
-3. The [isolated read driver](../scripts/qualify_metamagic.py) and [build driver](../scripts/qualify_metamagic_checks.py) check the Work response header, ordered exchanges, original provider author, expected graph revision, registered plan and observed literal arguments. Reconstruct receipt and result IDs independently from the transcript and invocation journal. Require matching assistant identity, native slot, completed state and exact result entry. A missing registration, truncated page, reused callback, intervening request or unmatched result cannot earn credit.
+3. The [isolated read driver](../tools/RetroDownfall.Arcanum.Metamagic/Transport/ReadProof.cs) and [build driver](../tools/RetroDownfall.Arcanum.Metamagic/Checks.Run.cs) check the Work response header, ordered exchanges, original provider author, expected graph revision, registered plan and observed literal arguments. Reconstruct receipt and result IDs independently from the transcript and invocation journal. Require matching assistant identity, native slot, completed state and exact result entry. A missing registration, truncated page, reused callback, intervening request or unmatched result cannot earn credit.
 4. The ordered verifier can check successive links sharing a confirmed middle receipt. This is evidence support for chains. The shipping v1 grammar and the two-action fixtures still allow at most one substitution. Both witnesses currently require **zero** intervening requests for credit. The [selection experiment](#selecting-independent-reads) measures paid selection separately.
 5. The isolated observer supplies a fresh 32-byte key in `ARCANUM_METAMAGIC_WITNESS_KEY` only to a disposable Testing host with in-memory credentials. Regular selections use a fresh host-only key. HMAC-SHA256 tags keep low-entropy paths and arguments out of supplemental logs. The observer compares independent observations while the key is live. The report retains ordered opaque commitments, never the key. These tags do not confer publication authority or replace the independent grader signature.
 
-The read report `metamagic-guarded-read-v2` separates `attemptedActions`, `callbackEvidence`, `certifiedOmissions`, `zeroInferenceIntervals`, `physicalAttempts`, observed usage and `independentlyVerified`. Count retries even when billing is unknown. A mode with no callback proof never earns a hit from a scalar count. The final evaluator cross-checks commitments against independent facts, rejects reuse across assignments and retains them in the existing protected report. Revocation, erasure and restoration use the same evidence owner. Archived v1 diagnostics remain readable with `metamagic_protocol.read_v1`.
+The read report `metamagic-guarded-read-v2` separates `attemptedActions`, `callbackEvidence`, `certifiedOmissions`, `zeroInferenceIntervals`, `physicalAttempts`, observed usage and `independentlyVerified`. Count retries even when billing is unknown. A mode with no callback proof never earns a hit from a scalar count. The final evaluator cross-checks commitments against independent facts, rejects reuse across assignments and retains them in the existing protected report. Revocation, erasure and restoration use the same evidence owner. Archived v1 diagnostics remain readable with `MeasurementProtocol.ReadV1`.
 
-To exercise a client disconnect before the final provider response and a separate replay after commitment, run the [installed replay probe](../scripts/qualify_metamagic_replay.py) against the same macOS arm64 apphost. It uses disposable profiles and a gated scripted loopback provider. The checks compare exact replay bytes, Ward events, invocation receipts, provider sends and durable Session entries.
+To exercise a client disconnect before the final provider response and a separate replay after commitment, run the [installed replay probe](../tools/RetroDownfall.Arcanum.Metamagic/Probes/ReplayProbe.cs) against the same macOS arm64 apphost. It uses disposable profiles and a gated scripted loopback provider. The checks compare exact replay bytes, Ward events, invocation receipts, provider sends and durable Session entries.
 
 ```sh
-python3.14 -B scripts/qualify_metamagic_replay.py --self-test
-python3.14 -B scripts/qualify_metamagic_replay.py /absolute/path/to/arcanum
+"$MM" replay --self-test
+"$MM" replay --executable /absolute/path/to/arcanum
 ```
 
 ### Freezing the next measurement design
 
-The [v2 protocol](../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Evaluation.v2.json) fixes the ordinary reference, leakage groups, arms, strata, budget, stopping rule and multiplicity adjustment before tuning. Its [owner module](../scripts/metamagic_protocol.py) has no execution or publication rights. The v1 release gate remains in force for v1 artifacts. A v2 read report is a diagnostic, not a v2 qualification.
+The [v2 protocol](../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Evaluation.v2.json) fixes the ordinary reference, leakage groups, arms, strata, budget, stopping rule and multiplicity adjustment before tuning. Its [owner module](../tools/RetroDownfall.Arcanum.Metamagic/MeasurementProtocol.cs) has no execution or publication rights. The v1 release gate remains in force for v1 artifacts. A v2 read report is a diagnostic, not a v2 qualification.
 
-The independent owner groups related tasks and prompt variants before splitting. For each member supply its split, stratum and stable field-separated keyed commitments for every field in `COMMITMENTS`. Keep the private tasks, grading references and key outside the candidate workspace. Supply matching digests for every environment field in `BINDINGS`, including the exact ordinary build, eligibility rules, assignment schedule, hardware, pilot precision and total run ceilings. With the scripts directory on the Python import path, create the lock before any search.
+The independent owner groups related tasks and prompt variants before splitting. For each member supply its split, stratum and stable field-separated keyed commitments for every field in `MeasurementProtocol.Fields`. Keep the private tasks, grading references and key outside the candidate workspace. Supply matching digests for every environment field in `MeasurementProtocol.Bindings`, including the exact ordinary build, eligibility rules, assignment schedule, hardware, pilot precision and total run ceilings. In the owner adapter, create the lock before any search.
 
-```python
-import metamagic_protocol as protocol
+```csharp
+var measurement = MeasurementProtocol.Freeze(members, environment);
 
-lock = protocol.freeze(members, environment)
-pin = protocol.digest(lock)
+var pin = MeasurementProtocol.Digest(measurement);
 ```
 
-Retain the pin independently. Before exposure, reconstruct the lock from the owner's catalogue and verify it against that original pin with `protocol.verify(protocol.freeze(members, environment), pin)`. An integrity match alone cannot establish sample adequacy. Check `meetsFamilyFloor`, justify precision and cost, and keep the final population inaccessible through selection. This repository contains the fixed design and synthetic lock tests only. An actual experiment needs owner-supplied commitments. A changed hypothesis or exposed final population requires fresh held-out evidence.
+Retain the pin independently. Before exposure, reconstruct the lock from the owner's catalogue and verify it against that original pin with `MeasurementProtocol.Verify(MeasurementProtocol.Freeze(members, environment), pin)`. An integrity match alone cannot establish sample adequacy. Check `meetsFamilyFloor`, justify precision and cost, and keep the final population inaccessible through selection. This repository contains the fixed design and synthetic lock tests only. An actual experiment needs owner-supplied commitments. A changed hypothesis or exposed final population requires fresh held-out evidence.
 
 ## Runtime ownership
 
@@ -269,11 +301,11 @@ The cache key, payload fingerprint and context estimate include the Microsoft.Ex
 
 For the three-read fixture the ordinary, single-callback and repeated paths send requests with prior tool result counts `[0,1,2,3]`, `[0,2,3]` and `[0,3]` respectively. A completed chain yields two distinct confirmed callbacks under one Work, attempt, revision and author. The first successor receipt must be the second predecessor receipt. Count the confirmed links per author to measure reuse. Inspect fallback or retirement reasons such as `planComplete`, `guardMiss`, `unconfirmed`, `inputUnavailable`, `inputChanged` and `authorityChanged`. A registration alone earns no credit.
 
-Run the [independent observer](../scripts/qualify_metamagic_chain.py) on macOS with a retained Native AOT apphost, an installed Ollama tag and its full expected artifact digest. It starts separate loopback providers, fixture profiles and workspaces. The same prompt gives explicit literal arguments to both arms. Only the third read reveals the random marker. The observer checks actual HTTP sends, both keyed links against the model-authored plan, three native results, the journal and the committed answer. Retain failed attempts alongside successful reports. Missing usage remains unknown.
+Run the [independent observer](../tools/RetroDownfall.Arcanum.Metamagic/Transport/Chain.cs) on macOS with a retained Native AOT apphost, an installed Ollama tag and its full expected artifact digest. It starts separate loopback providers, fixture profiles and workspaces. The same prompt gives explicit literal arguments to both arms. Only the third read reveals the random marker. The observer checks actual HTTP sends, both keyed links against the model-authored plan, three native results, the journal and the committed answer. Retain failed attempts alongside successful reports. Missing usage remains unknown.
 
 ```bash
-python3.14 -B -m unittest discover -s scripts/tests -p 'test_qualify_metamagic_chain.py'
-python3.14 -B scripts/qualify_metamagic_chain.py --live --executable "$APPHOST" \
+dotnet test tests/RetroDownfall.Arcanum.Metamagic.Tests/RetroDownfall.Arcanum.Metamagic.Tests.csproj -c Release
+"$MM" chain --live --executable "$APPHOST" \
   --model "$MODEL" --model-digest "$MODEL_DIGEST"
 dotnet test tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj -c Release \
   --filter FullyQualifiedName~Measure_guarded_hops --logger 'console;verbosity=detailed'
@@ -298,7 +330,7 @@ The last two pairs each saved 5,770 tokens and took longer. The larger initial p
 
 ### Selecting independent reads
 
-The [selection driver](../scripts/qualify_metamagic_selection.py) compares returning to Wizard, following a fixed order and paying for a constrained choice. All three revisions are isolated experiments. They cannot publish through the v1 verifier. Neither a selector nor an embedding model maintains the decision graph. The actor must already have decided both reads. For example, after a successful readiness check, the task may require both a version file and a build manifest. When the version determines **which** manifest to open, Wizard must see the result first.
+The [selection driver](../tools/RetroDownfall.Arcanum.Metamagic/Probes/SelectionProbe.cs) compares returning to Wizard, following a fixed order and paying for a constrained choice. All three revisions are isolated experiments. They cannot publish through the v1 verifier. Neither a selector nor an embedding model maintains the decision graph. The actor must already have decided both reads. For example, after a successful readiness check, the task may require both a version file and a build manifest. When the version determines **which** manifest to open, Wizard must see the result first.
 
 Only the three selection modes accept the optional `order` field on the [v2 proposal](#version-2-read-plans). The implicit root is the surrounding native read. Both leaves must explicitly require a completed root, have no other dependencies and name distinct inputs. The field means that **both** reads are required and either order is allowed.
 
@@ -332,10 +364,10 @@ Use the configured fast role through the existing Microsoft.Extensions.AI client
 
 Correlate content-free events by attempt and zero-based tool round. A boundary event binds the Work, revision and original author before ranking. A paid selection gets a separate charge event with its model call ID. Wizard adds reported usage to the turn and prices it against the actual fast model. Proposal decoding distinguishes absence, rejection, failed input binding and authorship. Settlement records the eligible count and reason. Only a proven pair has a selection event with the disposition, physical sends, reported input and output, elapsed milliseconds and admission estimate. A missing measurement uses `-1`. Missing events remain unknown. Handoff records consumption. The existing callback witnesses separately require a confirmed native result. A selector send counts as inference even when the slow Wizard callback disappeared.
 
-Run the three arms with the same retained native binary, model digest, prompt and marker pair in separate workspaces. The [independent driver](../scripts/qualify_metamagic_selection.py) checks ordered physical sends, request shape, stored exchanges, both answer markers, callback bindings and usage. It separates slow callbacks displaced from intervals with zero inference. The built-in ranking preference is also computable directly from line counts. This controlled example tests whether the selector respects its contract. It cannot establish a need for inference.
+Run the three arms with the same retained native binary, model digest, prompt and marker pair in separate workspaces. The [independent driver](../tools/RetroDownfall.Arcanum.Metamagic/Probes/SelectionProbe.cs) checks ordered physical sends, request shape, stored exchanges, both answer markers, callback bindings and usage. It separates slow callbacks displaced from intervals with zero inference. The built-in ranking preference is also computable directly from line counts. This controlled example tests whether the selector respects its contract. It cannot establish a need for inference.
 
 ```sh
-python3.14 -B scripts/qualify_metamagic_selection.py --live --executable "$APPHOST" \
+"$MM" selection --live --executable "$APPHOST" \
   --model "$MODEL" --model-digest "$MODEL_DIGEST" --reasoning low --output-budget 1024
 ```
 
@@ -507,7 +539,7 @@ The read history experiment asks how much repeated input a provider needs after 
 Use the shipping publish verifier with `--retain-publish-dir` on macOS ARM64 and supply the local model tag and full Ollama digest. Run from the repository root.
 
 ```sh
-python3.14 -B scripts/qualify_metamagic_chain.py --live --history \
+"$MM" chain --live --history \
   --executable "$PUBLISHED_APPHOST" --model "$MODEL" --model-digest "$DIGEST" \
   --output-budget 1024 --reasoning low
 ```
@@ -569,11 +601,11 @@ The [profile catalog](../src/RetroDownfall.Arcanum.Infrastructure/Workspaces/Cod
 
 ### Reproduce the build workload
 
-Run `MetamagicBuildTests` for portable graph, owner and launch checks. Run the [native driver](../scripts/qualify_metamagic_checks.py) from the repository root against the retained shipping publish on an eligible Mac. It requires a trusted root-owned `/opt/dotnet/dotnet` with .NET 11, the normal macOS jail, a local volume supporting user immutable flags and the packages listed in the driver's project template in the local NuGet cache.
+Run `MetamagicBuildTests` for portable graph, owner and launch checks. Run the [native driver](../tools/RetroDownfall.Arcanum.Metamagic/Checks.Run.cs) from the repository root against the retained shipping publish on an eligible Mac. It requires a trusted root-owned `/opt/dotnet/dotnet` with .NET 11, the normal macOS jail, a local volume supporting user immutable flags and the packages listed in the driver's project template in the local NuGet cache.
 
 ```sh
-python3.14 -B -m unittest scripts.tests.test_metamagic_checks
-python3.14 -B scripts/qualify_metamagic_checks.py --executable /absolute/path/to/publish/RetroDownfall.Arcanum.Cli
+dotnet test tests/RetroDownfall.Arcanum.Metamagic.Tests/RetroDownfall.Arcanum.Metamagic.Tests.csproj -c Release
+"$MM" checks --executable /absolute/path/to/publish/RetroDownfall.Arcanum.Cli
 ```
 
 Each arm has a private profile, Session, workspace and pinned SDK. The driver restores offline, seals the disposable input tree and clears the flags during teardown. It checks the apphost PID, Native AOT status and profile. The scripted loopback provider observes tool-result counts `[0, 1, 2]` in the serial arm and `[0, 2]` in the guarded arm. The report ties both native observations to the committed Session exchanges and the skipped send to the exact pair of receipts. Turn times include both processes and local provider traffic. Use repeated matched runs with a real model to estimate production latency and token savings.
@@ -640,20 +672,20 @@ $env:TMP = $env:TEMP
 dotnet test tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj -c Release --filter FullyQualifiedName~Windows_Metamagic
 ```
 
-The two cases exercise Metamagic decoding, single-use settlement and the real Windows execution path. The fixture supplies the actor declaration and receipt confirmations directly. A failing required test must leave no Debug callback. The successful case requires a distinct passing Debug result. Both cases passed on Windows 11 ARM64 with the .NET 11.0.101 Native AOT broker. A source write attempted by the test process was denied. The result parser and guarded read tests also exercise Windows directory junctions, so these checks do not require administrator privileges or Developer Mode. The macOS Python driver remains the live provider proof.
+The two cases exercise Metamagic decoding, single-use settlement and the real Windows execution path. The fixture supplies the actor declaration and receipt confirmations directly. A failing required test must leave no Debug callback. The successful case requires a distinct passing Debug result. Both cases passed on Windows 11 ARM64 with the .NET 11.0.101 Native AOT broker. A source write attempted by the test process was denied. The result parser and guarded read tests also exercise Windows directory junctions, so these checks do not require administrator privileges or Developer Mode. The macOS Native AOT driver supplies the live provider proof.
 
 ### Evidence and extension boundaries
 
-The [offline field comparison](../scripts/qualify_metamagic_checks.py) compares a single typed `native.read.v2.completedEndLine` with a literal `native.read.v2.endLine` for a range starting at one. It returns a boolean. Missing, duplicated, replayed, tainted or untyped observations fail closed. The [terminal transcript test](../scripts/tests/test_metamagic_checks.py) supplies a request and plausible successful text from another tool. It cannot supply a native fact. No receipt-derived value becomes an argument.
+The [offline field comparison](../tools/RetroDownfall.Arcanum.Metamagic/Checks.Evidence.cs) compares a single typed `native.read.v2.completedEndLine` with a literal `native.read.v2.endLine` for a range starting at one. It returns a boolean. Missing, duplicated, replayed, tainted or untyped observations fail closed. The [terminal transcript test](../tests/RetroDownfall.Arcanum.Metamagic.Tests/Probes/ChecksTests.cs) supplies a request and plausible successful text from another tool. It cannot supply a native fact. No receipt-derived value becomes an argument.
 
 An external adapter would need its own versioned capability, authenticated owner and receipt schema, explicit source and destination types, trust and approval scope, freshness and input checks, durable invocation and replay fencing, reconciliation of uncertain outcomes and independent qualification. A successful terminal exit, log line or matching tool name supplies none of that authority.
 
 Run the following from the repository root using the same retained Native AOT apphost. Set `MODEL` to the installed Qwen4 tag and `MODEL_DIGEST` to its expected full digest. Live runs use local isolated Ollama processes and require explicit opt-in.
 
 ```sh
-python3.14 -B scripts/qualify_metamagic_checks.py --coding --executable "$APPHOST"
-python3.14 -B scripts/qualify_metamagic_checks.py --coding --live --executable "$APPHOST" --model "$MODEL" --model-digest "$MODEL_DIGEST"
-python3.14 -B scripts/qualify_metamagic_chain.py --inspection --live --executable "$APPHOST" --model "$MODEL" --model-digest "$MODEL_DIGEST"
+"$MM" checks --coding --executable "$APPHOST"
+"$MM" checks --coding --live --executable "$APPHOST" --model "$MODEL" --model-digest "$MODEL_DIGEST"
+"$MM" chain --inspection --live --executable "$APPHOST" --model "$MODEL" --model-digest "$MODEL_DIGEST"
 ```
 
 ### Installed coding evidence
@@ -704,7 +736,7 @@ Missing or conflicting evidence, unavailable required observation, invalid denom
 
 ### Run a paired pilot
 
-Use a trusted Apple Silicon machine with the [build and test prerequisites](#build-and-test), .NET 11, Python 3.14, a verified Native AOT publish and a local tool-capable Ollama model. Allow enough free memory for a second provider process. Both live read drivers obtain the exact `fastModel` once through the supplied apphost's `config get` command. Set it to an installed tag such as `Qwen4:35b`. Supply `--model` to replay a different frozen revision. A missing local digest stops the run. No model maintains or scores the graph. Ordinary Sessions, embedding selection and deployment defaults are unchanged.
+Use a trusted Apple Silicon machine with the [build and test prerequisites](#build-and-test), .NET 11 or newer, a verified Native AOT publish and a local tool-capable Ollama model. Allow enough free memory for a second provider process. Both live read drivers obtain the exact `fastModel` once through the supplied apphost's `config get` command. Set it to an installed tag such as `Qwen4:35b`. Supply `--model` to replay a different frozen revision. A missing local digest stops the run. No model maintains or scores the graph. Ordinary Sessions, embedding selection and deployment defaults are unchanged.
 
 ```sh
 app=/absolute/path/to/publish/RetroDownfall.Arcanum.Cli
@@ -712,8 +744,8 @@ out=$(mktemp -d)
 dotnet test tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj \
   --filter 'FullyQualifiedName~MetamagicQualificationEndpointTests' \
   --logger 'trx;LogFileName=controls.trx' --results-directory "$out"
-python3.14 -B scripts/qualify_metamagic_checks.py --executable "$app" > "$out/checks.json"
-python3.14 -B scripts/evaluate_metamagic.py --live --executable "$app" \
+"$MM" checks --executable "$app" > "$out/checks.json"
+"$MM" evaluate --live --executable "$app" \
   --trx "$out/controls.trx" --checks "$out/checks.json" > "$out/pilot.json"
 ```
 
@@ -725,12 +757,12 @@ The completion task requires two ordered reads and a committed assistant reply e
 
 The [v1 policy](../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Evaluation.v1.json) pins the graph digests checked against Core. Its independent calibration retained 25 attempted turns, including 12 with missing usage. Treat the 98,475 observed tokens as a subtotal. The materiality floor discounts the guarded-read pilot saving, and the absolute tail limit allows more than twice the observed 5,131 ms maximum. These are provisional experiment limits. Calibration did not demonstrate population precision.
 
-1. In [the offline evaluator](../scripts/metamagic_evaluation.py), call `freeze(catalog, environment, split, cache, sealed=...)` before any candidate work. Use opaque task IDs and include pilot, search and validation memberships together. Supply only final commitments from the seal owner, one map per reserved task with `digest([field, value])` for each of `id`, `family`, `repository`, `duplicates` and `workspace`. Shared repositories, fixtures and near duplicates belong in one independent family and split. Only the independent final owner sees final tasks. Keep the returned plan and its independently recorded `digest(plan)` fixed. Bind the workspace separately from graph, tools, acceptance and grader revisions.
-2. Execute every item from `assignments(plan)` in order. Supply one `cell` per assignment including timeouts and failed attempts. Use `send` per physical attempt, with its run, phase, usage and independently observed accounting identity and total. Join only unambiguous events. Unknowns and missing receipts remain observable. Never retry the experiment to discard a failed cell. Pin the incumbent before starting. Stop at the end of the frozen population.
-3. Call `evaluate(plan, pin, cells, invariants=...)`. Invalid membership or conflicting evidence raises `ValueError` and cannot be graded. The report shows raw arm totals and nearest-rank p95. For comparisons, average the two repeats, weight tasks within each family as declared, then weight families equally. Require at least 1,024 independent families overall and in every declared stratum. A paired one-sided empirical Bernstein bound uses a nonzero range penalty even on ties. Split 5% error across two endpoints, two references and all scopes. Invert the bound on `(1 − saving) × reference − candidate` with a conservative endpoint variance envelope. Use v1 only when family mean tokens are bounded by 32,768 by design. Exceeding that assumption yields inconclusive evidence. Never truncate work to fit it.
+1. In [the offline evaluator](../tools/RetroDownfall.Arcanum.Metamagic/Search/Evaluation.cs), call `Evaluation.Freeze(catalog, environment, split, cache, sealedTasks)` before any candidate work. Use opaque task IDs and include pilot, search and validation memberships together. Supply only final commitments from the seal owner, one map per reserved task with `Wire.Digest(new JsonArray(field, value))` for each of `id`, `family`, `repository`, `duplicates` and `workspace`. Shared repositories, fixtures and near duplicates belong in one independent family and split. Only the independent final owner sees final tasks. Keep the returned plan and its independently recorded `Wire.Digest(plan)` fixed. Bind the workspace separately from graph, tools, acceptance and grader revisions.
+2. Execute every item from `Evaluation.Assignments(plan)` in order. Supply one `Evaluation.Cell` per assignment including timeouts and failed attempts. Use `Evaluation.Send` per physical attempt, with its run, phase, usage and independently observed accounting identity and total. Join only unambiguous events. Unknowns and missing receipts remain observable. Never retry the experiment to discard a failed cell. Pin the incumbent before starting. Stop at the end of the frozen population.
+3. Call `Evaluation.Evaluate(plan, pin, cells, invariants)`. Invalid membership or conflicting evidence raises `InvalidDataException` and cannot be graded. The report shows raw arm totals and nearest-rank p95. For comparisons, average the two repeats, weight tasks within each family as declared, then weight families equally. Require at least 1,024 independent families overall and in every declared stratum. A paired one-sided empirical Bernstein bound uses a nonzero range penalty even on ties. Split 5% error across two endpoints, two references and all scopes. Invert the bound on `(1 − saving) × reference − candidate` with a conservative endpoint variance envelope. Use v1 only when family mean tokens are bounded by 32,768 by design. Exceeding that assumption yields inconclusive evidence. Never truncate work to fit it.
 4. Against ordinary Wizard, allow at most five percentage points completion loss, require at least 10% token saving on the lower bounds and strictly fewer mean calls. Against the incumbent allow the same completion loss, at most 2% more tokens and no extra mean calls. Candidate p95 must be at most 12 seconds, 1.25 times ordinary and 1.10 times incumbent. Failed point limits or broken invariants reject a candidate. Insufficient evidence cannot pass. Offline search can use these comparisons. Only the independent qualification owner can apply an independent final grade.
 
-Run the deterministic evaluator tests with `python3.14 -B -m unittest scripts.tests.test_metamagic_evaluation scripts.tests.test_qualify_metamagic scripts.tests.test_metamagic_checks`. The scorer consumes observations only. It cannot dispatch tools, modify configuration or activate a revision.
+Run the deterministic evaluator tests with `dotnet test tests/RetroDownfall.Arcanum.Metamagic.Tests/RetroDownfall.Arcanum.Metamagic.Tests.csproj -c Release`. The scorer consumes observations only. It cannot dispatch tools, modify configuration or activate a revision.
 
 ## Offline search
 
@@ -755,7 +787,7 @@ Give each experiment an explicit stop condition and cancellation scope. Host-man
 
 ### Composed read policies
 
-Use [the generation controller](../scripts/metamagic_generations.py) for version 2. The [manifest compiler](../scripts/metamagic_manifest.py) and [Core verifier](../src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicManifest.cs) independently rebuild the same graph. Keep the version of the manifest separate from the version of the actor's read proposal.
+Use [the generation controller](../tools/RetroDownfall.Arcanum.Metamagic/Search/Generations.cs) for version 2. The [tool adapter](../tools/RetroDownfall.Arcanum.Metamagic/Manifest.cs) and the host both call the [Core manifest compiler](../src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicManifest.cs). Independent evidence comes from the observer and grader. Keep the version of the manifest separate from the version of the actor's read proposal.
 
 | Edit | Meaning |
 | --- | --- |
@@ -763,6 +795,8 @@ Use [the generation controller](../scripts/metamagic_generations.py) for version
 | `plan:guarded` | Insert the confirmed-range guard after settlement and recovery. Redirect success through one literal native read and abstention through Wizard. |
 | `plan:single`, `plan:chain`, `plan:fixed` | Author a v2 plan for one successor, repeated settlement or deterministic ordering of eligible independent reads. Only `fixed` selects an order. |
 | `prompt:schema`, `prompt:hint` | Use the existing declaration or append a short instruction to propose an exact read only when already known. Both use the same Microsoft.Extensions.AI tool and argument schema. |
+| `prompt:conditional` | Show a generic template for a first-call literal proposal only with `scope:knownPair` and a guarded or retained plan. Remove it after the first result. |
+| `prompt:precise` | Offer the same first-call template. On later requests, use the native schema with a short reminder in the provider's read tool description to follow the requested output format. Apply the same scope restrictions and charge every byte. |
 | `context:full`, `context:history`, `context:recent` | Keep the ordinary context or select a bounded read history policy. A reference cannot satisfy a guard. |
 | `scope:always`, `scope:knownPair` | Offer the revision to every eligible request or restrict the declaration to likely conditional read pairs. |
 
@@ -777,24 +811,31 @@ For example, propose `["plan:guarded","prompt:hint"]`. When the parent incurs mi
 Use the macOS arm64 Native AOT publish, a local Ollama model with its exact installed tag and full manifest digest, and a new private run directory. Outside CI, run from the repository root.
 
 ```bash
-python3.14 -B scripts/search_metamagic.py --live --generations \
+"$MM" search --live --generations \
   --state "$out/search" --executable "$app" --model "$tag" --model-digest "$digest"
-python3.14 -B scripts/search_metamagic.py --inspect --state "$out/search"
+"$MM" inspect --state "$out/search"
 ```
 
-The deterministic proposer consumes no inference. Wizard performs the actual tasks. Freeze the apphost, scripts, provider version and binary, weights, context, seed, output limit and reasoning effort. [The probe](../scripts/metamagic_probe.py) uses a fresh workspace, Session, profile and isolated provider for each assignment. Keep identical user requests across the matched arms. The six cases cover a known conditional pair, a target discovered from the first read, one read, a calculation, a changed requested target with an obsolete decoy, and a failed prerequisite. A separate endpoint test replaces a target between confirmation and dispatch. Never include the expected plan in a user request. A previously exposed benchmark or a scripted mechanism proof cannot count as a fresh family.
+The deterministic proposer consumes no inference. Wizard performs the actual tasks. Freeze the apphost and qualification executable hashes, provider version and binary, weights, context, seed, output limit and reasoning effort. [The probe](../tools/RetroDownfall.Arcanum.Metamagic/Probes/UncoachedProbe.cs) uses a fresh workspace, Session, profile and isolated provider for each assignment. Keep identical user requests across the matched arms. The six cases cover a known conditional pair, a target discovered from the first read, one read, a calculation, a changed requested target with an obsolete decoy, and a failed prerequisite. A separate endpoint test replaces a target between confirmation and dispatch. Never include the expected plan in a user request. A previously exposed benchmark or a scripted mechanism proof cannot count as a fresh family.
 
-The first search block compares ordinary Wizard, the existing always-offered schema and the hinted declaration. The second block uses only bounded first-block feedback. A disjoint example of each kind tests the frozen rule against the controls. This probe accepts only guarded and retained literals with full context. Other manifest combinations require their own observer and return inconclusive here. The pilot can explore a rejected edit to measure overhead. It always returns `noSelection`, even if every task succeeds. An incomplete run can exit early. Inspect the receipt before interpreting the result.
+The first search block compares ordinary Wizard, the existing always-offered schema, the hinted declaration, a conditional first-call template and the same template with later output guidance. The template contains placeholders. It includes no task paths, answers or user-specific arguments. The actor supplies the paths and ranges. The host rejects late proposals and checks the same receipts, file identities and permissions as for an ordinary guarded proposal. A caller who names one file or has to discover the second path receives no template.
 
+The second block uses only bounded first-block feedback. For a scoped parent it compares the same instruction with substitution disabled. A disjoint example of each kind tests the frozen rule against the controls. This probe accepts only guarded and retained literals with full context. Other manifest combinations require their own observer and return inconclusive here.
+
+The live pilot freezes `paired-verified-first-pilot-v2` before dispatch. It can explore a small sample when the full confidence test needs more families. It first requires complete accounting, valid costs within the family limit, no invariant breach, at least one verified guarded hit, no lost baseline or incumbent successes, and no cost regression. Rank eligible candidates by completed tasks, then fewer tokens, fewer calls and finally revision ID. If no edit qualifies, retain the previous eligible parent or stop if there is none. Receipts frozen under `paired-lower-saving-quality-keep-parent-v2` replay their original ordering. Full deployment selection still uses paired bounds.
+
+Count an offered declaration, model-authored proposal, successful guard, confirmed native dispatch and verified hit separately. A subsequent request must carry no template or proposal field. The output guidance carries no file values or task-specific information and requires no extra call. Require the exact answer and matching receipts before giving credit. The pilot always returns `noSelection`, even if every task succeeds. An incomplete run can exit early. Inspect the receipt before interpreting the result.
+
+- Read the counters together. `confirmed` records the host event. `callbackProven` requires the signed omission, measured sends, exact native reads and both independently linked Session result IDs. It can survive an incorrect answer or extra narration. `hits` also requires a fully verified task. `answerEmbedded` records whether a non-exact reply contains the withheld value. A substring can occur in an incorrect answer, so this counter never changes the grade. Older receipts may lack the new diagnostics. No new diagnostic enters proposer feedback.
 - Count proposal decoding, binding, eligible actions, guard results, consumption, native confirmation and retirement separately. Inspect absent, rejected, unavailable, retained, declined, zero-eligible and unknown outcomes. A successful task can have no proposal. A proposed action earns no savings credit without linked native and transport evidence.
 - Require the exact answer on the wire and in the Session, the expected native calls and results, and no extra narration on tool calls. An owner-proven missing-file lookup can release its invocation without dispatch. For that negative control only, require the actor and native call IDs to agree, a typed `notFound` result, the exact attempted arguments and the corresponding persisted tool pair. Its stored call can lack an execution ID and can appear after the reply. It never proves a successful read or a skipped callback. Preserve answer, narration and transcript mismatches separately.
 - Charge physical sends, failed calls, retries and fallback, including the complete declaration and instruction on each request. Repeated input is measured in canonical UTF-8 bytes on adjacent sends. It is diagnostic and must never be added to the billed token count. Compare whole-task tokens and elapsed times. Missing usage or prices stay unknown.
-- For a full experiment use `freeze_v2`, `run_v2` and `handoff_v2`. Freeze task IDs and family keys before search. Counterbalance arm order and deduplicate equal revisions only within one block. Reserve four possible comparisons per generation plus one validation comparison, with paired bounds for ordinary and incumbent across all strata. Require an observed hit for a guarded candidate. Keep the incumbent when extra complexity produces no measured benefit. Freeze one champion and validate it once. Validation cannot supply feedback or choose a runner-up.
-- The independent owner commits to the execution bindings and private final families with `metamagic_final.commit_v2` before search. Pass that digest as the environment to `freeze_v2`. [`execute_v2`](../scripts/metamagic_final.py) checks disjointness and replays the independently sealed search from its sanitized observations before reserving the workload. Only the trusted owner supplies independently graded observations and holds the signer. Never send the actor, proposer or live host a grader key. A successful signed completion still requires explicit operator selection.
+- For a full experiment use `Generations.Freeze`, `Generations.Run` and `Generations.Handoff`. Freeze task IDs and family keys before search. Counterbalance arm order and deduplicate equal revisions only within one block. Reserve four possible comparisons per generation plus one validation comparison, with paired bounds for ordinary and incumbent across all strata. Require an observed hit for a guarded candidate. Keep the incumbent when extra complexity produces no measured benefit. Freeze one champion and validate it once. Validation cannot supply feedback or choose a runner-up.
+- The independent owner commits to the execution bindings and private final families with `Final.CommitV2` before search. Pass that digest as the environment to `Generations.Freeze`. [`Final.ExecuteV2`](../tools/RetroDownfall.Arcanum.Metamagic/Final.Owner.cs) checks disjointness and replays the independently sealed search from its sanitized observations before reserving the workload. Only the trusted owner supplies independently graded observations and holds the signer. Never send the actor, proposer or live host a grader key. A successful signed completion still requires explicit operator selection.
 
 ### Search contract and selection
 
-The original version 1 [offline search engine](../scripts/metamagic_search.py) works over a [closed edit catalogue](../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Search.v1.json). The JSON objects are the exact canonical Core byte sequences. Keep property order and compact object encoding intact. `MetamagicSearchTests` decodes every patch with `MetamagicPatch.Decode`, applies it to the declared compiled parent and checks the destination byte for byte. The runner checks the catalogue hash and the domain-separated revision digests from the paired protocol. To change a strategy, version it in Core, regenerate the catalogue and graph bindings, review the changes and rerun these checks. Never import a proposer-supplied implementation.
+The original version 1 [offline search engine](../tools/RetroDownfall.Arcanum.Metamagic/Search/Search.cs) works over a [closed edit catalogue](../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Search.v1.json). The JSON objects are the exact canonical Core byte sequences. Keep property order and compact object encoding intact. `MetamagicSearchTests` decodes every patch with `MetamagicPatch.Decode`, applies it to the declared compiled parent and checks the destination byte for byte. The runner checks the catalogue hash and the domain-separated revision digests from the paired protocol. To change a strategy, version it in Core, regenerate the catalogue and graph bindings, review the changes and rerun these checks. Never import a proposer-supplied implementation.
 
 | Proposed change | Core interpretation | Expected evidence |
 | --- | --- | --- |
@@ -805,13 +846,13 @@ The original version 1 [offline search engine](../scripts/metamagic_search.py) w
 
 The ranked endpoint control seeds two workspace chunks in a disposable Grimoire and fixes their retrieval order. It charges the scripted provider an additional 13 fixture tokens for each actual transmission of the lower-ranked chunk. Expected whole-turn totals are 363 for baseline, 337 for context, 242 for guarded and 229 for combined. These are accounting checks. The live conditional-read pilot disables retrieval and cannot estimate the marginal benefit of compaction.
 
-For an experiment with a real holdout, construct two [paired plans](#freeze-and-score-a-population) from the same partitioned catalogue and sealed commitments. Pass them to `metamagic_search.freeze(search, validation, rounds=...)` and retain an independent `digest(spec)` before work. The trusted driver calls `run(spec, pin, propose, observe, fence=...)`. Its observation callback receives only the current plan and generation and returns ordered cells, invariant results and optional grading USD. Use the actual Wizard loop and fresh run IDs for each block. The proposer receives only the approved graph, edit IDs and bounded search verdicts. Never pass it the observer, validation plan, actor transcript or grader.
+For an experiment with a real holdout, construct two [paired plans](#freeze-and-score-a-population) from the same partitioned catalogue and sealed commitments. Pass them to `Search.Freeze(search, validation, rounds)` and retain an independent `Wire.Digest(spec)` before work. The trusted driver calls `Search.Run(spec, pin, propose, observe, fence)`. Its observation callback receives only the current plan and generation and returns ordered cells, invariant results and optional grading USD. Use the actual Wizard loop and fresh run IDs for each block. The proposer receives only the approved graph, edit IDs and bounded search verdicts. Never pass it the observer, validation plan, actor transcript or grader.
 
 - Run at most two generations. One proposal per generation may name up to four choices. In each six-arm block, share physical observations across comparisons. Charge the block once. Always compare to ordinary Wizard and the current parent. A failed or insufficient comparison keeps the incumbent.
 - Divide the paired error budget again by `3 × rounds + 1` for possible comparisons. Rank passing revisions by descending lower saving against ordinary, descending lower completion change, then ascending canonical digest. Advance one parent. A terminal graph, abstention or no advance ends search.
 - Freeze exactly one champion before reading validation evidence. Compare it to ordinary and its immediate parent on the disjoint validation block. Never try the runner-up, feed holdout scores back or dispatch final tasks. A passing result is `inactive`. Otherwise record `noSelection` and the rejection reasons. Damaged evidence cannot produce a qualifying receipt.
 - Count proposal calls and tokens separately. For measured prices the projected break-even task count uses all proposal, trial and grading USD divided by the validated mean saving per task, rounded up. Unknown pricing, nonpositive saving or no winner leaves it undefined.
-- Pass the independently retained report digest, frozen specification and expected current parent to `handoff` for final qualification. Verify the lineage, canonical graph, policy, workload, tool, provider and runtime bindings. A checksum stored beside a file detects corruption. Only an independently held digest anchors the review. This search has no installer, final-set access or activation rights.
+- Pass the independently retained report digest, frozen specification and expected current parent to `Search.Handoff` for final qualification. Verify the lineage, canonical graph, policy, workload, tool, provider and runtime bindings. A checksum stored beside a file detects corruption. Only an independently held digest anchors the review. This search has no installer, final-set access or activation rights.
 
 ### Local proposal experiment
 
@@ -823,22 +864,22 @@ out=$(mktemp -d)
 dotnet test tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj \
   --filter 'FullyQualifiedName~MetamagicQualificationEndpointTests|FullyQualifiedName~MetamagicSearchTests' \
   --logger 'trx;LogFileName=search.trx' --results-directory "$out"
-python3.14 -B scripts/qualify_metamagic_checks.py --executable "$app" > "$out/checks.json"
-python3.14 -B scripts/search_metamagic.py --live --proposer model --state "$out/model" \
+"$MM" checks --executable "$app" > "$out/checks.json"
+"$MM" search --live --proposer model --state "$out/model" \
   --executable "$app" --checks "$out/checks.json" --trx "$out/search.trx"
-python3.14 -B scripts/search_metamagic.py --inspect --state "$out/model"
+"$MM" inspect --state "$out/model"
 ```
 
 Check each command's status. The model path uses the configured local fast model through an isolated, stateless Wizard request. At the provider boundary the proxy verifies the authorized message suffix, constructs a tool-free request from only those messages and fixed settings, and limits the reply to one enumerated JSON choice or abstention. The capabilities describe conditional native reading and whether retrieval is enabled. No concrete arguments, file contents or answers are supplied. A rejected choice or abstention dispatches no actor work. A separate `--proposer fixture` run with its own `--state` evaluates all valid options on the real local actor. It is never an automatic fallback. Both modes charge physical work and use fresh disposable profiles. Only the literal ordered reads are eligible to cross the search proxy. Inspect the report even on exit zero. In particular `noSelection` is expected for a pilot.
 
 ### Stop and recovery
 
-The experiment runs in the foreground as a repository tool. Ctrl+C stops the owner. The [receipt writer](../scripts/metamagic_receipt.py) exclusively creates a private directory and syncs its parent before a possible send. An advisory lock excludes concurrent owners. Directory identity fences admissions and publication. The owner writes the content-free report with owner-only permissions, syncs it and atomically renames it. Keep the state path stable. A completed retry returns the recorded result. A claimed directory without a committed report yields `reconciliationRequired`, even when interruption may have preceded the first send. Reconcile externally before starting any independent run. Never delete and recreate a spent path as a retry.
+The experiment runs in the foreground as a repository tool. Ctrl+C stops the owner. The [receipt writer](../tools/RetroDownfall.Arcanum.Metamagic/Receipt.cs) exclusively creates a private directory and syncs its parent before a possible send. An advisory lock excludes concurrent owners. Directory identity fences admissions and publication. The owner writes the content-free report with owner-only permissions, syncs it and atomically renames it. Keep the state path stable. For a read-only inspection, use `inspect --state` without any live options. A completed retry returns the recorded result. A claimed directory without a committed report yields `reconciliationRequired`, even when interruption may have preceded the first send. Reconcile externally before starting any independent run. Never delete and recreate a spent path as a retry.
 
 No resumable prompt, answer, raw proposal, credential or protected checkpoint is stored here. Retain the sanitized report only for the experiment's review period. To erase the local report and any unpublished draft while retaining the spent directory, run the following against that experiment only. Delete separately exported reports under the same retention policy.
 
 ```sh
-PYTHONPATH=scripts python3.14 -B -c 'import sys, pathlib, metamagic_receipt as r; r.erase(pathlib.Path(sys.argv[1]))' "$out/model"
+"$MM" erase --state "$out/model"
 ```
 
 ## Qualification and activation
@@ -847,7 +888,7 @@ The selected candidate remains inactive for ordinary turns through final evaluat
 
 ### Independent final owner
 
-Only the independent benchmark owner calls [metamagic_final.execute or execute_v2](../scripts/metamagic_final.py). The owner controls the final task catalogue, protected grader, private signing handle and durable single-use directory. Keep the signing process and expected answers outside the actor's readable workspace. Provision only the public verification key on the operator host. This protocol supports isolated, content-free qualification fixtures. Do not feed customer transcripts, credentials or protected workspace text into an experiment.
+Only the independent benchmark owner calls [`Final.Execute` or `Final.ExecuteV2`](../tools/RetroDownfall.Arcanum.Metamagic/Final.Owner.cs). The owner controls the final task catalogue, protected grader, private signing handle and durable single-use directory. Keep the signing process and expected answers outside the actor's readable workspace. Provision only the public verification key on the operator host. This protocol supports isolated, content-free qualification fixtures. Do not feed customer transcripts, credentials or protected workspace text into an experiment.
 
 1. Read the authenticated [host contract](Arcanum.API.md#metamagic-qualification-and-selection) and freeze it as the runtime binding before search. Use the exact lowercase model artifact digest, the digest of the canonical eligible workspace root, and the ordinary tool schema fingerprint from `PromptCachePlanner`. The lease digest covers UTF-8 provider name, endpoint, resolved model, runtime ID and runtime version separated by newlines. A missing observation leaves the turn on ordinary Wizard.
 2. Pass an independently retained offline search receipt, frozen search specification, immediate parent and original public catalogue. Reconstruct its commitments from the private final catalogue. Recompile the ordered lineage and match the canonical patch and exact revision. Reject an unselected pilot, changed graph, overlapping family or stale environment.
@@ -858,7 +899,7 @@ Only the independent benchmark owner calls [metamagic_final.execute or execute_v
 For an installed **control-plane test** on macOS arm64, run the following against an isolated publish. It generates a disposable signer, two version 1 controls and a synthetic two-generation version 2 comparison inside a temporary profile. It uses no inference and provides no evidence of production savings.
 
 ```bash
-python3.14 -B scripts/qualify_metamagic_operator.py --executable /absolute/path/to/arcanum
+"$MM" operator --executable /absolute/path/to/arcanum
 ```
 
 ### Evidence binding

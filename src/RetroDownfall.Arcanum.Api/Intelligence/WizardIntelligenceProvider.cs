@@ -3744,7 +3744,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                         metamagic?.Prepare(streamMaterializationLedger, streamToolRoundCount);
 
-                        if (metamagic?.RetireDeclaration == true) providerChatOptions = streamChatOptions;
+                        if (metamagic?.RetireDeclaration == true) providerChatOptions = metamagic.AfterProposal(streamChatOptions);
 
                         List<ChatResponseUpdate> roundUpdates = [];
 

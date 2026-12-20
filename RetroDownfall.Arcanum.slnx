@@ -14,6 +14,7 @@
     <File Path="README.md" />
     <File Path="docs\Arcanum.DESIGN.md" />
     <File Path="docs\Arcanum.API.md" />
+    <File Path="docs\Arcanum.METAMAGIC.md" />
     <File Path="docs\Arcanum.Design.Human.md" />
     <File Path="docs\Arcanum.Command.Reference.md" />
     <File Path="docs\Arcanum.DEBUGGING.Human.md" />
@@ -33,6 +34,11 @@
 
   <Project Path="src/RetroDownfall.TheForge.Ux/RetroDownfall.TheForge.Ux.csproj" />
 
+  <Folder Name="/tools/">
+    <Project Path="tools/RetroDownfall.Arcanum.Metamagic/RetroDownfall.Arcanum.Metamagic.csproj" />
+  </Folder>
+
+  <Project Path="tests/RetroDownfall.Arcanum.Metamagic.Tests/RetroDownfall.Arcanum.Metamagic.Tests.csproj" />
   <Project Path="tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum.Tests.csproj" />
   <Project Path="tests/RetroDownfall.Compendium.Tests/RetroDownfall.Compendium.Tests.csproj" />
   <Project Path="tests/RetroDownfall.TheForge.Tests/RetroDownfall.TheForge.Tests.csproj" />
