@@ -12,6 +12,7 @@ internal static class Program
         inspect --state DIR
         erase --state DIR
         replay --self-test | --executable PATH
+        visual --self-test
         operator --executable PATH
         checks --executable PATH [--coding [--live --model TAG --model-digest SHA256]]
         read --live --executable PATH [--model TAG] [--endpoint URL]
@@ -69,6 +70,17 @@ internal static class Program
 
         foreach (string flag in new[] { "inspect", "history", "inspection", "self-test", "coding", "live", "generations" })
             Require(!options.Has(flag) || options.Get(flag) == "", "unexpectedFlagValue");
+
+        if (command == "visual")
+        {
+            options.Allow("self-test");
+
+            Require(options.Has("self-test"), "offlineReplayOnly");
+
+            var replay = VisualReplay.Run(token);
+
+            return (replay, Label(replay["disposition"]) == "passed");
+        }
 
         if (command == "replay" && options.Has("self-test"))
         {

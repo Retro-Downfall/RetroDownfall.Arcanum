@@ -15,7 +15,7 @@ The [continuation witness](#verifying-skipped-continuations) verifies the origin
 - Extend the [bounded read history](#bounded-read-history) experiment to additional task families.
 - Extend [typed selection](#selecting-independent-reads) evidence beyond a coached read pair.
 - Extend [multi-generation read search](#composed-read-policies) to additional measured adapters and representative populations.
-- Ground visual decisions in fresh observations on supported surfaces.
+- Qualify [visual grounding](#visual-grounding) on a future authorized surface. The offline replay runs on both platforms.
 - Qualify sustained savings across representative task families.
 
 The chain fixture requires three dependent reads A, B and C. A successful receipt for A permits B. B's own receipt permits C. Ordinary Wizard makes four requests when it chooses one action per request and then answers. A persistent plan can specify all three literal reads in the initial request and answer in the second. Require two independently verified omissions from the same plan. Change the file before C, stop the Work, or make the next choice depend on the meaning of B. In each case withhold C and let the appropriate owner settle or resume reasoning. When all actions were independent, compare with ordinary native batching.
@@ -108,6 +108,39 @@ For a completed two-generation run, keep its report digest outside the experimen
 ```sh
 "$MM" replay-receipt --state "$state" --report-digest "$expected_report_digest"
 ```
+
+## Visual grounding
+
+Visual grounding is a separate adapter with its own evidence and authority requirements. **Live visual actions are unsupported on both macOS and Windows ARM64.** [Scrying](../src/RetroDownfall.Arcanum.Core/Intelligence/ScryingValidator.cs) accepts supplied images. A model can describe those images, but the [native registry](../src/RetroDownfall.Arcanum.Infrastructure/Mcp/InternalTools/ArcanumInternalToolServer.Registry.cs) has no authorized tool that owns fresh window capture, conditional input and a settled action receipt together. Neither an MCP tool name, a vendor event, a model's text nor a coding qualification supplies that authority. Ordinary Wizard behavior is unchanged.
+
+### Run the offline comparison
+
+Use `"$MM" visual --self-test` on macOS or `& $MM visual --self-test` in PowerShell after the Native AOT publish above. This repository-only command accepts no other options. It needs no host, user input, screen permission, profile or model. The [disposable form](../tools/RetroDownfall.Arcanum.Metamagic/Probes/VisualForm.cs) is a private 32 × 16 grayscale raster with three fields. Each entry changes that array only. The runner accepts no screenshots, manifests or action text.
+
+The [replay](../tools/RetroDownfall.Arcanum.Metamagic/Probes/VisualReplay.cs) gives every strategy the same initial state, three literal field values and changes at the same handoff. The table shows the stable case. Every strategy still takes seven captures, one initial frame and one before and after each entry.
+
+| Arm | Scripted decisions | Confirmed reuses | Grounding and history |
+| --- | ---: | ---: | --- |
+| `fresh` | 3 | 0 | Decide each entry with the latest confirmed frame. |
+| `fullHistory` | 3 | 0 | Present every confirmed frame at each decision. |
+| `single` | 2 | 1 | Prepare two entries together, then decide the last separately. |
+| `repeated` | 1 | 2 | Prepare all three. Compare the predicted state with the latest confirmed frame before checking a new capture. |
+| `prior` | 1 | 2 | Project earlier literal edits onto the original frame and compare that prediction directly with a new capture. |
+
+### Binding and settlement
+
+1. Bind a prepared entry to Work, attempt, claim, tool and policy identities, decision ID, field slot, exact literal bytes, target rectangle and the immediately preceding receipt ID. Reservation of a successor ID does not count as settlement. Only a confirmed predecessor from the same owner can advance the plan.
+2. At the serialized handoff, check current authority, application, window, focus, viewport origin and size, scale and complete visibility. The target uses device pixels relative to the viewport. The [Core guard](../src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicVisualGuard.cs) requires a capture newer in sequence than the reference and settlement. The replay uses a monotonic clock and a 250 ms maximum age for the reference and receipt. Compare the entire frame exactly. A one-pixel change outside an unchanged field also blocks the action.
+3. Consume each slot once. A mismatch, stop, expired observation, cancellation or failed entry retires the plan. The only permitted operation is synthetic field entry. An overlay or text suggesting success or asking to submit cannot authorize confirmation.
+4. After the write, require a fresh, unobscured frame of the same surface showing exactly the expected edit and a confirmed owner receipt. Lost receipts, delayed updates and identical pixels from another owner require reconciliation. Withhold reuse credit, retries and successors while the effect is uncertain.
+
+The replay keeps synthetic values, predictions and captures in memory. It clears superseded bounded history and wipes owned buffers on disposal, including failures and cancellation. No screen data, typed values, digests of those values, protected derivatives or identifiers enter the report, logs, Session, Grimoire or certificates. A future live adapter must enforce existing disclosure, retention and erasure policy for all of them. It must obtain current authorization and dispatch through a native owner that can recheck the surface at the point of effect, settle the receipt and prevent duplicates. Keep live comparisons outstanding until that owner exists on each platform.
+
+### Reading the evidence
+
+The command emits one JSON report. `verified` means that the final field bytes and attempt counts independently match the expected outcome and the observed strategy matches its accounting. A correct abstention or reconciliation can pass. Check `outcome` for actual completion. The report includes all 34 scenarios in all five arms, including failed attempts. `failedChecks` counts unexpected results. A failed check exits 1.
+
+Each row reports entries, attempts, confirmed reuse, scripted decisions, prior-reference comparisons, captures and raw capture bytes. `historyBytes` sums confirmed image bytes presented across decisions. `peakHistoryBytes` measures the largest confirmed history alone, excluding pending predictions and scratch space. `elapsedUs` measures local replay time through the last handoff. The simulated age clock is independent. Model calls, model tokens, native dispatches and certificates are all zero. These counts cannot establish inference savings, live latency or deployment eligibility. A separate Qwen4 image recognition smoke can verify the image path only.
 
 ## The guarded read
 

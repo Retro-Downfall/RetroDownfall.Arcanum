@@ -247,6 +247,7 @@ public sealed class MetamagicManifestTests
 
     [Theory]
     [InlineData("read-v2", "read-v1")]
+    [InlineData("native-read-v1", "native-visual-v1")]
     [InlineData("native-read-v1", "external-tool-v1")]
     [InlineData("receipts-v2", "receipts-v1")]
     [InlineData("\"none\"", "\"fixed\"")]
