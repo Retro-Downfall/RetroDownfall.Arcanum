@@ -879,6 +879,8 @@ Control version 3 applies only to this declaration. Use the existing version 2 s
 
 When a result determines the next target, the model should omit the control and inspect that result. The host never infers paths or dependencies from adjacent calls. An incomplete range, stale file identity or unavailable receipt cannot release the next read. The current decision model only orders independent eligible reads. This sequence has a single eligible successor and requires no selector, embedding or additional authoring call.
 
+Ollama can reuse a stable prefix on this path through its own cache. The sequence declaration changes the native schema, so it has no proof for the explicit V2 cache layout. The Wizard uses its ordinary layout and preserves tool history when it fits. A provider's cached input count measures reuse. On requests eligible for V2, changing from a cold estimate to a verified tokenizer changes the scope marker. Compare consecutive warm sends to evaluate reuse after that transition.
+
 For a paired check on macOS, run the Native AOT [qualification tool](#native-aot-qualification-tool) with the retained host and the digest of the installed model.
 
 ```bash

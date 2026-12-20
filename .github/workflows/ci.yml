@@ -183,7 +183,7 @@ jobs:
       - name: Test and publish the offline Metamagic verifier
         run: |
           set -euo pipefail
-          dotnet test tests/RetroDownfall.Arcanum.Metamagic.Tests/RetroDownfall.Arcanum.Metamagic.Tests.csproj -c Release
+          dotnet test tests/RetroDownfall.Arcanum.Metamagic.Tests/RetroDownfall.Arcanum.Metamagic.Tests.csproj -c Release --blame-hang-timeout 15m --blame-hang-dump-type none
           dotnet publish tools/RetroDownfall.Arcanum.Metamagic/RetroDownfall.Arcanum.Metamagic.csproj -c Release -r osx-arm64 -o "$RUNNER_TEMP/metamagic"
           "$RUNNER_TEMP/metamagic/RetroDownfall.Arcanum.Metamagic" replay --self-test
 
