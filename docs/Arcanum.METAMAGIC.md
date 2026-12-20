@@ -87,7 +87,7 @@ The Mage and buffered Session API enter the same Wizard chat loop. An operator c
 
 The bounded decision log distinguishes `NoSelectedRevision`, `UnsupportedRequest`, `DeniedOperation`, `StalePrerequisite`, `Eligible`, `NoAuthoredPlan` and `ExecutedCallback`. Only successor confirmation produces the last outcome. A batch, withheld proposal or fallback earns no omission credit. Independent transport, receipt and answer evidence still determine credit.
 
-The [Session fixture](../tests/RetroDownfall.Arcanum.Tests/Api/MetamagicQualificationEndpointTests.cs) compares three ordinary sends with two guarded sends for the same two real reads and answer. It covers both response modes and all four switch combinations. The [lifecycle tests](../tests/RetroDownfall.Arcanum.Tests/Api/MetamagicLifecycleTests.cs) exercise generated settings binding, reload, restart and signed selection. These scripted controls establish mechanism behavior only. Production qualification remains subject to [#450](https://github.com/Retro-Downfall/RetroDownfall.Arcanum/issues/450).
+The [Session fixture](../tests/RetroDownfall.Arcanum.Tests/Api/MetamagicQualificationEndpointTests.cs) compares three ordinary sends with two guarded sends for the same two real reads and answer. It covers both response modes and all four switch combinations. The [lifecycle tests](../tests/RetroDownfall.Arcanum.Tests/Api/MetamagicLifecycleTests.cs) exercise generated settings binding, reload, restart and signed selection. These scripted controls establish mechanism behavior only. Production activation requires [independent evaluation on a sealed workload](#qualification-and-activation).
 
 ## Native AOT qualification tool
 
