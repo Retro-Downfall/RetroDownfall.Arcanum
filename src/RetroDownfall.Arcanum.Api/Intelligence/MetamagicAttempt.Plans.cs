@@ -164,7 +164,7 @@ internal sealed partial class MetamagicAttempt
         return callback;
     }
 
-    private sealed class PlanDeclaration(McpBridgeTool native, bool chain, bool selectionMode) : AIFunctionDeclaration
+    private sealed class PlanDeclaration(McpBridgeTool native, bool chain, bool selectionMode, string hint) : AIFunctionDeclaration
     {
         public override string Name => native.Name;
 
@@ -173,7 +173,7 @@ internal sealed partial class MetamagicAttempt
             " The current read is root. Each additional read requires confirmed predecessor IDs. Use literal paths only." +
             (chain ? " The host may run a unique sequence one confirmed read at a time." : "") +
             (selectionMode ? " Set order to independent only for two required reads of distinct files after root, safe in either order." : "") +
-            " After results, make a fresh decision for any remaining work. Never repeat a completed read.";
+            " After results, make a fresh decision for any remaining work. Never repeat a completed read." + hint;
 
         public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema, selectionMode);
 

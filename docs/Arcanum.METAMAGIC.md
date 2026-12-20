@@ -14,7 +14,7 @@ The [continuation witness](#verifying-skipped-continuations) verifies the origin
 
 - Extend the [bounded read history](#bounded-read-history) experiment to additional task families.
 - Extend [typed selection](#selecting-independent-reads) evidence beyond a coached read pair.
-- Search composed harness edits across generations on real Wizard runs.
+- Extend [multi-generation read search](#composed-read-policies) to additional measured adapters and representative populations.
 - Ground visual decisions in fresh observations on supported surfaces.
 - Qualify sustained savings across representative task families.
 
@@ -484,7 +484,7 @@ The graph may select among approved context policies within the existing planner
 
 ## Bounded read history
 
-The #455 experiment asks how much repeated input a provider needs after the model has already made its decision. It is available only through the isolated Testing owner. The five arms share a caller prompt, five files, a fresh answer in the second file, a retrieved guide and the same output constraints. A full answer requires all five native reads and the exact earlier value. The last three pages have identical contents.
+The read history experiment asks how much repeated input a provider needs after the model has already made its decision. It is available only through the isolated Testing owner. The five arms share a caller prompt, five files, a fresh answer in the second file, a retrieved guide and the same output constraints. A full answer requires all five native reads and the exact earlier value. The last three pages have identical contents.
 
 | Qualification arm | Provider view | Native continuation |
 | --- | --- | --- |
@@ -518,7 +518,7 @@ Read the per-send rows alongside the comparison. Provider input, cached input, o
 
 Attribution uses canonical UTF-8 units and estimates one token per four bytes rounded up per category. Categories distinguish tool declarations, instructions, caller content, retrieved guide text, compressed summary sections, tool exchanges and other messages. Reuse compares units with the previous request. Prefix length and explicit cache controls describe replay opportunities. Only reported cached tokens establish cache hits. Timing separates first nonempty upstream streaming delta, provider duration, turn duration and whole-arm elapsed time. Fixture embedding inputs are counted separately. Local recall and indexing time remain in elapsed costs. This fixture performs no summarization inference. No prompts, arguments, result text, reasoning or reusable fingerprints belong in diagnostic output.
 
-The comparison is exploratory. An admission rule for a same-call gain would require a separately frozen population and protocol. Keep the #448 scorer, deployment selection and ordinary Wizard behavior unchanged.
+The comparison is exploratory. An admission rule for a same-call gain would require a separately frozen population and protocol. Keep the [paired scorer](#freeze-and-score-a-population), deployment selection and ordinary Wizard behavior unchanged.
 
 ### Observed history comparison
 
@@ -734,7 +734,7 @@ Run the deterministic evaluator tests with `python3.14 -B -m unittest scripts.te
 
 ## Offline search
 
-Use a deterministic proposer for fixtures and an explicitly selected model-backed proposer for live experiments. Hold the actor weights fixed. Send only the authorized parent definition and sanitized search feedback. The proposer has no access to validation or final tasks. The isolated actor sees only its current task prompt, authorized tools and workspace. Keep protected answers, grading assets, membership lists and other arms inaccessible. Treat all model-proposed changes as untrusted data.
+Use a deterministic proposer for controlled comparisons or explicitly select a model-backed proposer for the original live pilot. Hold the actor weights fixed. Send only the authorized parent definition and sanitized search feedback. The proposer has no access to validation or final tasks. The isolated actor sees only its current task prompt, authorized tools and workspace. Keep protected answers, grading assets, membership lists and other arms inaccessible. Treat all model-proposed changes as untrusted data.
 
 ```text
 parent = validated starting revision
@@ -753,9 +753,48 @@ Retain a reason for every disposition, including invalid patches, failed trials,
 
 Give each experiment an explicit stop condition and cancellation scope. Host-managed long-running work uses [the operation coordinator and recovery registry](Arcanum.DESIGN.md#108-durable-operation-ledger-and-restart-reconciliation). Register one descriptor and idempotent handler per new kind. Renew the lease, fence writes by owner and revision, and checkpoint only minimal encrypted identities and progress. After lease loss stop admitting effects. Recover exact durable evidence or reconcile uncertain paid work before proceeding. A restart must never turn an incomplete proposal into an active revision.
 
+### Composed read policies
+
+Use [the generation controller](../scripts/metamagic_generations.py) for version 2. The [manifest compiler](../scripts/metamagic_manifest.py) and [Core verifier](../src/RetroDownfall.Arcanum.Core/Intelligence/MetamagicManifest.cs) independently rebuild the same graph. Keep the version of the manifest separate from the version of the actor's read proposal.
+
+| Edit | Meaning |
+| --- | --- |
+| `plan:retained` | Offer the literal read declaration, strip the control fields and return every continuation to Wizard. |
+| `plan:guarded` | Insert the confirmed-range guard after settlement and recovery. Redirect success through one literal native read and abstention through Wizard. |
+| `plan:single`, `plan:chain`, `plan:fixed` | Author a v2 plan for one successor, repeated settlement or deterministic ordering of eligible independent reads. Only `fixed` selects an order. |
+| `prompt:schema`, `prompt:hint` | Use the existing declaration or append a short instruction to propose an exact read only when already known. Both use the same Microsoft.Extensions.AI tool and argument schema. |
+| `context:full`, `context:history`, `context:recent` | Keep the ordinary context or select a bounded read history policy. A reference cannot satisfy a guard. |
+| `scope:always`, `scope:knownPair` | Offer the revision to every eligible request or restrict the declaration to likely conditional read pairs. |
+
+Each generation starts with the exact parent digest. The first starts at ordinary Wizard and must set a plan. Apply one to four ordered edits, at most once per axis. Keep at most four generations. Reject unknown fields, unchanged edits, cycles, stale parents and any attempt to change adapters, permissions, admission, graders or model weights. Switching to retained removes the callback path in reverse dependency order. Core validates the resulting nodes and edges before use. The revision digest covers the effective policies and compiled graph. The patch digest also binds the ordered lineage.
+
+For example, propose `["plan:guarded","prompt:hint"]`. When the parent incurs misses or repeated input, compare `["scope:knownPair"]` and `["plan:retained"]` against that parent. The former can avoid authoring entirely. The latter measures the effect of withholding the callback while paying for the same declaration.
+
+`knownPair` inspects only the current prompt. It accepts up to 4,096 ASCII characters with the word “if” outside exactly two backtick spans containing distinct simple relative filenames, each at most 256 characters. A match is a cheap prediction. It cannot establish that either path is safe, the model knows the next action or the prerequisite succeeded. Work admission records the result and elapsed microseconds. A correction must still match and cannot turn ordinary Work into an admitted revision. The live claim, provider, tool, workspace, authority and input identities are checked again before a single-use handoff. A failed check leaves the ordinary continuation available when safe.
+
+### Uncoached local comparison
+
+Use the macOS arm64 Native AOT publish, a local Ollama model with its exact installed tag and full manifest digest, and a new private run directory. Outside CI, run from the repository root.
+
+```bash
+python3.14 -B scripts/search_metamagic.py --live --generations \
+  --state "$out/search" --executable "$app" --model "$tag" --model-digest "$digest"
+python3.14 -B scripts/search_metamagic.py --inspect --state "$out/search"
+```
+
+The deterministic proposer consumes no inference. Wizard performs the actual tasks. Freeze the apphost, scripts, provider version and binary, weights, context, seed, output limit and reasoning effort. [The probe](../scripts/metamagic_probe.py) uses a fresh workspace, Session, profile and isolated provider for each assignment. Keep identical user requests across the matched arms. The six cases cover a known conditional pair, a target discovered from the first read, one read, a calculation, a changed requested target with an obsolete decoy, and a failed prerequisite. A separate endpoint test replaces a target between confirmation and dispatch. Never include the expected plan in a user request. A previously exposed benchmark or a scripted mechanism proof cannot count as a fresh family.
+
+The first search block compares ordinary Wizard, the existing always-offered schema and the hinted declaration. The second block uses only bounded first-block feedback. A disjoint example of each kind tests the frozen rule against the controls. This probe accepts only guarded and retained literals with full context. Other manifest combinations require their own observer and return inconclusive here. The pilot can explore a rejected edit to measure overhead. It always returns `noSelection`, even if every task succeeds. An incomplete run can exit early. Inspect the receipt before interpreting the result.
+
+- Count proposal decoding, binding, eligible actions, guard results, consumption, native confirmation and retirement separately. Inspect absent, rejected, unavailable, retained, declined, zero-eligible and unknown outcomes. A successful task can have no proposal. A proposed action earns no savings credit without linked native and transport evidence.
+- Require the exact answer on the wire and in the Session, the expected native calls and results, and no extra narration on tool calls. An owner-proven missing-file lookup can release its invocation without dispatch. For that negative control only, require the actor and native call IDs to agree, a typed `notFound` result, the exact attempted arguments and the corresponding persisted tool pair. Its stored call can lack an execution ID and can appear after the reply. It never proves a successful read or a skipped callback. Preserve answer, narration and transcript mismatches separately.
+- Charge physical sends, failed calls, retries and fallback, including the complete declaration and instruction on each request. Repeated input is measured in canonical UTF-8 bytes on adjacent sends. It is diagnostic and must never be added to the billed token count. Compare whole-task tokens and elapsed times. Missing usage or prices stay unknown.
+- For a full experiment use `freeze_v2`, `run_v2` and `handoff_v2`. Freeze task IDs and family keys before search. Counterbalance arm order and deduplicate equal revisions only within one block. Reserve four possible comparisons per generation plus one validation comparison, with paired bounds for ordinary and incumbent across all strata. Require an observed hit for a guarded candidate. Keep the incumbent when extra complexity produces no measured benefit. Freeze one champion and validate it once. Validation cannot supply feedback or choose a runner-up.
+- The independent owner commits to the execution bindings and private final families with `metamagic_final.commit_v2` before search. Pass that digest as the environment to `freeze_v2`. [`execute_v2`](../scripts/metamagic_final.py) checks disjointness and replays the independently sealed search from its sanitized observations before reserving the workload. Only the trusted owner supplies independently graded observations and holds the signer. Never send the actor, proposer or live host a grader key. A successful signed completion still requires explicit operator selection.
+
 ### Search contract and selection
 
-The [offline search engine](../scripts/metamagic_search.py) works over a [closed edit catalogue](../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Search.v1.json). The JSON objects are the exact canonical Core byte sequences. Keep property order and compact object encoding intact. `MetamagicSearchTests` decodes every patch with `MetamagicPatch.Decode`, applies it to the declared compiled parent and checks the destination byte for byte. The runner checks the catalogue hash and the domain-separated revision digests from the paired protocol. To change a strategy, version it in Core, regenerate the catalogue and graph bindings, review the changes and rerun these checks. Never import a proposer-supplied implementation.
+The original version 1 [offline search engine](../scripts/metamagic_search.py) works over a [closed edit catalogue](../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.Search.v1.json). The JSON objects are the exact canonical Core byte sequences. Keep property order and compact object encoding intact. `MetamagicSearchTests` decodes every patch with `MetamagicPatch.Decode`, applies it to the declared compiled parent and checks the destination byte for byte. The runner checks the catalogue hash and the domain-separated revision digests from the paired protocol. To change a strategy, version it in Core, regenerate the catalogue and graph bindings, review the changes and rerun these checks. Never import a proposer-supplied implementation.
 
 | Proposed change | Core interpretation | Expected evidence |
 | --- | --- | --- |
@@ -808,7 +847,7 @@ The selected candidate remains inactive for ordinary turns through final evaluat
 
 ### Independent final owner
 
-Only the independent benchmark owner calls [metamagic_final.execute](../scripts/metamagic_final.py). The owner controls the final task catalogue, protected grader, private signing handle and durable single-use directory. Keep the signing process and expected answers outside the actor's readable workspace. Provision only the public verification key on the operator host. This protocol supports isolated, content-free qualification fixtures. Do not feed customer transcripts, credentials or protected workspace text into an experiment.
+Only the independent benchmark owner calls [metamagic_final.execute or execute_v2](../scripts/metamagic_final.py). The owner controls the final task catalogue, protected grader, private signing handle and durable single-use directory. Keep the signing process and expected answers outside the actor's readable workspace. Provision only the public verification key on the operator host. This protocol supports isolated, content-free qualification fixtures. Do not feed customer transcripts, credentials or protected workspace text into an experiment.
 
 1. Read the authenticated [host contract](Arcanum.API.md#metamagic-qualification-and-selection) and freeze it as the runtime binding before search. Use the exact lowercase model artifact digest, the digest of the canonical eligible workspace root, and the ordinary tool schema fingerprint from `PromptCachePlanner`. The lease digest covers UTF-8 provider name, endpoint, resolved model, runtime ID and runtime version separated by newlines. A missing observation leaves the turn on ordinary Wizard.
 2. Pass an independently retained offline search receipt, frozen search specification, immediate parent and original public catalogue. Reconstruct its commitments from the private final catalogue. Recompile the ordered lineage and match the canonical patch and exact revision. Reject an unselected pilot, changed graph, overlapping family or stale environment.
@@ -816,7 +855,7 @@ Only the independent benchmark owner calls [metamagic_final.execute](../scripts/
 4. A trusted `observe` adapter returns all paired assignments, invariant outcomes, independently observed facts and grading cost. The task agent receives only its authorized inputs. Compare exact markers, ordered reads and source revisions. A process check requires completed execution, correct exit, all required tests, no failures or skipped cases and the independent check. Verify transport accounting for every assigned row. Missing evidence cannot count as a pass.
 5. Store the signed measurement and the digest-bound compressed report in the encrypted Grimoire. A failure or inconclusive decision cannot activate. At most 64 qualifications can be retained at once. Revoke unused records to release capacity. Selection requires the [operator command](Arcanum.Command.Reference.md#arcanum-metamagic). A different selection changes future admissions. Revocation invalidates the pinned evidence itself.
 
-For an installed **control-plane test** on macOS arm64, run the following against an isolated publish. It generates a disposable signer and two synthetic comparison populations inside a temporary profile. It uses no inference and provides no evidence of production savings.
+For an installed **control-plane test** on macOS arm64, run the following against an isolated publish. It generates a disposable signer, two version 1 controls and a synthetic two-generation version 2 comparison inside a temporary profile. It uses no inference and provides no evidence of production savings.
 
 ```bash
 python3.14 -B scripts/qualify_metamagic_operator.py --executable /absolute/path/to/arcanum

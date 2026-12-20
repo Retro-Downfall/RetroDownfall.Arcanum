@@ -59,6 +59,41 @@ def synthetic(path, contract, sign, publish, choice):
     return report["qualification"]
 
 
+def synthetic_v2(path, contract, sign, publish):
+    """Exercise manifest replay and the real installed verifier in the disposable profile."""
+    from itertools import count
+
+    def families(start):
+        return [dict(id=ev.digest(["synthetic", i]), kind="known", variant=i) for i in range(start, start+1024)]
+
+    environment = {k: ev.digest(["fixture", k]) for k in ("model", "lease", "tools", "fixture", "suite", "workspace")}
+    environment.update(contract=contract)
+    reserved = families(2048)
+    spec = search.freeze_v2(families(0), families(1024), final.commit_v2(environment, reserved))
+    sequence = count()
+
+    def observe(task, manifest, fence):
+        ev.require(fence(), "lost")
+        calls = 2 if manifest else 3
+        cost = 16000 if not manifest else 12000 if manifest["prompt"] == "schema" else (
+            6000 if manifest["scope"] == "always" else 2000)
+        return dict(run=ev.digest(["synthetic", next(sequence)]), outcome="verified", calls=calls, tokens=cost,
+                    elapsedMs=200, hits=int(bool(manifest)), misses=0, repeated=200, offered=bool(manifest),
+                    breach=False, diagnostics=dict(confirmed=int(bool(manifest)), requests=calls,
+                                                   observedTokens=cost, gradingMs=1))
+
+    def choose(request):
+        edits = ["scope:knownPair"] if request["feedback"] else ["plan:guarded", "prompt:hint"]
+        return search.proposal([edits], 0, 0, "0")
+
+    result = search.run_v2(spec, ev.digest(spec), choose, observe)
+    ev.require(result["outcome"] == "inactive" and len(result["lineage"]) == 2, "searchV2")
+    report = final.execute_v2(path, result, ev.digest(result), spec, result["finalist"]["parent"],
+                              environment, reserved, sign, publish, observe)
+    ev.require(report["outcome"] == "pass", "finalV2")
+    return report["qualification"], report["revision"]
+
+
 def run(args):
     executable = args.executable.resolve(strict=True)
     ev.require(sys.platform == "darwin" and not os.environ.get("CI"), "localMacOnly")
@@ -105,16 +140,19 @@ def run(args):
             ev.require(cli("status")["generation"] == 0, "cliStatus")
             ids = [synthetic(root / name, initial["contract"], sign, publish, name)
                    for name in ("guarded", "combined")]
+            identity, revision = synthetic_v2(root / "manifest", initial["contract"], sign, publish)
+            ev.require(cli("status")["effectiveRevision"] == "ordinary", "automaticActivation")
             for index, (action, target, expected) in enumerate([
                     ("activate", ids[0], "guarded"), ("activate", ids[1], "combined"),
-                    ("rollback", None, "guarded"), ("revoke", ids[0], "ordinary"), ("ordinary", None, "ordinary")]):
+                    ("rollback", None, "guarded"), ("activate", identity, revision), ("rollback", None, "guarded"),
+                    ("revoke", identity, "guarded"), ("revoke", ids[0], "ordinary"), ("ordinary", None, "ordinary")]):
                 cmd = [action, "--expected-generation", str(index), "--command-id", str(uuid.uuid4())]
                 if target:
                     cmd.extend(["--qualification", target])
                 status = cli(*cmd)
                 ev.require(status == cli(*cmd) and status["generation"] == index+1, "replay")
                 ev.require(status["effectiveRevision"] == ev.policy()["graphs"].get(expected, expected), action)
-            print(json.dumps(dict(rid=meta["runtimeIdentifier"], nativeAot=True, generations=5,
+            print(json.dumps(dict(rid=meta["runtimeIdentifier"], nativeAot=True, generations=8, manifestVersion=2,
                                   fixture="synthetic", modelCalls=0, active="ordinary")))
 
 

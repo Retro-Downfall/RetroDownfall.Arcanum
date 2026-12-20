@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using RetroDownfall.Arcanum.Core.Intelligence;
@@ -24,6 +25,8 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
     {
         MetamagicSelection? selected = pinned ?? MetamagicSelection.Capture(configuration, request);
 
+        selected = Applicable(selected, request.Prompt);
+
         lock (_gate)
         {
             Guid id = Guid.NewGuid();
@@ -34,6 +37,23 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
             return work;
         }
+    }
+
+    private MetamagicSelection? Applicable(MetamagicSelection? selected, string prompt)
+    {
+        if (selected?.Harness is { Manifest: not null } candidate)
+        {
+            long start = Stopwatch.GetTimestamp();
+
+            bool applies = candidate.AppliesTo(prompt);
+
+            _logger.LogInformation("Metamagic applicability {Revision} {Outcome} {Microseconds}",
+                candidate.Digest, applies ? "applied" : "ordinary", (long)Stopwatch.GetElapsedTime(start).TotalMicroseconds);
+
+            if (!applies) return null;
+        }
+
+        return selected;
     }
 
     internal InferenceWorkStatusDto[] ListActive()
@@ -89,6 +109,11 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
     {
         internal MetamagicSelection? Metamagic { get; private set; } = metamagic;
 
+        // A correction can narrow the original admission. It cannot enable a policy on ordinary work.
+        internal MetamagicSelection? ForAttempt(PingRequest current) =>
+            Metamagic?.Harness.Manifest is null || current.Prompt == InitialPrompt
+                ? Metamagic : owner.Applicable(Metamagic, current.Prompt);
+
         private string _terminalState = "interrupted";
 
         private readonly SemaphoreSlim _messageOrder = new(1);
@@ -118,6 +143,8 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
         private bool _remoteStopUnconfirmed;
 
         internal PingRequest Request { get; private set; } = request;
+
+        private string InitialPrompt { get; set; } = metamagic?.Harness.Manifest is null ? string.Empty : request.Prompt;
 
         internal Guid? SessionId
         {
@@ -447,6 +474,8 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
                 Request = new PingRequest(string.Empty);
 
                 Metamagic = null;
+
+                InitialPrompt = string.Empty;
 
                 StopCallbacks = null;
 

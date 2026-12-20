@@ -168,3 +168,93 @@ def execute(path, result, receipt, spec, parent, catalog, reserved, checks, cont
                     manifest=pin, measurement=stats)
 
     return metamagic_receipt.execute(path, anchor, work)
+
+
+def commit_v2(environment, reserved):
+    """Commit private family membership and the host before the first search assignment."""
+    fields = {"contract", "model", "lease", "tools", "fixture", "suite", "workspace"}
+    require(type(environment) is dict and set(environment) == fields and
+            all(ev.identity(v) for v in environment.values()), "host")
+    require(type(reserved) is list and len(reserved) >= ev.policy()["families"], "final")
+    return digest(["arcanum.metamagic.owner.v2", environment, digest(reserved)])
+
+
+def execute_v2(path, result, receipt, spec, parent, environment, reserved, sign, publish, observe):
+    """Independent owner only. observe must grade each actual invocation against private fixtures."""
+    import base64
+    from copy import deepcopy
+    import hashlib
+    import json
+    import uuid
+    import zlib
+    import metamagic_generations as controller
+    import metamagic_manifest as compiler
+    import metamagic_receipt
+
+    anchor = commit_v2(environment, reserved)
+    require(anchor == spec["environment"], "ownerChanged")
+    # One closed membership check across all three splits, including (kind, variant) aliases.
+    search.freeze_v2(spec["search"] + spec["validation"], reserved, anchor)
+    champion = search.handoff_v2(result, receipt, spec, parent)
+    candidate = compiler.validate(champion["manifest"])
+    incumbent = compiler.validate(result["lineage"][-2]) if len(result["lineage"]) > 1 else None
+    require(parent == compiler.revision(incumbent) and champion["revision"] == compiler.revision(candidate)
+            and champion["patch"] == compiler.patch(candidate), "parentChanged")
+    plan = dict(deepcopy(spec), final=deepcopy(reserved), comparisons=1)
+    consumed = {r["run"] for block in result["blocks"] for r in block["rows"]}
+    pin = digest([anchor, receipt, parent, champion["revision"]])
+
+    def encode(data):
+        return base64.b64encode(data).decode("ascii")
+
+    def work(fence):
+        binding = dict(id=str(uuid.uuid4()), workload=digest(["reserved-v2", reserved]),
+                       contract=environment["contract"], protocol=compiler.PROTOCOL, grader=compiler.GRADER,
+                       fixture=environment["fixture"], suite=environment["suite"], model=environment["model"],
+                       lease=environment["lease"], tools=environment["tools"], workspace=environment["workspace"],
+                       seal=receipt, revision=champion["revision"], parent=parent, patch=champion["patch"],
+                       manifest=candidate)
+
+        def stage(name, measurement=None, attachment=None):
+            require(fence() and commit_v2(environment, reserved) == anchor, "lostOwnership")
+            data = json.dumps(dict(stage=name, binding=binding, measurement=measurement),
+                              separators=(",", ":"), allow_nan=False).encode()
+            envelope = dict(payload=encode(data), signature=encode(sign(data)))
+            if attachment is not None:
+                envelope["evidence"] = encode(attachment)
+            require(fence(), "lostOwnership")
+            publish(envelope)
+
+        stage("reserve")
+        stage("expose")
+        schema = compiler.extend(None, ["plan:guarded"])
+        block = controller._block(plan, 1, "final", [None, schema, incumbent, candidate], observe, consumed, fence)
+        require(digest(result) == receipt and digest(spec) == result["experiment"], "ownerChanged")
+        verdict = controller._compare(plan, "final", block, parent, binding["revision"])
+        overhead = {k: result[k] for k in ("proposalCalls", "proposalTokens", "evaluationCalls", "evaluationTokens",
+                                           "gradingCalls", "gradingTokens", "gradingMs", "totalUsd")}
+        report = dict(version=2, seal=receipt, block=block, verdict=verdict, overhead=overhead)
+        prefix = b"arcanum.metamagic.receipts.v2\0" + (binding["revision"] + binding["patch"]).encode("ascii")
+        proof = prefix + zlib.compress(json.dumps(report, separators=(",", ":"), allow_nan=False).encode())
+        require(len(proof) <= 10_485_760, "proofSize")
+        decision = "pass" if verdict["decision"] == "advance" else (
+            "inconclusive" if "incomplete" in verdict["reasons"] else "fail")
+        arm = next((a for a in block["arms"] if a["revision"] == binding["revision"]), {})
+        scores = verdict["scores"].get("overall", {})
+        ordinary, previous = scores.get("ordinary", {}), scores.get("incumbent", {})
+        stats = dict(decision=decision, families=len(reserved), completionChange=ordinary.get("completionChange", 0),
+                     lowerCompletion=ordinary.get("lowerCompletion", -1), saving=ordinary.get("saving") or 0,
+                     lowerSaving=ordinary.get("lowerSaving") or 0, callDelta=ordinary.get("callDelta", 0),
+                     parentCallDelta=previous.get("callDelta", 0), parentLowerSaving=previous.get("lowerSaving") or 0,
+                     parentLowerCompletion=previous.get("lowerCompletion", -1), tailMs=arm.get("p95Ms", 0),
+                     tailRatio=ordinary.get("p95Ratio", 0), parentTailRatio=previous.get("p95Ratio", 0),
+                     breaches=sum(r["breach"] for r in block["rows"]),
+                     missing=sum(bool(controller._incomplete(r)) for r in block["rows"]), estimated=0,
+                     failures=arm.get("failed", 0), abstentions=arm.get("misses") or 0,
+                     overheadTokens=result["proposalTokens"] + result["evaluationTokens"] + result["gradingTokens"],
+                     breakEvenTasks=None, evidence=hashlib.sha256(proof).hexdigest())
+        stage("complete", stats, proof)
+        return dict(qualification=binding["id"], outcome=decision, revision=binding["revision"],
+                    manifest=pin, measurement=stats)
+
+    return metamagic_receipt.execute(path, pin, work)

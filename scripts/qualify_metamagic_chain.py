@@ -209,6 +209,8 @@ class Observer(ThreadingHTTPServer):
         self.sends = []
         self.history = None
         self.observe_request = None
+        self.fence = None
+        self.allow_reply = None
         self.lock = threading.Lock()
 
 
@@ -276,6 +278,10 @@ class ObserverRequest(BaseHTTPRequestHandler):
             if body is not None:
                 headers["Content-Length"] = str(len(body))
             if item is not None:
+                if self.server.fence is not None and not self.server.fence():
+                    item["rejected"] = True
+                    self.send_error(403)
+                    return
                 item["attempted"] = True
             connection.request(self.command, self.path, body=body, headers=headers)
             if item is not None:
@@ -304,6 +310,12 @@ class ObserverRequest(BaseHTTPRequestHandler):
                     item["reply"] = provider_reply(response, kind)
                 except (AttributeError, KeyError, TypeError, ValueError):
                     item["observationError"] = True
+                if ((self.server.fence is not None and not self.server.fence())
+                        or (upstream.status == 200 and self.server.allow_reply is not None
+                            and not self.server.allow_reply(item))):
+                    item["refused"] = True
+                    self.send_error(403)
+                    return
             self.send_response_only(upstream.status, upstream.reason)
             for key, value in upstream.getheaders():
                 if key.lower() not in HOP_HEADERS:
@@ -511,7 +523,7 @@ def completed_usage(events):
     return [frame["providerCall"] for frame in events if frame.get("providerCall", {}).get("phase") == "completed"]
 
 
-def inspect_read_turn(raw, checks, sends, completions, reads, values, marker, expected_calls, indices):
+def inspect_read_turn(raw, checks, sends, completions, reads, values, marker, expected_calls, indices, *, missing=False):
     """Reconcile actor-only observations, native exchanges and persisted pairs."""
     events = raw.get("hostEvents", [])
     actor_calls = [send.get("reply", {}).get("toolCalls", []) for send in sends]
@@ -544,8 +556,9 @@ def inspect_read_turn(raw, checks, sends, completions, reads, values, marker, ex
             try:
                 valid = (call.get("name") == "read_file" and unique_json(call.get("argumentsJson")) == expected
                     and (result.get("toolCall") or {}).get("callId") == call.get("callId")
-                    and result.get("data", "").strip() == value and result.get("failureEvidence") is None
-                    and result.get("toolOutcome") is None)
+                    and result.get("data", "").strip() == value
+                    and (((result.get("toolOutcome") or {}).get("code") == "notFound" and len(reads) == 1)
+                         if missing else result.get("failureEvidence") is None and result.get("toolOutcome") is None))
             except (AttributeError, TypeError, ValueError):
                 valid = False
             checks[f"nativeRead{index + 1}"] = valid
@@ -560,14 +573,24 @@ def inspect_read_turn(raw, checks, sends, completions, reads, values, marker, ex
     try:
         history = list(reversed(raw["sessionEntries"]))
         read.require(len(history) == 2 + 2 * len(reads) and history[0]["role"].lower() == "user", "sessionEntries")
-        replies = [entry for entry in history if entry["role"].lower() == "assistant" and not entry.get("toolCallId")]
+        replies = [entry for entry in history if entry["role"].lower() == "assistant"
+                   and not entry.get("toolCallId") and not (missing and entry.get("toolName") == "read_file")]
         read.require(len(replies) == 1, "sessionReplyCount")
         interactions = [entry for entry in history[1:] if entry is not replies[0]]
         read.require(len(interactions) == 2 * len(reads), "sessionInteractions")
         for index, value in enumerate(values):
             call, result = interactions[2 * index:2 * index + 2]
+            # A native missing-file lookup releases the invocation without dispatch.
+            # Its tool pair can be committed after the answer and has no execution ID.
+            linked = call.get("toolCallId") == native_calls[index]
+            if missing and call.get("toolCallId") is None:
+                text = call.get("content", "")
+                prefix = "[ToolCall: read_file("
+                linked = (checks.get("nativeRead1") and checks.get("actorCallIdsMatchHost")
+                          and text.startswith(prefix) and text.endswith(")]")
+                          and unique_json(text[len(prefix):-2]) == reads[index])
             read.require(call["role"].lower() == "assistant" and call.get("toolName") == "read_file"
-                         and call.get("toolCallId") == native_calls[index] and result["role"].lower() == "system"
+                         and linked and result["role"].lower() == "system"
                          and result["content"] == f"[ToolResult: {value}]", "sessionInteraction")
             results.append(result["id"])
         checks["persistedReadsAndAnswer"] = replies[0].get("content", "").strip() == marker
@@ -660,18 +683,22 @@ def safe_error(error):
     return type(error).__name__
 
 
-def run_arm(args, provider, apphost, marker, mode, *, selection=None):
+def run_arm(args, provider, apphost, marker, mode, *, selection=None, probe=None):
+    extension = probe or selection
     started = time.monotonic()
     report = {"mode": mode, "disposition": "inconclusive", "checks": {}, "costs": summarize_sends([], [])}
     raw = {"physicalSends": []}
     proxy = None
     history_mode = mode in history_probe.MODES
-    budget, effort = (args.output_budget, args.reasoning) if history_mode or selection else (MAX_TOKENS, "none")
+    budget, effort = (args.output_budget, args.reasoning) if history_mode or extension else (MAX_TOKENS, "none")
     try:
         with tempfile.TemporaryDirectory(prefix="metamagic-chain-") as location:
             root = Path(location).resolve(strict=True)
             with evaluation.isolated_provider(provider, args.models, root, context=CONTEXT) as (provider_port, version):
                 model = model_match(provider_port, args.model, args.model_digest)
+                if probe:
+                    read.require(version == args.version and read.binary_digest(args.executable) == apphost,
+                                 "providerOrHostChanged")
                 raw["model"] = model
                 report["providerVersion"] = (version if isinstance(version, str) and
                     re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,63}", version) else None)
@@ -681,8 +708,8 @@ def run_arm(args, provider, apphost, marker, mode, *, selection=None):
                 prompt = PROMPT
                 if history_mode:
                     files, prompt = history_probe.fixture(marker)
-                elif selection:
-                    files, prompt = selection.fixture(marker)
+                elif extension:
+                    files, prompt = extension.fixture(marker)
                 elif args.inspection:
                     files, prompt = inspection_fixture(mode, marker)
                 for name, value in files.items():
@@ -693,8 +720,11 @@ def run_arm(args, provider, apphost, marker, mode, *, selection=None):
                 profile.mkdir(parents=True, mode=0o700)
                 host_port = read.reserve_host_port()
                 proxy = Observer(provider_port, model, marker)
-                if selection:
-                    proxy.observe_request = selection.observe
+                if probe:
+                    proxy.fence = probe.fence
+                    proxy.allow_reply = probe.allow_reply
+                if extension:
+                    proxy.observe_request = extension.observe
                 if history_mode:
                     proxy.history = history_probe.Wire(effort)
                     report["embeddingRequests"] = proxy.history.embeddings
@@ -707,8 +737,8 @@ def run_arm(args, provider, apphost, marker, mode, *, selection=None):
                         history_probe.configure(profile)
                     host_args = argparse.Namespace(executable=args.executable, seed=SEED, max_tokens=budget,
                                                    timeout=TIMEOUT, reasoning_effort=effort)
-                    if selection:
-                        selection.configure(profile, host_args, model)
+                    if extension:
+                        extension.configure(profile, host_args, model)
                     witness = secrets.token_bytes(32)
                     identity = {}
                     with read.installed_host(host_args, root, profile, workspace, host_port, "ordinary" if mode == "batch" else mode, witness=witness) as (key, meta):
@@ -742,12 +772,12 @@ def run_arm(args, provider, apphost, marker, mode, *, selection=None):
                             raw["callbackLogs"] = page["entries"]
                             fetch = lambda identifier: read.payload(host_port,
                                 f"/api/sessions/{session}/tool-invocations/{identifier}", 10, key=key)
-                            if selection:
+                            if extension:
                                 query = urlencode({"search": "Metamagic ", "limit": 200})
                                 page = read.payload(host_port, f"/api/logs?{query}", 10, key=key)
                                 read.require(not page.get("hasMore"), "selectionPage")
-                                selection.capture_stages(raw, page["entries"])
-                                checks, costs = selection.inspect_arm(raw, mode, marker, witness, fetch)
+                                extension.capture_stages(raw, page["entries"])
+                                checks, costs = extension.inspect_arm(raw, mode, marker, witness, fetch)
                             else:
                                 checks, costs = inspect_arm(raw, mode, marker, witness, fetch,
                                                            files if history_mode or args.inspection else None)

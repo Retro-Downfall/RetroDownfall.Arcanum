@@ -12,7 +12,8 @@ public sealed record MetamagicEnvelope(byte[] Payload, byte[] Signature, byte[]?
 
 internal sealed record MetamagicBinding(Guid Id, string Workload, string Contract, string Protocol,
     string Grader, string Fixture, string Suite, string Model, string Lease, string Tools, string Workspace,
-    string Seal, string Revision, string Parent, string Patch);
+    string Seal, string Revision, string Parent, string Patch,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MetamagicManifest? Manifest = null);
 
 internal sealed record MetamagicMeasurement(string Decision, int Families, double CompletionChange, double LowerCompletion,
     double Saving, double LowerSaving, double CallDelta, double ParentCallDelta, double ParentLowerSaving,
@@ -37,6 +38,10 @@ internal sealed class MetamagicVerifier(string? publicKey)
 
     internal const string Grading = "ed16b309cf8f860533014b0ea7a0e0e1472967cbea26f33a79a7fbce6dd2b106";
 
+    internal static readonly string ProtocolV2 = Hash("arcanum.metamagic.search.v2");
+
+    internal static readonly string GradingV2 = Hash("arcanum.metamagic.grade.v2");
+
     internal bool Enabled => !string.IsNullOrWhiteSpace(publicKey);
 
     private static readonly Lazy<string> Runtime = new(() =>
@@ -59,6 +64,19 @@ internal sealed class MetamagicVerifier(string? publicKey)
 
     internal static MetamagicHarness? Resolve(MetamagicBinding binding)
     {
+        if (binding.Manifest is { } manifest)
+        {
+            if (binding.Protocol != ProtocolV2 || binding.Grader != GradingV2) return null;
+
+            var result = manifest.Compile();
+
+            return result.IsSuccess && manifest.Lineage[^1].Parent == binding.Parent
+                && result.Value.Digest == binding.Revision && result.Value.PatchDigest == binding.Patch
+                ? result.Value : null;
+        }
+
+        if (binding.Protocol != Protocol || binding.Grader != Grading) return null;
+
         var ordinary = MetamagicHarness.Baseline;
 
         var context = MetamagicHarness.Context;
@@ -86,6 +104,19 @@ internal sealed class MetamagicVerifier(string? publicKey)
             ? rebuilt.Value : null;
     }
 
+    private static bool MatchesEvidence(MetamagicBinding binding, byte[]? evidence, string digest)
+    {
+        if (!Matches(evidence, digest)) return false;
+
+        if (binding.Manifest is null) return true;
+
+        // The protected attachment is removed from the stored envelope and rechecked
+        // against this same signed digest on every load. Check the domain on admission.
+        var prefix = Encoding.ASCII.GetBytes("arcanum.metamagic.receipts.v2\0" + binding.Revision + binding.Patch);
+
+        return evidence!.Length > prefix.Length && evidence.AsSpan().StartsWith(prefix);
+    }
+
     internal MetamagicAttestation? Verify(MetamagicEnvelope envelope, string contract, bool stored = false)
     {
         if (!Enabled || envelope is not { Payload.Length: > 0 and <= 32768, Signature.Length: > 0 and <= 80 }) return null;
@@ -105,7 +136,7 @@ internal sealed class MetamagicVerifier(string? publicKey)
                 MetamagicJson.Default.MetamagicAttestation);
 
             if (decoded.IsFailure || decoded.Value.Binding is not { } binding || binding.Id == Guid.Empty
-                || binding.Contract != contract || binding.Protocol != Protocol || binding.Grader != Grading
+                || binding.Contract != contract
                 || !Digest(binding.Workload) || !Digest(binding.Fixture) || !Digest(binding.Suite)
                 || !Digest(binding.Model) || !Digest(binding.Lease) || !Digest(binding.Tools)
                 || !Digest(binding.Workspace) || !Digest(binding.Seal) || Resolve(binding) is null) return null;
@@ -117,7 +148,7 @@ internal sealed class MetamagicVerifier(string? publicKey)
                 "reserve" or "expose" when record.Measurement is null && envelope.Evidence is null => record,
                 "complete" when record.Measurement is { Decision: "pass" or "fail" or "inconclusive" } score
                     && Digest(score.Evidence) && (score.Decision != "pass" || score.Eligible)
-                    && (stored || Matches(envelope.Evidence, score.Evidence)) => record,
+                    && (stored && envelope.Evidence is null || MatchesEvidence(binding, envelope.Evidence, score.Evidence)) => record,
                 _ => null,
             };
         }

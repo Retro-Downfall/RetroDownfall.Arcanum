@@ -322,6 +322,8 @@ def installed_host(args, temporary, profile, workspace, port, mode, *, witness=N
         "ARCANUM_TEST_HOME": str(profile.parent.parent), "ARCANUM_TEST_IN_MEMORY_CREDENTIALS": "1",
         "ARCANUM_METAMAGIC_FIXTURE_KEY": "local-qualification-only", "ARCANUM_NO_AUTO_SERVE": "1",
     }
+    if mode == "search-v2":
+        environment["ARCANUM_METAMAGIC_MANIFEST"] = json.dumps(args.search_manifest, separators=(",", ":"))
     if getattr(args, "selection_training", None):
         displaced, fallback = args.selection_training
         environment["ARCANUM_METAMAGIC_TRAINING_DISPLACED_TOKENS"] = str(displaced)

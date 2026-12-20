@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One explicitly authorized local Metamagic proposal and a cold six-arm pilot."""
+"""Offline local Metamagic pilots with an explicitly pinned model and one-shot receipts."""
 import argparse
 import http.client
 import json
@@ -115,6 +115,75 @@ def experiment(args, prepared, fence):
     return result
 
 
+def population(environment):
+    """Freeze the natural requests before either generation can receive feedback."""
+    from metamagic_probe import KINDS
+
+    def tasks(offset):
+        return [dict(id=ev.digest(["uncoached-read-v2", kind, offset]), kind=kind, variant=offset)
+                for kind in KINDS]
+
+    # Earlier examples and diagnostics are exposed. Keep these disjoint from both.
+    return search.freeze_v2(tasks(4), tasks(5), environment)
+
+
+def propose_edits(request):
+    """A deterministic proposer has zero provider cost. Wizard still pays for every trial."""
+    choices = []
+    if request["generation"] == 1:
+        choices = [["plan:guarded", "prompt:hint"]]
+    else:
+        evidence = [r for r in request["feedback"] if r["revision"] == request["parent"]]
+        if len(evidence) == 1 and (evidence[0]["misses"] or evidence[0]["repeated"]):
+            # Compare withholding the declaration to disabling substitution on the same parent.
+            choices = [["scope:knownPair"], ["plan:retained"]]
+    return search.proposal(choices, 0, 0, "0")
+
+
+def generations(args):
+    import os
+    import shutil
+    import metamagic_generations as controller
+    import metamagic_history as history
+    import metamagic_manifest as compiler
+    import metamagic_probe as probe
+    import qualify_metamagic_chain as chain
+
+    ev.require(sys.platform == "darwin" and not os.getenv("CI") and args.live, "localLiveOnly")
+    args.executable = args.executable.resolve(strict=True)
+    args.models = args.models.resolve(strict=True)
+    args.provider = Path(shutil.which("ollama") or "").resolve(strict=True)
+    args.apphost = read.binary_digest(args.executable)
+    args.output_budget, args.reasoning = 1024, "low"
+    with tempfile.TemporaryDirectory() as home, live.isolated_provider(args.provider, args.models, Path(home), context=chain.CONTEXT) as (port, version):
+        ev.require(chain.model_match(port, args.model, args.model_digest) == args.model, "model")
+        args.version = version
+    sources = [Path(m.__file__) for m in (live, ev, receipt, read, chain, history, compiler, probe, controller, search)]
+    sources.extend([Path(__file__), search.CONTRACT, ev.PROTOCOL])
+
+    def identity():
+        return dict(apphost=read.binary_digest(args.executable), model=args.model_digest, version=version,
+                    provider=live.file_hash(args.provider), seed=chain.SEED, context=chain.CONTEXT,
+                    effort=args.reasoning, budget=args.output_budget, scripts=ev.digest([live.file_hash(p) for p in sources]))
+
+    frozen = identity()
+    spec = population(ev.digest(frozen))
+    pin = ev.digest(spec)
+
+    def work(fence):
+        def observe(task, manifest, active):
+            ev.require(identity() == frozen, "environmentChanged")
+            row = probe.observe(args, task, manifest, active)
+            print("Observed", task["kind"], compiler.revision(manifest)[:10], row["outcome"],
+                  row["calls"], row["tokens"], file=sys.stderr, flush=True)
+            return row
+        result = search.run_v2(spec, pin, propose_edits, observe, fence=fence)
+        ev.require(identity() == frozen and result["outcome"] == "noSelection", "pilotBoundary")
+        return dict(spec=spec, environment=frozen, outcome=result["outcome"], report=result,
+                    reportDigest=ev.digest(result))
+    return receipt.execute(args.state, pin, work)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, required=True, help="New private run directory. Reuse to reconcile.")
@@ -127,11 +196,20 @@ def main():
     parser.add_argument("--models", type=Path, default=Path.home()/".ollama/models")
     parser.add_argument("--trx", type=Path)
     parser.add_argument("--checks", type=Path)
+    parser.add_argument("--generations", action="store_true", help="Two-generation uncoached read pilot.")
+    parser.add_argument("--model-digest", help="SHA-256 of the model manifest for the uncoached pilot.")
     args = parser.parse_args()
     try:
         if args.inspect:
             print(json.dumps(receipt.inspect_result(args.state), indent=2, allow_nan=False))
             return 0
+        if args.generations:
+            if (not (args.executable and args.model and ev.identity(args.model_digest))
+                    or args.proposer or args.trx or args.checks):
+                parser.error("--generations requires --live, --executable, --model and --model-digest only")
+            result = generations(args)
+            print(json.dumps(result, indent=2, allow_nan=False))
+            return 0 if len(result.get("report", {}).get("blocks", [])) == 3 else 1
         if not (args.executable and args.proposer and args.trx and args.checks):
             parser.error("--live requires --executable, --proposer, --trx and --checks")
         controls(args.trx)

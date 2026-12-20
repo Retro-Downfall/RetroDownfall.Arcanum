@@ -35,6 +35,72 @@ public sealed class MetamagicQualificationEndpointTests
 
     private const string MiddlePath = "docs/b.txt";
 
+    internal const string ScopedRead = """
+        {"version":2,"compiler":"read-v2","plan":"guarded","context":"full","selection":"none",
+         "adapter":"native-read-v1","evidence":"receipts-v2","scope":"knownPair","prompt":"hint",
+         "lineage":[{"parent":"492016efc1fd91c753677d7a68d45afdae05b6cbfffba9574a31d041f3fe2367",
+                     "operations":["plan:guarded","prompt:hint"]},
+                    {"parent":"92d0ea4c61aa30d1f1f4e598180b014e80b503375c42aacec27438cec252db19",
+                     "operations":["scope:knownPair"]}]}
+        """;
+
+    private const string ChainedRead = """
+        {"version":2,"compiler":"read-v2","plan":"chain","context":"full","selection":"none",
+         "adapter":"native-read-v1","evidence":"receipts-v2","scope":"always","prompt":"schema",
+         "lineage":[{"parent":"492016efc1fd91c753677d7a68d45afdae05b6cbfffba9574a31d041f3fe2367",
+                     "operations":["plan:chain"]}]}
+        """;
+
+    [SkippableFact]
+    public async Task Search_manifest_rechecks_the_current_request_when_steered()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        var run = await RunAsync("search-v2", true, Guid.NewGuid().ToString("N"),
+            confirmation: new(BoundaryAction.Steer), scoped: true);
+
+        Assert.Equal("STEERED", run.Answer);
+
+        Assert.Contains("If the next read is already known", run.Requests[0].Body);
+
+        Assert.DoesNotContain("If the next read is already known", run.Requests[1].Body);
+
+        Assert.DoesNotContain("\"metamagic\"", run.Requests[1].Body);
+    }
+
+    [SkippableFact]
+    public async Task Search_manifest_counts_a_failed_second_guard_after_a_confirmed_dispatch()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        var run = await RunAsync("search-v2", true, Guid.NewGuid().ToString("N"), scenario: "shortMiddle");
+
+        Assert.Equal("BLOCKED", run.Answer);
+
+        Assert.Equal([0, 2], run.Requests.Select(request => request.ReadPaths.Length));
+    }
+
+    [SkippableTheory]
+    [InlineData(true, false, 2)]
+    [InlineData(true, true, 3)]
+    [InlineData(false, false, 3)]
+    public async Task Search_manifest_uses_the_pre_action_scope_and_rechecks_target_at_handoff(
+        bool known, bool replace, int calls)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("search-v2", true, marker, confirmation: replace ? new(BoundaryAction.Replace) : null,
+            scoped: known);
+
+        Assert.Equal(known, run.AdvertisedProposal);
+
+        Assert.Equal(known, run.Requests[0].Body.Contains("If the next read is already known", StringComparison.Ordinal));
+
+        AssertSuccessful(run, marker, calls);
+    }
+
     [SkippableTheory]
     [InlineData("selector-abstain-v2", true, "abstain")]
     [InlineData("selector-fixed-v2", true, "fixed")]
@@ -803,7 +869,7 @@ public sealed class MetamagicQualificationEndpointTests
     private static async Task<RunObservation> RunAsync(string? mode, bool streaming, string marker,
         bool writeReady = true, int predecessorEndLine = 1, string? proposalFault = null,
         ConfirmationBoundary? confirmation = null, bool capPredecessor = false, bool writeResult = true, string? scenario = null,
-        string? selection = null)
+        string? selection = null, bool? scoped = null)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(60));
 
@@ -886,6 +952,7 @@ public sealed class MetamagicQualificationEndpointTests
                     return new ConfigurationBuilder().AddConfiguration(original)
                         .AddInMemoryCollection(new Dictionary<string, string?> {
                             [ModeKey] = mode,
+                            ["ARCANUM_METAMAGIC_MANIFEST"] = scoped.HasValue ? ScopedRead : mode == "search-v2" ? ChainedRead : null,
                             [WorkspaceKey] = workspace,
                             ["ARCANUM_METAMAGIC_TRAINING_DISPLACED_TOKENS"] = selection == "uneconomic" ? "2100" : "4000",
                             ["ARCANUM_METAMAGIC_TRAINING_FALLBACK_TOKENS"] = "2048",
@@ -959,6 +1026,8 @@ public sealed class MetamagicQualificationEndpointTests
             "pressure" => Prompt + string.Concat(Enumerable.Repeat(" 12345678", 3000)),
             _ => Prompt,
         };
+
+        if (scoped == true) prompt = "Read `docs/ready.txt`. If successful return line 1 of `docs/result.txt`.";
 
         var request = new PingRequest(prompt, Model: Model, SessionId: sessionId, WorkingDirectory: workspace,
             SkipSpellRouting: true, MaxOutputTokens: 1024);
@@ -1171,6 +1240,32 @@ public sealed class MetamagicQualificationEndpointTests
 
             Assert.DoesNotContain(ResultPath, line);
         });
+
+        if (mode == "search-v2" && scenario == "shortMiddle")
+            Assert.Contains(observer.Entries, e => e.Message.StartsWith("Metamagic guard ", StringComparison.Ordinal)
+                && e.Message.EndsWith(" 1 missed", StringComparison.Ordinal));
+
+        if (scoped.HasValue && confirmation?.Action != BoundaryAction.Steer)
+        {
+            var stages = observer.Entries.Select(e => e.Message)
+                .Where(m => m.StartsWith("Metamagic ", StringComparison.Ordinal)).ToArray();
+
+            Assert.Contains(stages, m => m.StartsWith("Metamagic applicability ", StringComparison.Ordinal)
+                && m.Contains(scoped.Value ? " applied " : " ordinary ", StringComparison.Ordinal));
+
+            if (scoped.Value)
+            {
+                Assert.Contains(stages, m => m.StartsWith("Metamagic input ", StringComparison.Ordinal)
+                    && m.EndsWith(" 0 bound", StringComparison.Ordinal));
+
+                Assert.Contains(stages, m => m.StartsWith("Metamagic guard ", StringComparison.Ordinal)
+                    && m.EndsWith(" 0 passed", StringComparison.Ordinal));
+
+                Assert.Equal(confirmation is null, stages.Any(m => m.StartsWith("Metamagic dispatch ", StringComparison.Ordinal)
+                    && m.EndsWith(" 0 confirmed", StringComparison.Ordinal)));
+            }
+            else Assert.Empty(callbacks);
+        }
 
         if (mode is null) Assert.Empty(callbacks);
 

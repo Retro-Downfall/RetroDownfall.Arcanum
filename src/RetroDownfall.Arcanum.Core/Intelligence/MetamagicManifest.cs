@@ -1,0 +1,240 @@
+using System.Collections.Immutable;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using RetroDownfall.Arcanum.Core.Primitives;
+using static RetroDownfall.Arcanum.Core.Intelligence.MetamagicStrategy;
+
+namespace RetroDownfall.Arcanum.Core.Intelligence;
+
+internal sealed record MetamagicGeneration(string Parent, ImmutableArray<string> Operations)
+{
+    // Reserve, expose, complete and live admission deserialize separate immutable arrays.
+    public bool Equals(MetamagicGeneration? other) => other is not null && Parent == other.Parent
+        && Operations.AsSpan().SequenceEqual(other.Operations.AsSpan());
+
+    public override int GetHashCode()
+    {
+        HashCode hash = new();
+
+        hash.Add(Parent);
+
+        foreach (string operation in Operations.AsSpan()) hash.Add(operation);
+
+        return hash.ToHashCode();
+    }
+}
+
+// The revision identifies behavior. The patch additionally commits to every ordered generation.
+internal sealed record MetamagicRevision(int Version, string Compiler, string Plan, string Context, string Selection,
+    string Adapter, string Evidence, string Scope, string Prompt, MetamagicDefinition Graph);
+
+internal sealed record MetamagicManifest(int Version, string Compiler, string Plan, string Context, string Selection,
+    string Adapter, string Evidence, string Scope, string Prompt, ImmutableArray<MetamagicGeneration> Lineage)
+{
+    public bool Equals(MetamagicManifest? other) => other is not null && Version == other.Version
+        && Compiler == other.Compiler && Plan == other.Plan && Context == other.Context && Selection == other.Selection
+        && Adapter == other.Adapter && Evidence == other.Evidence && Scope == other.Scope && Prompt == other.Prompt
+        && Lineage.AsSpan().SequenceEqual(other.Lineage.AsSpan());
+
+    public override int GetHashCode()
+    {
+        HashCode hash = new();
+
+        hash.Add(HashCode.Combine(Version, Compiler, Plan, Context, Selection, Adapter, Evidence, Scope));
+
+        hash.Add(Prompt);
+
+        foreach (var generation in Lineage.AsSpan()) hash.Add(generation);
+
+        return hash.ToHashCode();
+    }
+
+    internal string Encode() => JsonSerializer.Serialize(this, MetamagicJson.Default.MetamagicManifest);
+
+    internal static Result<MetamagicManifest> Decode(string json)
+    {
+        var parsed = MetamagicJson.Read(json, MetamagicJson.Default.MetamagicManifest);
+
+        if (parsed.IsFailure || parsed.Value.Compile().IsFailure) return MetamagicHarness.Invalid;
+
+        return parsed;
+    }
+
+    internal string RevisionDigest(MetamagicDefinition graph)
+    {
+        MetamagicRevision revision = new(Version, Compiler, Plan, Context, Selection, Adapter, Evidence, Scope, Prompt, graph);
+
+        return MetamagicVerifier.Hash("arcanum.metamagic.revision.v2\0"
+            + JsonSerializer.Serialize(revision, MetamagicJson.Default.MetamagicRevision));
+    }
+
+    internal string PatchDigest() => MetamagicVerifier.Hash("arcanum.metamagic.patch.v2\0" + Encode());
+
+    internal Result<MetamagicHarness> Compile() => MetamagicHarness.Replay(this);
+
+    internal MetamagicManifest? Apply(MetamagicGeneration generation)
+    {
+        HashSet<string> changed = new(StringComparer.Ordinal);
+
+        var next = this with { Lineage = Lineage.Add(generation) };
+
+        foreach (string operation in generation.Operations)
+        {
+            if (operation is null or { Length: > 32 } || operation.Split(':') is not [string axis, string value] || !changed.Add(axis)) return null;
+
+            switch (axis, value)
+            {
+                case ("plan", "retained" or "guarded" or "single" or "chain" or "fixed") when value != Plan:
+                    next = next with { Plan = value, Selection = value == "fixed" ? "fixed" : "none" };
+                    break;
+
+                case ("context", "full" or "history" or "recent") when value != Context:
+                    next = next with { Context = value };
+                    break;
+
+                case ("scope", "always" or "knownPair") when value != Scope:
+                    next = next with { Scope = value };
+                    break;
+
+                case ("prompt", "schema" or "hint") when value != Prompt:
+                    next = next with { Prompt = value };
+                    break;
+
+                default:
+                    return null;
+            }
+        }
+
+        return next;
+    }
+}
+
+internal sealed partial class MetamagicHarness
+{
+    internal MetamagicManifest? Manifest { get; }
+
+    private MetamagicHarness(MetamagicHarness graph, MetamagicManifest manifest)
+    {
+        Definition = graph.Definition;
+
+        Entry = graph.Entry;
+
+        _routes = graph._routes;
+
+        Manifest = manifest;
+
+        Digest = manifest.RevisionDigest(Definition);
+
+        PatchDigest = manifest.PatchDigest();
+    }
+
+    // This lexical prefilter can withhold a declaration. It never authorizes a read.
+    internal bool AppliesTo(string prompt)
+    {
+        if (Manifest is not { Scope: "knownPair" }) return true;
+
+        if (prompt is not { Length: > 0 and <= 4096 } || !Ascii.IsValid(prompt)) return false;
+
+        ReadOnlySpan<char> text = prompt;
+
+        Span<Range> parts = stackalloc Range[6];
+
+        if (text.Split(parts, '`') != 5) return false;
+
+        var first = text[parts[1]];
+
+        var second = text[parts[3]];
+
+        return first.Length <= 256 && second.Length <= 256
+            && !first.Equals(second, StringComparison.OrdinalIgnoreCase)
+            && SimplePath().IsMatch(first) && SimplePath().IsMatch(second)
+            && (Condition().IsMatch(text[parts[0]]) || Condition().IsMatch(text[parts[2]]) || Condition().IsMatch(text[parts[4]]));
+    }
+
+    [GeneratedRegex(@"\A(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+\z")]
+    private static partial Regex SimplePath();
+
+    [GeneratedRegex(@"\b[iI][fF]\b")]
+    private static partial Regex Condition();
+
+    internal static Result<MetamagicHarness> Replay(MetamagicManifest manifest)
+    {
+        if (manifest.Version != 2 || manifest.Compiler != "read-v2" || manifest.Adapter != "native-read-v1" || manifest.Evidence != "receipts-v2"
+            || manifest.Lineage.IsDefaultOrEmpty || manifest.Lineage.Length > 4) return Invalid;
+
+        var graph = Baseline;
+
+        HashSet<string> visited = [graph.Digest];
+
+        var current = manifest with
+        {
+            Plan = "", Context = "full", Selection = "none", Scope = "always", Prompt = "schema", Lineage = [],
+        };
+
+        foreach (var generation in manifest.Lineage)
+        {
+            if (generation is null || generation.Parent != graph.Digest
+                || generation.Operations.IsDefaultOrEmpty || generation.Operations.Length > 4)
+                return Invalid;
+
+            var next = current.Apply(generation);
+
+            if (next is null || next.Plan.Length == 0) return Invalid;
+
+            var compiled = graph.Revise(next);
+
+            if (compiled.IsFailure || !visited.Add(compiled.Value.Digest)) return Invalid;
+
+            graph = compiled.Value;
+
+            current = next;
+        }
+
+        return current == manifest ? graph : Invalid;
+    }
+
+    // Each operation can change one axis only. Guard insertion and removal are atomic
+    // with the matching model strategy, and every resulting graph goes through the
+    // ordinary port, dependency and reachability checks.
+    private Result<MetamagicHarness> Revise(MetamagicManifest next)
+    {
+        var model = Next(Entry, MetamagicOutcome.Prepared);
+
+        var author = next.Plan switch
+        {
+            "single" => WizardWithReadPlanV2,
+            "chain" => WizardWithReadChainV2,
+            "fixed" => WizardWithFixedReadOrderV2,
+            _ => WizardWithReadProposalV1,
+        };
+
+        var context = next.Context switch
+        {
+            "history" => RelevantHistoryV2,
+            "recent" => RecentHistoryV2,
+            _ => ContextV1,
+        };
+
+        List<MetamagicEdit> edits = [];
+
+        if (model.Strategy != author) edits.Add(new(model, model with { Strategy = author }, null, null));
+
+        if (Entry.Strategy != context) edits.Add(new(Entry, Entry with { Strategy = context }, null, null));
+
+        bool guarded = Manifest is { Plan: not "retained" };
+
+        if (!guarded && next.Plan != "retained") edits.AddRange(FlowEdits.Skip(1));
+        else if (guarded && next.Plan == "retained")
+        {
+            foreach (var edit in FlowEdits.Skip(1).Reverse())
+                edits.Add(new(edit.AfterNode, edit.BeforeNode, edit.AfterEdge, edit.BeforeEdge));
+        }
+
+        if (edits.Count == 0) return new MetamagicHarness(this, next);
+
+        var result = ApplyGraph(new(1, Digest, [.. edits]));
+
+        return result.IsFailure ? Invalid : new MetamagicHarness(result.Value, next);
+    }
+}

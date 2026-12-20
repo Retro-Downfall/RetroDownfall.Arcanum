@@ -63,6 +63,88 @@ public sealed class MetamagicLifecycleTests
     }
 
     [SkippableFact]
+    public async Task Search_manifest_is_inactive_until_selected_and_cannot_escape_scope_or_revocation()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+
+        await using var factory = new ArcanumWebApplicationFactory();
+
+        factory.ServiceOverrides = services =>
+            services.AddSingleton(new MetamagicVerifier(Convert.ToBase64String(key.ExportSubjectPublicKeyInfo())));
+
+        using var client = factory.CreateAuthenticatedClient();
+
+        using var status = JsonDocument.Parse(await client.GetStringAsync("/api/metamagic"));
+
+        var contract = status.RootElement.GetProperty("data").GetProperty("contract").GetString()!;
+
+        var manifest = MetamagicManifest.Decode(MetamagicQualificationEndpointTests.ScopedRead).Value;
+
+        var graph = manifest.Compile().Value;
+
+        string hash = MetamagicVerifier.Hash("fixture");
+
+        MetamagicBinding binding = new(Guid.NewGuid(), hash, contract, MetamagicVerifier.ProtocolV2,
+            MetamagicVerifier.GradingV2, hash, hash, hash, hash, hash, hash, hash, graph.Digest,
+            manifest.Lineage[^1].Parent, graph.PatchDigest!, manifest);
+
+        var evidence = Encoding.ASCII.GetBytes("arcanum.metamagic.receipts.v2\0" + graph.Digest + graph.PatchDigest + "fixture");
+
+        var score = new MetamagicMeasurement("pass", 1024, 0, -0.03, 0.22, 0.13, -1, -1, 0.11, -0.01,
+            3500, 1.01, 0.95, 0, 0, 0, 0, 0, 300, null, Convert.ToHexStringLower(SHA256.HashData(evidence)));
+
+        await using var scope = factory.Services.CreateAsyncScope();
+
+        var store = scope.ServiceProvider.GetRequiredService<MetamagicStore>();
+
+        foreach (string stage in new[] { "reserve", "expose", "complete" })
+        {
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new MetamagicAttestation(stage, binding,
+                stage == "complete" ? score : null), MetamagicJson.Default.MetamagicAttestation);
+
+            var signature = key.SignData(payload, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+
+            Assert.True((await store.AttestAsync(new(payload, signature, stage == "complete" ? evidence : null), default)).IsSuccess);
+        }
+
+        Assert.Null(await store.PinAsync(null, default));
+
+        Assert.True((await store.ExecuteAsync(new(Guid.NewGuid(), 0, "activate", binding.Id), default)).IsSuccess);
+
+        Assert.Equal(binding, await store.PinAsync(null, default));
+
+        var registry = scope.ServiceProvider.GetRequiredService<InferenceWorkRegistry>();
+
+        async Task<InferenceWorkRegistry.Work> Begin(string prompt) =>
+            await InferenceWorkEndpoints.BeginAsync(new Microsoft.AspNetCore.Http.DefaultHttpContext
+            {
+                RequestServices = scope.ServiceProvider,
+            }, registry, new(prompt, SessionId: Guid.NewGuid(), WorkingDirectory: factory.TempHome));
+
+        var miss = await Begin("Read `src/Root.cs` to find the next target.");
+
+        Assert.Null(miss.Metamagic);
+
+        await miss.SettleAsync();
+
+        var hit = await Begin("If `src/Root.cs` is readable, inspect `src/Version.cs`.");
+
+        var selected = Assert.IsType<MetamagicSelection>(hit.Metamagic);
+
+        Assert.Equal(graph.Digest, selected.Harness.Digest);
+
+        Assert.True(await selected.CheckAuthority!(default));
+
+        Assert.True((await store.ExecuteAsync(new(Guid.NewGuid(), 1, "revoke", binding.Id), default)).IsSuccess);
+
+        Assert.False(await selected.CheckAuthority!(default));
+
+        await hit.SettleAsync();
+    }
+
+    [SkippableFact]
     public async Task One_exposure_per_workload_then_exact_selection_rollback_and_revocation()
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);

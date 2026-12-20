@@ -3530,7 +3530,7 @@ public sealed partial class WizardIntelligenceProvider(
                 ChatOptions streamChatOptions = CreateInferenceChatOptions(streamUsesTools, streamTurnContext.InferenceTools, request, lease);
 
                 MetamagicAttempt? metamagic = MetamagicAttempt.TryCreate(
-                    workAttempt?.Work.Metamagic, lease, streamChatOptions, streamTurnContext,
+                    workAttempt?.Work.ForAttempt(request), lease, streamChatOptions, streamTurnContext,
                     workAttempt is not null && !request.ForwardClientTools && streamActiveSpell is null
                         && (covenantScope is null or { Protection: null, HistoryTainted: false, DerivedSensitivity: null })
                         && memoryDelegation is null
@@ -4440,6 +4440,10 @@ public sealed partial class WizardIntelligenceProvider(
                             logger.LogInformation("Metamagic proposal {Attempt} {Round} {Outcome}",
                                 workAttempt!.Id, streamToolRoundCount, metamagic.ProposalOutcome);
 
+                        if (metamagic?.IsSearch == true && toolCalls.Count != 0)
+                            logger.LogInformation("Metamagic input {Attempt} {Round} {Outcome}",
+                                workAttempt!.Id, streamToolRoundCount, metamagic.InputOutcome);
+
                         if (proposal.IsFailure)
                         {
                             inferenceTypedError = proposal.Error;
@@ -5062,6 +5066,10 @@ public sealed partial class WizardIntelligenceProvider(
                             continuation?.Confirm(logger, successor);
                         else
                             continuation?.Retire(logger, "unconfirmed");
+
+                        if (metamagic?.IsSearch == true)
+                            logger.LogInformation("Metamagic dispatch {Attempt} {Round} {Outcome}",
+                                workAttempt!.Id, hostAction.Decision.Round, confirmedRead is not null ? "confirmed" : "retired");
                     }
 
                     if (repeatedRound && !offeredGuidance)
@@ -5147,6 +5155,10 @@ public sealed partial class WizardIntelligenceProvider(
                         logger.LogInformation("Metamagic settlement {Attempt} {Round} {Eligible} {Outcome}",
                             workAttempt!.Id, round, metamagic.EligibleCount ?? -1,
                             scheduledAction is not null ? "reserved" : metamagicMiss ?? metamagic.FallbackReason);
+
+                        if (metamagic.IsSearch)
+                            logger.LogInformation("Metamagic guard {Attempt} {Round} {Outcome}", workAttempt!.Id, round,
+                                scheduledAction is not null ? "passed" : metamagic.GuardMissed ? "missed" : "notRequested");
                     }
                 }
 

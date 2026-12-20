@@ -7,6 +7,9 @@ from decimal import Decimal
 import metamagic_evaluation as ev
 from metamagic_evaluation import digest, require
 
+# Keep the original six-arm protocol independent from the manifest-bound read search.
+from metamagic_generations import freeze as freeze_v2, run as run_v2, handoff as handoff_v2
+
 CONTRACT = ev.PROTOCOL.with_name("Metamagic.Search.v1.json")
 
 

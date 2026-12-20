@@ -101,6 +101,19 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
         }
     }
 
+    private static MetamagicHarness? CompileFixture(string? wire)
+    {
+        if (wire is not { Length: > 0 and <= 16384 }) return null;
+
+        var parsed = MetamagicJson.Read(wire, MetamagicJson.Default.MetamagicManifest);
+
+        if (parsed.IsFailure) return null;
+
+        var compiled = parsed.Value.Compile();
+
+        return compiled.IsSuccess ? compiled.Value : null;
+    }
+
     internal static MetamagicSelection? Capture(IConfiguration? configuration, PingRequest request)
     {
         if (configuration?["ARCANUM_TEST_IN_MEMORY_CREDENTIALS"] != "1"
@@ -118,6 +131,7 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
             "build-verify" => MetamagicHarness.BuildVerify,
             "context" => MetamagicHarness.Context,
             "retained" => MetamagicHarness.Retained,
+            "search-v2" => CompileFixture(configuration["ARCANUM_METAMAGIC_MANIFEST"]),
             "guarded" => MetamagicHarness.Guarded,
             "plan-v2" => MetamagicHarness.ReadPlan,
             "chain-v2" => MetamagicHarness.ReadChain,
@@ -211,6 +225,19 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
     private bool _issued;
 
+    internal bool IsSearch => _harness.Manifest is not null;
+
+    internal bool GuardMissed => ProposalOutcome == "authored" && PlanOutcome is
+        "guardMiss" or "unconfirmed" or "ineligible" or "receiptMismatch" or "duplicate" or "inputUnavailable";
+
+    internal string InputOutcome => ProposalOutcome switch
+    {
+        "authored" => "bound",
+        "inputUnavailable" => "unavailable",
+        "absent" or "rejected" or "retained" or "notOffered" or "retired" => "notRequested",
+        _ => "unknown",
+    };
+
     internal string Revision => _harness.Digest;
 
     internal MetamagicHistory? History { get; } = selection.Harness.Entry.Strategy switch
@@ -235,7 +262,8 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     }
 
     internal string FallbackReason => _harness.Next(_harness.Entry, Prepared).Strategy == WizardV1
-        ? "notOffered" : _issued ? "consumed" : _harness == MetamagicHarness.Retained ? "retained" : "noPlan";
+        ? "notOffered" : _issued ? "consumed" :
+        _harness == MetamagicHarness.Retained || _harness.Manifest?.Plan == "retained" ? "retained" : "noPlan";
 
     // One literal edge from the sole provider call in R to a native action in R+1.
     internal abstract record Decision(Guid Id, int Round) : Proposal(Round)
@@ -270,7 +298,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     {
         if (_harness.UsesReadPlans != (callback.Decision is ReadDecision { PlanFingerprint: not null })) return false;
 
-        if (!_harness.UsesReadPlans && !_harness.VerifiesBuild) return InputsCurrent(callback);
+        if (!_harness.UsesReadPlans && !_harness.VerifiesBuild && !IsSearch) return InputsCurrent(callback);
 
         // Never hold the transition lock across filesystem or live authority checks.
         var reservation = Volatile.Read(ref _pending);
@@ -285,7 +313,17 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
             _pending = null;
 
-            if (current) _batch = reservation.Next;
+            if (current)
+            {
+                _batch = reservation.Next;
+
+                if (IsSearch && _batch is null)
+                {
+                    EligibleCount = 0;
+
+                    PlanOutcome = "consumed";
+                }
+            }
 
             return current;
         }
@@ -348,7 +386,8 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
             return null;
         }
 
-        if (!selection.Harness.UsesReadPlans && !selection.Harness.VerifiesBuild) return new(native, canonicalRoot!, selection);
+        if (!selection.Harness.UsesReadPlans && !selection.Harness.VerifiesBuild && selection.Harness.Manifest is null)
+            return new(native, canonicalRoot!, selection);
 
         if (selection.Harness.VerifiesBuild && (selection.FixtureSnapshot is null
             || NativeCheckObservation.Snapshot(canonicalRoot!) != selection.FixtureSnapshot)) return null;
@@ -368,7 +407,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         bool Live() => ReferenceEquals(owner.Work.Metamagic, selection) && !owner.WasSteered
             && !owner.Work.StopToken.IsCancellationRequested && !owner.Token.IsCancellationRequested
             && !context.ProtectedContent && lease.Provider.Endpoint == endpointName
-            && (selection.Harness.Selection == MetamagicSelectionPolicy.None ||
+            && ((selection.Harness.Selection == MetamagicSelectionPolicy.None && selection.Harness.Manifest is null) ||
                 (ReferenceEquals(claim, context.ClaimLease) && claim.IsExecutable && claim.HoldsActiveExecution == true))
             && ReferenceEquals(native, ToolExecutionPipeline.ResolveRegisteredFunction(options, selection.ObserveChecks ? Check : Read))
             && tools == PromptCachePlanner.ComputeToolSchemaDigest(options.Tools);
@@ -385,13 +424,17 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
     {
         if (PlanBudgetSpent || _harness.Next(_harness.Entry, Prepared).Strategy == WizardV1) return nativeOptions;
 
+        string hint = _harness.Manifest?.Prompt == "hint"
+            ? " If the next read is already known, propose it now with exact arguments. If the result determines the target, wait."
+            : "";
+
         ChatOptions provider = nativeOptions.Clone();
 
         provider.Tools = nativeOptions.Tools!.Select(tool =>
             !ReferenceEquals(tool, nativeTool) ? tool
                 : selection.ObserveChecks ? new CheckDeclaration(nativeTool, _harness.VerifiesBuild)
-                : _harness.UsesReadPlans ? new PlanDeclaration(nativeTool, _harness.RepeatsReads, SupportsSelection)
-                : new ReadDeclaration(nativeTool)).ToList();
+                : _harness.UsesReadPlans ? new PlanDeclaration(nativeTool, _harness.RepeatsReads, SupportsSelection, hint)
+                : new ReadDeclaration(nativeTool, hint)).ToList();
 
         return provider;
     }
@@ -401,7 +444,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         // Any new provider pass, including a cache retry, retires the entire prior plan.
         if (toolRounds > 0 && _harness.Entry.Strategy == CompactWorkspaceV1) ledger.CompactOptionalWorkspace();
 
-        if (_harness.UsesReadPlans || _harness.VerifiesBuild)
+        if (_harness.UsesReadPlans || _harness.VerifiesBuild || IsSearch)
         {
             lock (_settlement)
             {
@@ -437,8 +480,15 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
             var callback = SettleBatch(batch, receipt, mayReuse, check);
 
-            if (callback is not null) EligibleCount = 1;
-            else if (SupportsSelection && batch.Proposal is null) PlanOutcome = ProposalOutcome;
+            if (callback is not null)
+            {
+                EligibleCount = 1;
+
+                if (IsSearch && batch.Proposal is ReadDecision)
+                    Volatile.Write(ref _pending, new Reservation(callback, null));
+            }
+            else if ((SupportsSelection || IsSearch) && batch.Proposal is null) PlanOutcome = ProposalOutcome;
+            else if (IsSearch && batch.Proposal is ReadDecision) PlanOutcome = "guardMiss";
 
             return callback;
         }
@@ -604,8 +654,14 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
             var recovery = _harness.Next(tools, Settled);
 
-            if (_issued || _harness.Next(recovery, Continue).Strategy != ConfirmedRangeV1
-                || NativeReadFileInput.TryCapture(workspace, successor.RelativePath) is not { } input)
+            if (_issued || _harness.Next(recovery, Continue).Strategy != ConfirmedRangeV1)
+            {
+                if (IsSearch) ProposalOutcome = _issued ? "retired" : "retained";
+
+                return Result<Proposal?>.Success(null);
+            }
+
+            if (NativeReadFileInput.TryCapture(workspace, successor.RelativePath) is not { } input)
                 return Result<Proposal?>.Success(null);
 
             _issued = true;
@@ -786,11 +842,11 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         }
     }
 
-    private sealed class ReadDeclaration(McpBridgeTool native) : AIFunctionDeclaration
+    private sealed class ReadDeclaration(McpBridgeTool native, string hint) : AIFunctionDeclaration
     {
         public override string Name => native.Name;
 
-        public override string Description => native.Description + " For a conditional second read, include the exact deferred read in metamagic on the prerequisite call. Output only one tool call. If you receive the prerequisite result alone, request the second read only if the prerequisite succeeded.";
+        public override string Description => native.Description + " For a conditional second read, include the exact deferred read in metamagic on the prerequisite call. Output only one tool call. If you receive the prerequisite result alone, request the second read only if the prerequisite succeeded." + hint;
 
         public override JsonElement JsonSchema { get; } = Extend(native.JsonSchema);
 

@@ -142,6 +142,8 @@ internal sealed record MetamagicPatch(int Version, string ParentDigest, Immutabl
 [JsonSerializable(typeof(MetamagicReceipt))]
 [JsonSerializable(typeof(MetamagicDefinition))]
 [JsonSerializable(typeof(MetamagicPatch))]
+[JsonSerializable(typeof(MetamagicManifest))]
+[JsonSerializable(typeof(MetamagicRevision))]
 internal sealed partial class MetamagicJson : JsonSerializerContext
 {
     internal static Result<T> Read<T>(string json, JsonTypeInfo<T> type) where T : class
@@ -173,7 +175,7 @@ internal sealed partial class MetamagicJson : JsonSerializerContext
     }
 }
 
-internal sealed class MetamagicHarness
+internal sealed partial class MetamagicHarness
 {
     internal static readonly Error Invalid = new(ErrorCodes.Validation.InvalidBody, "Invalid Metamagic revision or edit.");
 
@@ -231,7 +233,10 @@ internal sealed class MetamagicHarness
         return parsed.IsFailure ? parsed.Error : Compile(parsed.Value);
     }
 
-    internal Result<MetamagicHarness> Apply(MetamagicPatch patch)
+    internal Result<MetamagicHarness> Apply(MetamagicPatch patch) =>
+        Manifest is null ? ApplyGraph(patch) : Invalid;
+
+    private Result<MetamagicHarness> ApplyGraph(MetamagicPatch patch)
     {
         if (!patch.Valid || patch.ParentDigest != Digest) return Invalid;
 
