@@ -1536,7 +1536,7 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains("\"metamagic\"", StringComparison.Ordinal));
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData(true, "")]
     [InlineData(false, "\r\n")]
     [InlineData(true, "\n")]
@@ -1562,7 +1562,7 @@ public sealed class MetamagicQualificationEndpointTests
         {"relativePath":"docs/result.txt","startLine":412,"endLine":495,"metamagic":{"version":3,"reads":[{"relativePath":"docs/result.txt","startLine":763,"endLine":785}]}}
         """;
 
-    [Theory]
+    [SkippableTheory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Native_search_discovers_two_regions_in_one_proposal_without_reading_on_its_own(bool enabled)
@@ -1593,7 +1593,7 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains(RegionPlan, StringComparison.Ordinal));
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData("selected", true)]
     [InlineData("invalid", true)]
     [InlineData("declined", true)]
@@ -1648,7 +1648,7 @@ public sealed class MetamagicQualificationEndpointTests
         }
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(true, true)]
@@ -1694,7 +1694,7 @@ public sealed class MetamagicQualificationEndpointTests
         }
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData("Only if that succeeds", true)]
     [InlineData("If it succeeds", true)]
     [InlineData("If it contains READY", false)]
