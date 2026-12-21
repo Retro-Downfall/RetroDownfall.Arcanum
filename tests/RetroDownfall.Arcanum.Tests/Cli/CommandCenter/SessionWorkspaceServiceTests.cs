@@ -749,7 +749,7 @@ public sealed class SessionWorkspaceServiceTests
         Assert.Null(state.SessionId);
         Assert.NotNull(store.LastId); // not cleared
         Assert.False(store.Cleared);
-        Assert.Contains("New Session", state.Log.RenderPlainText(), StringComparison.Ordinal);
+        Assert.Empty(state.Log.Snapshot());
         Assert.Contains("Last session unavailable", state.FooterHint ?? "", StringComparison.Ordinal);
     }
 

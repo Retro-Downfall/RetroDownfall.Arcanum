@@ -1393,9 +1393,8 @@ internal static class PosixFifo
 }
 
 /// <summary>
-/// Submit reaches <see cref="CommandCenterChatRunner.RunTurnAsync"/> straight from the Terminal.Gui
-/// key handler with nothing awaited in between, so anything the turn does before its first yield runs
-/// on the main loop: no redraw, no spinner, and Ctrl+C never pumped.
+/// The inline composer must be able to process input and cancellation while
+/// <see cref="CommandCenterChatRunner.RunTurnAsync"/> prepares attachments.
 /// </summary>
 public sealed class CommandCenterTurnStartThreadingTests : IDisposable
 {
@@ -1445,10 +1444,8 @@ public sealed class CommandCenterTurnStartThreadingTests : IDisposable
     }
 
     /// <summary>
-    /// Submit reaches <see cref="CommandCenterChatRunner.RunTurnAsync"/> straight from the Terminal.Gui key
-    /// handler with nothing awaited in between, so whatever the turn does before its first yield runs on the
-    /// main loop. The build is made to block outright, which is what a read inside the operating system
-    /// does: the turn must hand the caller back while it is still blocked.
+    /// A stalled operating system read can block the attachment build indefinitely.
+    /// The turn must return control to the composer while that read is still pending.
     /// </summary>
     [Fact]
     public async Task A_turn_hands_its_caller_back_while_the_attachment_build_is_still_blocked()
@@ -1475,8 +1472,7 @@ public sealed class CommandCenterTurnStartThreadingTests : IDisposable
         {
             Assert.True(
                 yielded,
-                "RunTurnAsync ran the attachment build on its caller; on the real submit path that caller "
-                    + "is the Terminal.Gui main loop.");
+                "RunTurnAsync blocked the inline composer while building attachments.");
             Assert.True(buildStarted.Wait(AsyncTestTimeout), "The attachment build never started.");
             Assert.False(turn.IsCompleted);
             Assert.True(state.ThinkingActive);

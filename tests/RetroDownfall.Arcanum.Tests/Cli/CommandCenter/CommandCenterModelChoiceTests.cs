@@ -36,7 +36,6 @@ public sealed class CommandCenterModelChoiceTests
         Assert.Equal("Model set to gpt-4o for this session. The host chooses the provider from its configuration.", decision.Message);
     }
 
-    /// <summary>The drop-down confirms a selection in the same words <c>/model</c> does.</summary>
     [Fact]
     internal void The_confirmation_names_the_model_and_leaves_routing_to_the_host()
     {

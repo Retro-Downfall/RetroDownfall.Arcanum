@@ -1,8 +1,6 @@
-using System.Reflection;
 using RetroDownfall.Arcanum.Api.Intelligence;
 using RetroDownfall.Arcanum.Cli.CommandCenter;
 using RetroDownfall.Arcanum.Core.Configuration;
-using Terminal.Gui.App;
 
 namespace RetroDownfall.Arcanum.Tests.Cli.CommandCenter;
 
@@ -44,31 +42,13 @@ public sealed class CommandCenterModelRoutingFidelityTests
 
         Assert.Equal("HiddenEarlier", provider!.Name);
 
-        CommandCenterState state = new(new SessionLogBuffer())
-        {
-            ModelChoices = items,
-            SelectedModelIndex = 0,
-            Overlay = CommandCenterOverlayKind.ModelPicker,
-        };
+        string confirmation = CommandCenterModelChoice.Confirmation(items[0].Model);
 
-        using CommandCenterWindow window = new();
+        Assert.Contains("Model set to shared for this session.", confirmation, StringComparison.Ordinal);
 
-        using IApplication app = Application.Create().Init("ansi");
+        Assert.DoesNotContain("VisibleLater", confirmation, StringComparison.Ordinal);
 
-        window.ApplyAbsoluteLayout(120, 40);
-
-        typeof(CommandCenterHost).GetMethod("ApplySelectedModel", BindingFlags.NonPublic | BindingFlags.Static)!
-            .Invoke(null, [state, window, app]);
-
-        app.TimedEvents!.RunTimers();
-
-        Assert.Equal("shared", state.Model);
-
-        Assert.Contains("Model set to shared for this session.", state.Log.RenderPlainText(), StringComparison.Ordinal);
-
-        Assert.DoesNotContain("VisibleLater", state.Log.RenderPlainText(), StringComparison.Ordinal);
-
-        Assert.Contains("host", state.Log.RenderPlainText(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("host", confirmation, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]

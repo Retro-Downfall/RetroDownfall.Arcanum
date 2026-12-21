@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.Globalization;
 using RetroDownfall.Arcanum.Cli.UX;
 using RetroDownfall.Arcanum.Core.Primitives;
@@ -77,7 +76,6 @@ internal sealed class SessionLogBuffer
     /// streaming flag and wrap width. A streaming flush therefore re-wraps only the entry whose text
     /// actually changed instead of re-formatting the whole transcript at 20 frames per second.
     /// </summary>
-    private readonly Dictionary<Guid, WrappedEntryLines> _wrapCache = new();
 
     public SessionLogBuffer(
         int maxEntries = DefaultMaxEntries,
@@ -190,7 +188,6 @@ internal sealed class SessionLogBuffer
         {
             int removed = _entries.RemoveAll(static e =>
                 e.Kind == SessionLogEntryKind.Status && IsEphemeralGeneratingStatus(e.Text));
-            PruneWrapCacheUnlocked();
 
             return removed;
         }
@@ -201,7 +198,6 @@ internal sealed class SessionLogBuffer
         lock (_gate)
         {
             _entries.Clear();
-            _wrapCache.Clear();
         }
     }
 
@@ -254,7 +250,6 @@ internal sealed class SessionLogBuffer
 
             _entries.AddRange(locals);
             TrimUnlocked();
-            PruneWrapCacheUnlocked();
         }
     }
 
@@ -268,7 +263,6 @@ internal sealed class SessionLogBuffer
         lock (_gate)
         {
             _entries.Clear();
-            _wrapCache.Clear();
 
             if (showOlderMessagesMarker)
             {
@@ -361,273 +355,6 @@ internal sealed class SessionLogBuffer
         }
     }
 
-    public void CopyLinesTo(ObservableCollection<string> target, int wrapWidth = 0) =>
-        CopyLinesTo(target, lineAnchors: null, wrapWidth);
-
-    /// <summary>
-    /// Copies transcript lines excluding <see cref="SessionLogEntryKind.Tool"/>.
-    /// When <paramref name="lineAnchors"/> is provided, each line is tagged with the source entry id.
-    /// Unchanged entries reuse their cached wrapped lines and <paramref name="target"/> is edited in
-    /// place from the first differing line, so a streaming append costs work proportional to the
-    /// appended text rather than to the whole transcript.
-    /// </summary>
-    public void CopyLinesTo(
-        ObservableCollection<string> target,
-        List<Guid?>? lineAnchors,
-        int wrapWidth = 0)
-    {
-        ArgumentNullException.ThrowIfNull(target);
-
-        List<string> lines = new();
-        List<Guid?> anchors = new();
-        lock (_gate)
-        {
-            BuildDisplayLinesUnlocked(wrapWidth, lines, anchors);
-        }
-
-        _ = CommandCenterLineSync.ApplyTailEdit(target, lines);
-
-        if (lineAnchors is not null)
-        {
-            lineAnchors.Clear();
-            lineAnchors.AddRange(anchors);
-        }
-    }
-
-    private void BuildDisplayLinesUnlocked(int wrapWidth, List<string> lines, List<Guid?> anchors)
-    {
-        bool emittedAnyEntry = false;
-        bool previousBlank = false;
-        foreach (SessionLogEntry e in _entries)
-        {
-            if (e.Kind == SessionLogEntryKind.Tool)
-            {
-                continue;
-            }
-
-            string[] entryLines = GetWrappedLinesUnlocked(e, wrapWidth);
-            if (entryLines.Length == 0)
-            {
-                continue;
-            }
-
-            if (emittedAnyEntry && !previousBlank)
-            {
-                // One blank line between transcript entries.
-                lines.Add(string.Empty);
-                anchors.Add(e.Id);
-                previousBlank = true;
-            }
-
-            foreach (string line in entryLines)
-            {
-                bool blank = line.Length == 0;
-                if (blank && previousBlank)
-                {
-                    // At most one blank line between content (model/markdown often emits \n\n\n).
-                    continue;
-                }
-
-                lines.Add(line);
-                anchors.Add(e.Id);
-                previousBlank = blank;
-            }
-
-            emittedAnyEntry = true;
-        }
-    }
-
-    private string[] GetWrappedLinesUnlocked(SessionLogEntry entry, int wrapWidth)
-    {
-        if (_wrapCache.TryGetValue(entry.Id, out WrappedEntryLines? cached)
-            && cached.WrapWidth == wrapWidth
-            && cached.Streaming == entry.Streaming
-            && ReferenceEquals(cached.SourceText, entry.Text))
-        {
-            return cached.Lines;
-        }
-
-        // Text only ever enters through SanitizeAndClamp, which strips every '\r', so the formatted text
-        // splits on '\n' alone.
-        string formatted = FormatEntry(entry);
-
-        // A streaming flush appends to the text it wrapped last time. Every line the stream has already
-        // terminated with '\n' is final, so its wrapped lines are reused and only the newly terminated
-        // lines and the still-open tail are wrapped. Reuse is decided by comparing the settled prefix
-        // itself, not by trusting that the entry only grew: the prefix label changes when streaming
-        // starts and ends, and a sanitized lone surrogate can change when its pair arrives.
-        string[] settledLines = [];
-        int settledLength = 0;
-        if (cached is not null
-            && cached.WrapWidth == wrapWidth
-            && cached.SettledLength > 0
-            && cached.SettledLength <= formatted.Length
-            && formatted.AsSpan(0, cached.SettledLength).SequenceEqual(
-                cached.FormattedText.AsSpan(0, cached.SettledLength)))
-        {
-            settledLines = cached.SettledLines;
-            settledLength = cached.SettledLength;
-        }
-
-        int newSettledLength = formatted.LastIndexOf('\n') + 1;
-        if (newSettledLength > settledLength)
-        {
-            List<string> settled = new(settledLines);
-            int start = settledLength;
-            while (start < newSettledLength)
-            {
-                int end = formatted.IndexOf('\n', start);
-                AddWrappedSegment(settled, formatted[start..end], wrapWidth);
-                start = end + 1;
-            }
-
-            settledLines = settled.ToArray();
-            settledLength = newSettledLength;
-        }
-
-        List<string> all = new(settledLines.Length + 1);
-        all.AddRange(settledLines);
-        AddWrappedSegment(all, formatted[settledLength..], wrapWidth);
-        string[] lines = all.ToArray();
-
-        _wrapCache[entry.Id] = new WrappedEntryLines(
-            entry.Text,
-            entry.Streaming,
-            wrapWidth,
-            lines,
-            formatted,
-            settledLength,
-            settledLines);
-
-        return lines;
-    }
-
-    private static void AddWrappedSegment(List<string> lines, string segment, int wrapWidth)
-    {
-        if (wrapWidth > 1)
-        {
-            lines.AddRange(WrapLine(segment, wrapWidth));
-        }
-        else
-        {
-            lines.Add(segment);
-        }
-    }
-
-    private void PruneWrapCacheUnlocked()
-    {
-        if (_wrapCache.Count <= _entries.Count)
-        {
-            return;
-        }
-
-        HashSet<Guid> live = new(_entries.Select(static e => e.Id));
-        foreach (Guid id in _wrapCache.Keys.ToArray())
-        {
-            if (!live.Contains(id))
-            {
-                _ = _wrapCache.Remove(id);
-            }
-        }
-    }
-
-    /// <summary>Soft-wrap a single line to <paramref name="width"/> display cells (word-aware).</summary>
-    public static IEnumerable<string> WrapLine(string line, int width)
-    {
-        if (width < 2)
-        {
-            yield return line;
-            yield break;
-        }
-
-        if (string.IsNullOrEmpty(line))
-        {
-            yield return string.Empty;
-            yield break;
-        }
-
-        // Fast path: printable ASCII that already fits needs no grapheme walk.
-        if (line.Length <= width && TerminalCellMetrics.IsSimpleNarrow(line))
-        {
-            yield return line;
-            yield break;
-        }
-
-        int index = 0;
-        while (index < line.Length)
-        {
-            // Width is a terminal column budget, so the window ends where the cells run out — a CJK
-            // ideograph or emoji consumes two of them even though it is one or two UTF-16 units.
-            CellSlice window = TerminalCellMetrics.TakeCells(line, index, width);
-            if (window.ReachedEnd)
-            {
-                yield return line[index..];
-                yield break;
-            }
-
-            int sliceEnd = window.EndIndex;
-
-            // Inspect complete text elements, including the first one beyond the fitted window.
-            // Only wholly whitespace elements are separators; a space with a mark remains content.
-            int breakAt = -1;
-
-            int breakEnd = -1;
-
-            int whitespaceStart = -1;
-
-            for (int i = index; i <= sliceEnd;)
-            {
-                int elementLength = StringInfo.GetNextTextElementLength(line, i);
-
-                if (line.AsSpan(i, elementLength).Trim().IsEmpty)
-                {
-                    if (whitespaceStart < 0)
-                    {
-                        whitespaceStart = i;
-                    }
-
-                    if (i > index)
-                    {
-                        breakAt = whitespaceStart;
-
-                        breakEnd = i + elementLength;
-                    }
-                }
-                else
-                {
-                    whitespaceStart = -1;
-                }
-
-                i += elementLength;
-            }
-
-            if (breakAt >= index)
-            {
-                yield return line[index..breakAt];
-
-                index = breakEnd;
-
-                while (index < line.Length)
-                {
-                    int elementLength = StringInfo.GetNextTextElementLength(line, index);
-
-                    if (!line.AsSpan(index, elementLength).Trim().IsEmpty)
-                    {
-                        break;
-                    }
-
-                    index += elementLength;
-                }
-            }
-            else
-            {
-                // Hard break for unbroken tokens longer than width, on a grapheme boundary.
-                yield return line[index..sliceEnd];
-                index = sliceEnd;
-            }
-        }
-    }
-
     private static string FormatEntry(SessionLogEntry entry)
     {
         string prefix = entry.Kind switch
@@ -689,21 +416,5 @@ internal sealed class SessionLogBuffer
         {
             _entries.RemoveAt(0);
         }
-
-        PruneWrapCacheUnlocked();
     }
-
-    /// <summary>
-    /// Cached wrapped display lines for one entry at one wrap width. <paramref name="SettledLength"/> is
-    /// how much of <paramref name="FormattedText"/> ends in a newline, and <paramref name="SettledLines"/>
-    /// are the wrapped lines of exactly that prefix, kept so a growing entry re-wraps only its new tail.
-    /// </summary>
-    private sealed record WrappedEntryLines(
-        string SourceText,
-        bool Streaming,
-        int WrapWidth,
-        string[] Lines,
-        string FormattedText,
-        int SettledLength,
-        string[] SettledLines);
 }

@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-
 using System.Text.Json;
 
 using Microsoft.Extensions.Logging.Abstractions;
@@ -239,60 +238,6 @@ public sealed class SessionLogBufferTests
     }
 
     [Fact]
-    public void WrapLine_breaks_on_spaces_and_hard_breaks_long_tokens()
-    {
-        string[] soft = SessionLogBuffer.WrapLine("hello world friends", 10).ToArray();
-        Assert.Equal(["hello", "world", "friends"], soft);
-
-        string[] hard = SessionLogBuffer.WrapLine("abcdefghijklmnop", 5).ToArray();
-        Assert.Equal(["abcde", "fghij", "klmno", "p"], hard);
-    }
-
-    [Fact]
-    public void CopyLinesTo_soft_wraps_to_width()
-    {
-        SessionLogBuffer buffer = new();
-        buffer.Append(SessionLogEntryKind.Assistant, "one two three four five six");
-
-        ObservableCollection<string> lines = new();
-        buffer.CopyLinesTo(lines, wrapWidth: 14);
-
-        Assert.All(lines, line => Assert.True(line.Length <= 14, line));
-        Assert.Contains(lines, static l => l.Contains("Mage:", StringComparison.Ordinal));
-        Assert.True(lines.Count >= 2);
-    }
-
-    [Fact]
-    public void CopyLinesTo_collapses_consecutive_blank_lines_to_one()
-    {
-        SessionLogBuffer buffer = new();
-        buffer.Append(SessionLogEntryKind.Assistant, "alpha\n\n\n\nbeta\n\n\ngamma");
-
-        ObservableCollection<string> lines = new();
-        buffer.CopyLinesTo(lines, wrapWidth: 80);
-
-        string joined = string.Join('\n', lines);
-        Assert.DoesNotContain("\n\n\n", joined, StringComparison.Ordinal);
-        Assert.Contains("alpha\n\nbeta\n\ngamma", joined, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void CopyLinesTo_inserts_single_blank_between_entries()
-    {
-        SessionLogBuffer buffer = new();
-        buffer.Append(SessionLogEntryKind.User, "hi");
-        buffer.Append(SessionLogEntryKind.Assistant, "hello");
-
-        ObservableCollection<string> lines = new();
-        buffer.CopyLinesTo(lines, wrapWidth: 80);
-
-        Assert.Equal(3, lines.Count);
-        Assert.Contains("Dungeon Master:", lines[0], StringComparison.Ordinal);
-        Assert.Equal(string.Empty, lines[1]);
-        Assert.Contains("Mage:", lines[2], StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void RemoveEphemeralGeneratingStatuses_clears_stuck_placeholder()
     {
         SessionLogBuffer buffer = new();
@@ -336,9 +281,8 @@ public sealed class SessionLogBufferTests
         Assert.False(reasoning.Streaming);
         Assert.Equal("answer", assistant.Text);
 
-        ObservableCollection<string> lines = [];
-        buffer.CopyLinesTo(lines, wrapWidth: 80);
-        string rendered = string.Join('\n', lines);
+        string rendered = buffer.RenderPlainText();
+
         Assert.Contains("Reasoning (ephemeral):", rendered, StringComparison.Ordinal);
         Assert.Contains("thinking more", rendered, StringComparison.Ordinal);
         Assert.Contains("Mage: answer", rendered, StringComparison.Ordinal);
@@ -367,65 +311,52 @@ public sealed class SessionLogBufferTests
     }
 }
 
-public sealed class SessionIdLineParserTests
-{
-    [Fact]
-    public void Extracts_guid_from_dedicated_or_inline_line()
-    {
-        Guid id = Guid.Parse("22222222-2222-2222-2222-222222222222");
-        Assert.True(SessionIdLineParser.TryExtract(id.ToString("D"), out Guid a));
-        Assert.Equal(id, a);
-
-        Assert.True(SessionIdLineParser.TryExtract($"- {id:D}  title", out Guid b));
-        Assert.Equal(id, b);
-    }
-
-    [Fact]
-    public void Extracts_from_title_line_by_looking_at_previous()
-    {
-        Guid id = Guid.Parse("33333333-3333-3333-3333-333333333333");
-        string[] lines = [id.ToString("D"), "  (untitled)"];
-        Assert.True(SessionIdLineParser.TryExtractNear(lines, index: 1, out Guid found));
-        Assert.Equal(id, found);
-    }
-}
-
 public sealed class CommandCenterBrandBannerTests
 {
     [Fact]
-    public void Banner_is_three_square_rows_spelling_arcanum_width()
+    public void Banner_preserves_three_rows_of_square_letters_and_the_current_rights_notice()
     {
         Assert.Equal(3, CommandCenterBrandBanner.Lines.Length);
-        Assert.Equal(CommandCenterBrandBanner.RowCount, CommandCenterBrandBanner.Lines.Length);
-        Assert.True(CommandCenterBrandBanner.Width >= 20);
-        Assert.Contains("█", CommandCenterBrandBanner.AsText(), StringComparison.Ordinal);
+
+        Assert.All(CommandCenterBrandBanner.Lines, static row => Assert.Contains("█", row, StringComparison.Ordinal));
+
         Assert.Contains("Retro Downfall", CommandCenterBrandBanner.RightsBlurb, StringComparison.Ordinal);
         Assert.Contains("All rights reserved", CommandCenterBrandBanner.RightsBlurb, StringComparison.Ordinal);
         Assert.Contains(
             DateTime.UtcNow.Year.ToString(System.Globalization.CultureInfo.InvariantCulture),
             CommandCenterBrandBanner.RightsBlurb,
             StringComparison.Ordinal);
-        Assert.Equal(4, CommandCenterBrandBanner.BrandedContentRows);
-        // Below 30 rows the logo collapses into the header's border title, so 80x24 has no room for it.
-        Assert.False(CommandCenterBrandBanner.Fits(80, 24));
-        Assert.True(CommandCenterBrandBanner.Fits(80, 30));
-        Assert.False(CommandCenterBrandBanner.Fits(20, 10));
     }
-}
-
-public sealed class CommandCenterAppSizeGateTests
-{
-    [Theory]
-    [InlineData(80, 12, true)]
-    [InlineData(79, 12, false)]
-    [InlineData(80, 11, false)]
-    [InlineData(120, 40, true)]
-    public void Viewport_floor(int cols, int rows, bool expected) =>
-        Assert.Equal(expected, CommandCenterApp.IsViewportLargeEnough(cols, rows));
 }
 
 public sealed class ShellCommandDispatcherTests
 {
+    [Fact]
+    public async Task Keys_help_describes_the_inline_prompt_and_on_demand_details()
+    {
+        CommandCenterState state = new(new SessionLogBuffer());
+
+        await CreateDispatcher().DispatchAsync("/keys", state, CancellationToken.None);
+
+        string help = Assert.Single(state.Log.Snapshot()).Text;
+
+        Assert.Contains("Enter", help, StringComparison.Ordinal);
+
+        Assert.Contains("Ctrl+J", help, StringComparison.Ordinal);
+
+        Assert.Contains("Shift+Tab", help, StringComparison.Ordinal);
+
+        Assert.Contains("Ctrl+G", help, StringComparison.Ordinal);
+
+        Assert.Contains("Ctrl+T", help, StringComparison.Ordinal);
+
+        Assert.Contains("Ctrl+Q", help, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("Ctrl+Enter send", help, StringComparison.OrdinalIgnoreCase);
+
+        Assert.DoesNotContain("Cycle focus", help, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Theory]
     [InlineData("/fork at", false, false)]
     [InlineData("/fork alternative", true, false)]
@@ -916,7 +847,7 @@ public sealed class ShellCommandDispatcherTests
     }
 
     /// <summary>
-    /// <c>/pin file</c> runs from the Terminal.Gui key handler with nothing awaited before the open, and a
+    /// <c>/pin file</c> runs from the inline composer with nothing awaited before the open, and a
     /// FIFO passes <c>File.Exists</c>: opening it for reading waits for a writer, which freezes the UI loop
     /// for good. A pin must refuse anything that is not a regular file, and must open without waiting.
     /// </summary>

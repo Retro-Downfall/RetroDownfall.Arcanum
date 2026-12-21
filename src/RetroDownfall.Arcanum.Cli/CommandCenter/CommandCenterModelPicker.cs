@@ -100,32 +100,4 @@ internal static class CommandCenterModelPicker
 
         return lines;
     }
-
-    /// <summary>The model a selected row means, or null when the row is the empty-state line.</summary>
-    public static string? Resolve(IReadOnlyList<ModelPickerItem> items, int selectedIndex) =>
-        ResolveItem(items, selectedIndex)?.Model;
-
-    /// <summary>
-    /// The model id and listing providers for a selected row, or null for the empty-state line.
-    /// Listing providers are display information only; the host resolves the selected model id.
-    /// </summary>
-    public static ModelPickerItem? ResolveItem(IReadOnlyList<ModelPickerItem> items, int selectedIndex)
-    {
-        ArgumentNullException.ThrowIfNull(items);
-
-        return selectedIndex >= 0 && selectedIndex < items.Count
-            ? items[selectedIndex]
-            : null;
-    }
-
-    /// <summary>
-    /// The header control's label. Kept short: it shares the header row with the status line and
-    /// must never force the layout to grow.
-    /// </summary>
-    public static string RenderSelector(string? activeModel, bool focused)
-    {
-        string model = string.IsNullOrWhiteSpace(activeModel) ? "(default)" : TerminalTextSanitizer.SanitizeLine(activeModel);
-
-        return focused ? $"[ model: {model} ▾ ]" : $"model: {model} ▾";
-    }
 }

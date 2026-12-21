@@ -41,43 +41,6 @@ public sealed class CommandCenterTranscriptBoundaryTests
     }
 
     [Theory]
-    [InlineData("hello world again", 5, "hello|world|again")]
-    [InlineData("a bb c", 4, "a bb|c")]
-    [InlineData("aaaa bbbb", 4, "aaaa|bbbb")]
-    [InlineData("hello  \t world", 5, "hello|world")]
-    [InlineData("你好 世界 再见", 4, "你好|世界|再见")]
-    [InlineData("😀😀 abc", 4, "😀😀|abc")]
-    [InlineData("e\u0301cole suite", 5, "e\u0301cole|suite")]
-    public void Wrapping_breaks_on_whitespace_immediately_after_the_cell_window(
-        string text,
-        int width,
-        string expected)
-    {
-        string[] lines = SessionLogBuffer.WrapLine(text, width).ToArray();
-
-        Assert.Equal(expected.Split('|'), lines);
-    }
-
-    [Theory]
-    [InlineData("hello \u0301world", 5, "hello| \u0301worl|d")]
-    [InlineData("你好 \u0301世界", 4, "你好| \u0301世|界")]
-    // The pinned renderer measures space+VS16 as one cell; its decoration still remains content.
-    [InlineData("hello \ufe0fworld", 5, "hello| \ufe0fworl|d")]
-    [InlineData("hello  \u0301world", 5, "hello| \u0301worl|d")]
-    [InlineData("hello \t \u0301world", 5, "hello| \u0301worl|d")]
-    [InlineData("hi \u0301there", 5, "hi \u0301th|ere")]
-    [InlineData("hi \u0301 there", 5, "hi \u0301|there")]
-    public void Wrapping_preserves_decorated_whitespace_graphemes(
-        string text,
-        int width,
-        string expected)
-    {
-        string[] lines = SessionLogBuffer.WrapLine(text, width).ToArray();
-
-        Assert.Equal(expected.Split('|'), lines);
-    }
-
-    [Theory]
     [InlineData("cancel")]
     [InlineData("dispose")]
     [InlineData("final")]

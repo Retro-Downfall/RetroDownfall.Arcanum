@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
-using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Threading.Channels;
@@ -19,7 +18,6 @@ using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Core.Weave;
 using RetroDownfall.Arcanum.Infrastructure.Coordination;
 using RetroDownfall.Arcanum.Tests.Support;
-using Terminal.Gui.App;
 
 namespace RetroDownfall.Arcanum.Tests.Cli.CommandCenter;
 
@@ -50,52 +48,6 @@ public sealed class CommandCenterSessionAttachmentBindingTests
         }
     }
 
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task Successful_resume_fetches_destination_attachments_without_a_filesystem_event(bool confirm, bool holdDestinationResponse)
-    {
-        await using Harness h = new();
-        h.State.ApplySessionMeta(h.Source, "Source", "Active", 0);
-        h.Monitor.Start(h.State, h.Updates.Writer, h.Cancellation.Token);
-        await h.UntilAsync(() => h.State.SessionAttachments.Any(static row => row.LogicalKey == "source"));
-
-        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        if (holdDestinationResponse)
-        {
-            h.BeforeAttachmentResponse = token => release.Task.WaitAsync(token);
-        }
-
-        try
-        {
-            await h.ResumeAsync(h.Destination, confirm);
-
-            if (holdDestinationResponse)
-            {
-                await h.UntilAsync(() => h.AttachmentRequests.Contains(h.Destination));
-
-                Assert.Equal(h.Destination, h.State.SessionId);
-
-                Assert.Empty(h.State.SessionAttachments);
-            }
-        }
-        finally
-        {
-            release.TrySetResult();
-        }
-
-        // Wait for the asynchronous refresh to publish the destination projection.
-        await h.UntilAsync(() => h.State.SessionAttachments.Any(static row => row.LogicalKey == "destination"));
-
-        Assert.Equal(h.Destination, h.State.SessionId);
-        Assert.Contains(h.Destination, h.AttachmentRequests);
-        Assert.Equal("destination", Assert.Single(h.State.SessionAttachments).LogicalKey);
-        Assert.DoesNotContain("source", h.State.Log.RenderPlainText(), StringComparison.Ordinal);
-    }
-
     [Fact]
     public async Task Failed_resume_preserves_the_existing_attachment_projection()
     {
@@ -103,9 +55,8 @@ public sealed class CommandCenterSessionAttachmentBindingTests
         h.State.ApplySessionMeta(h.Source, "Source", "Active", 0);
         SessionAttachmentDto row = Attachment("source");
         h.State.SessionAttachments = [row];
-        h.RefuseResume = true;
 
-        await h.ResumeAsync(h.Destination, confirm: false);
+        await h.ResumeAsync(h.Destination);
 
         Assert.Equal(h.Source, h.State.SessionId);
         Assert.Same(row, Assert.Single(h.State.SessionAttachments));
@@ -146,6 +97,18 @@ public sealed class CommandCenterSessionAttachmentBindingTests
         await h.DriveAsync();
         Assert.Same(fresh, Assert.Single(h.State.SessionAttachments));
         Assert.Single(h.AttachmentRequests);
+
+        h.BeforeAttachmentResponse = null;
+
+        h.Monitor.RequestRefresh();
+
+        string current = returnToOriginal ? "source" : "destination";
+
+        await h.UntilAsync(() => h.State.SessionAttachments.Any(row => row.LogicalKey == current));
+
+        Assert.Equal(current, Assert.Single(h.State.SessionAttachments).LogicalKey);
+
+        Assert.Equal([h.Source, returnToOriginal ? h.Source : h.Destination], h.AttachmentRequests.ToArray());
     }
 
     private static SessionAttachmentDto Attachment(string key) =>
@@ -160,7 +123,6 @@ public sealed class CommandCenterSessionAttachmentBindingTests
         private readonly ServiceProvider _services;
         internal Guid Source { get; } = Guid.NewGuid();
         internal Guid Destination { get; } = Guid.NewGuid();
-        internal bool RefuseResume { get; set; }
         internal Func<CancellationToken, Task>? BeforeAttachmentResponse { get; set; }
         internal ConcurrentQueue<Guid> AttachmentRequests { get; } = new();
         internal CommandCenterState State { get; } = new(new SessionLogBuffer()) { WorkingDirectory = AppContext.BaseDirectory };
@@ -168,9 +130,6 @@ public sealed class CommandCenterSessionAttachmentBindingTests
         internal CancellationTokenSource Cancellation { get; } = new();
         internal ManualTimerTimeProvider Clock { get; } = new();
         internal CommandCenterAttachmentDriftMonitor Monitor { get; }
-        internal CommandCenterHost Host { get; }
-        internal CommandCenterWindow Window { get; } = new();
-        internal IApplication App { get; } = Application.Create().Init("ansi");
 
         internal Harness()
         {
@@ -186,23 +145,11 @@ public sealed class CommandCenterSessionAttachmentBindingTests
             services.RemoveAll<ILastSessionStore>();
             services.AddSingleton<ILastSessionStore>(new LastSessionStore());
             _services = services.BuildServiceProvider();
-            Host = (CommandCenterHost)_services.GetRequiredService<ICommandCenterHost>();
-            Window.ApplyAbsoluteLayout(120, 40);
         }
 
-        internal async Task ResumeAsync(Guid target, bool confirm)
-        {
-            await InvokeAsync("ResumeWithConfirmCoreAsync", State, Window, App, Updates.Writer, target, confirm, Cancellation.Token);
-            if (confirm)
-            {
-                Assert.Equal(CommandCenterOverlayKind.DiscardConfirm, State.Overlay);
-                await InvokeAsync("ConfirmPendingAsync", State, Window, App, Updates.Writer, Cancellation);
-            }
-            App.TimedEvents!.RunTimers();
-        }
-
-        private Task InvokeAsync(string method, params object[] arguments) => (Task)typeof(CommandCenterHost)
-            .GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(Host, arguments)!;
+        internal Task<ShellDispatchResult> ResumeAsync(Guid target) =>
+            _services.GetRequiredService<ShellCommandDispatcher>()
+                .DispatchAsync($"/resume {target:D}", State, Cancellation.Token);
 
         internal async Task UntilAsync(Func<bool> condition)
         {
@@ -230,8 +177,6 @@ public sealed class CommandCenterSessionAttachmentBindingTests
             Cancellation.Cancel();
             await Monitor.DisposeAsync();
             await _services.DisposeAsync();
-            Window.Dispose();
-            App.Dispose();
             Cancellation.Dispose();
         }
 
@@ -251,22 +196,6 @@ public sealed class CommandCenterSessionAttachmentBindingTests
 
                     return Json(new ApiResponse<SessionAttachmentDto[]>([Attachment(id == h.Source ? "source" : "destination")], true, null),
                         ArcanumJsonContext.Default.ApiResponseSessionAttachmentDtoArray);
-                }
-
-                if (path == "/api/sessions")
-                {
-                    return Json(new ApiResponse<SessionQueryResult>(new([], null, false), true, null), ArcanumJsonContext.Default.ApiResponseSessionQueryResult);
-                }
-
-                if (path.EndsWith("/entries", StringComparison.Ordinal))
-                {
-                    return Json(new ApiResponse<EntryDto[]>([], true, null), ArcanumJsonContext.Default.ApiResponseEntryDtoArray);
-                }
-
-                if (path == "/api/sessions/" + h.Destination && !h.RefuseResume)
-                {
-                    return Json(new ApiResponse<SessionDetailDto>(new(h.Destination, null, "Destination", "Active", 0,
-                        DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, null, 0), true, null), ArcanumJsonContext.Default.ApiResponseSessionDetailDto);
                 }
 
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
@@ -290,5 +219,91 @@ public sealed class CommandCenterSessionAttachmentBindingTests
     private sealed class Factory(HttpMessageHandler handler) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new(handler, disposeHandler: false) { BaseAddress = new Uri("http://localhost:5001/") };
+    }
+}
+
+public sealed partial class CommandCenterInlineChatTests
+{
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Successful_resume_fetches_destination_attachments_without_a_filesystem_event(
+        bool confirmDraftDiscard, bool holdSourceResponse)
+    {
+        Guid source = Guid.NewGuid();
+
+        Guid destination = Guid.NewGuid();
+
+        TaskCompletionSource readingSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        TaskCompletionSource switching = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        TaskCompletionSource readingDestination = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using HostApi api = new()
+        {
+            SessionId = source,
+            Intercept = async (request, token) =>
+            {
+                string path = request.RequestUri!.AbsolutePath;
+
+                if (path == $"/api/sessions/{source:D}/attachments")
+                {
+                    readingSource.TrySetResult();
+
+                    if (holdSourceResponse)
+                    {
+                        await switching.Task.WaitAsync(token);
+                    }
+
+                    return MenuResult("[]");
+                }
+
+                if (path == $"/api/sessions/{destination:D}/attachments")
+                {
+                    readingDestination.TrySetResult();
+
+                    return MenuResult("[]");
+                }
+
+                if (path == $"/api/sessions/{destination:D}")
+                {
+                    switching.TrySetResult();
+
+                    return MenuResult($$"""{"id":"{{destination}}","title":"Destination","status":"Active"}""");
+                }
+
+                if (path == $"/api/sessions/{destination:D}/entries")
+                {
+                    return MenuResult("[]");
+                }
+
+                return path == "/api/sessions"
+                    ? MenuResult($$"""{"summaries":[{"id":"{{destination}}","title":"Destination","status":"Active"}],"hasMore":false}""")
+                    : null;
+            },
+        };
+
+        string resume = confirmDraftDiscard ? "draft\u000f\r\r" : $"/resume {destination:D}\r";
+
+        Queue<ConsoleKeyInfo> keys = new((resume + "\u0011").Select(Key));
+
+        Terminal terminal = new(12, "")
+        {
+            Next = keys.Dequeue,
+            Available = _ => readingSource.Task.IsCompleted && (keys.Count > 1 || readingDestination.Task.IsCompleted),
+        };
+
+        using CancellationTokenSource limit = new(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(0, await LaunchAsync(api, terminal, resume: true, cancellationToken: limit.Token));
+
+        Assert.True(readingDestination.Task.IsCompletedSuccessfully);
+
+        Assert.Contains($"Session › Destination · {destination:D}", terminal.Transcript);
+
+        Assert.Empty(api.Requests);
     }
 }

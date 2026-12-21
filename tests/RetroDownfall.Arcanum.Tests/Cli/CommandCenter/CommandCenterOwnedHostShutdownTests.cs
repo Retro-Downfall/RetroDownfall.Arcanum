@@ -292,6 +292,8 @@ public sealed class CommandCenterOwnedHostShutdownTests
 
         CliApplicationFactory.ConfigureCliServices(services, new ConfigurationManager());
 
+        CommandCenterInlineChatTests.AddInteractiveTerminal(services);
+
         services.RemoveAll<IArcanumServeLauncher>();
 
         services.AddSingleton<IArcanumServeLauncher>(new OwnedLauncher());

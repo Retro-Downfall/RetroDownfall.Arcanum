@@ -1,23 +1,23 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Threading.Channels;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Api.Serialization;
 using RetroDownfall.Arcanum.Cli.CommandCenter;
 using RetroDownfall.Arcanum.Cli.Infrastructure;
 using RetroDownfall.Arcanum.Cli.Services;
+using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Coordination;
 using RetroDownfall.Arcanum.Tests.Support;
-using Terminal.Gui.App;
 
 namespace RetroDownfall.Arcanum.Tests.Cli.CommandCenter;
 
@@ -25,225 +25,6 @@ public sealed class CommandCenterSessionConcurrencyTests
 {
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(15);
     private static readonly DateTimeOffset Epoch = new(2026, 10, 26, 12, 0, 0, TimeSpan.Zero);
-
-    [Fact]
-    public async Task Overlapping_session_pages_advance_distinct_cursors_and_history_steps()
-    {
-        TaskCompletionSource entered = NewSignal();
-        TaskCompletionSource release = NewSignal();
-        ConcurrentQueue<DateTimeOffset?> cursors = new();
-        using Handler handler = new(async (request, token) =>
-        {
-            string? cursorText = System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query)["beforeUpdatedAt"];
-            DateTimeOffset cursor = DateTimeOffset.Parse(cursorText!, System.Globalization.CultureInfo.InvariantCulture);
-            cursors.Enqueue(cursor);
-            if (cursors.Count == 1)
-            {
-                entered.TrySetResult();
-                await release.Task.WaitAsync(token);
-            }
-
-            return Json(new ApiResponse<SessionQueryResult>(new([], cursor.AddDays(-1), true), true, null),
-                ArcanumJsonContext.Default.ApiResponseSessionQueryResult);
-        });
-        await using Harness h = new(handler);
-        h.State.NextSessionPageBeforeUpdatedAt = Epoch;
-        Task first = h.Dispatch(CommandCenterAction.LoadOlderSessionPage);
-        await entered.Task.WaitAsync(HangGuard);
-        Task second = h.Dispatch(CommandCenterAction.LoadOlderSessionPage);
-        try
-        {
-            Assert.Single(cursors);
-        }
-        finally
-        {
-            release.TrySetResult();
-            await Task.WhenAll(first, second).WaitAsync(HangGuard);
-        }
-        Assert.Equal(new DateTimeOffset?[] { Epoch, Epoch.AddDays(-1) }, cursors.ToArray());
-        Assert.Equal(new DateTimeOffset?[] { null, Epoch }, h.State.SessionPageHistory);
-        Assert.Equal(Epoch.AddDays(-1), h.State.SessionPageBeforeUpdatedAt);
-    }
-
-    [Theory]
-    [InlineData((int)CommandCenterAction.LoadOlderSessionPage)]
-    [InlineData((int)CommandCenterAction.LoadNewerSessionPage)]
-    [InlineData((int)CommandCenterAction.LoadOlderTranscriptPage)]
-    [InlineData((int)CommandCenterAction.LoadNewerTranscriptPage)]
-    public async Task Page_actions_wait_for_the_shared_gate_and_cancel_without_mutating(int actionValue)
-    {
-        CommandCenterAction action = (CommandCenterAction)actionValue;
-        using Handler handler = new((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)));
-        await using Harness h = new(handler);
-        h.State.ApplySessionMeta(Guid.NewGuid(), "Current", "Active", 1);
-        h.State.NextSessionPageBeforeUpdatedAt = Epoch;
-        h.State.SessionPageHistory.Add(null);
-        h.State.LoadedTranscriptEntries = [new(Guid.NewGuid(), h.State.SessionId!.Value, "user", "entry", null, null, Epoch)];
-        h.State.HasOlderTranscriptEntries = true;
-        h.State.HasNewerTranscriptEntries = true;
-        TaskCompletionSource release = NewSignal();
-        Task holder = h.Host.RunGatedAsync(h.State, h.Ui.Writer, CancellationToken.None, () => release.Task);
-        Task page = h.Dispatch(action);
-        try
-        {
-            Assert.Empty(handler.Paths);
-            Assert.False(page.IsCompleted);
-            h.Cancellation.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => page.WaitAsync(HangGuard));
-        }
-        finally
-        {
-            release.TrySetResult();
-            await holder.WaitAsync(HangGuard);
-            try { await page.WaitAsync(HangGuard); } catch (OperationCanceledException) { }
-        }
-        Assert.Single(h.State.SessionPageHistory);
-        Assert.Equal("entry", Assert.Single(h.State.LoadedTranscriptEntries).Content);
-    }
-
-    [Fact]
-    public async Task Queued_transcript_resume_uses_the_original_focus_and_session_link()
-    {
-        Guid sidebarSession = Guid.NewGuid();
-
-        Guid transcriptSession = Guid.NewGuid();
-
-        using Handler handler = new((request, _) =>
-        {
-            if (Guid.TryParse(request.RequestUri!.Segments[^1], out Guid sessionId))
-            {
-                return Task.FromResult(Json(new ApiResponse<SessionDetailDto>(
-                    new(sessionId, null, "Destination", "Active", 0, Epoch, Epoch, null, 0), true, null),
-                    ArcanumJsonContext.Default.ApiResponseSessionDetailDto));
-            }
-
-            return Task.FromResult(DefaultResponse(request));
-        });
-
-        await using Harness h = new(handler);
-
-        h.State.Sessions = [new(sidebarSession, "Sidebar", "Active", Epoch, 0)];
-
-        h.State.FocusRegion = CommandCenterFocusRegion.Transcript;
-
-        h.State.Log.Append(SessionLogEntryKind.Status, transcriptSession.ToString("D"));
-
-        h.Window.ApplyState(h.State, forceFollowTail: true);
-
-        TaskCompletionSource release = NewSignal();
-
-        Task holder = h.Host.RunGatedAsync(h.State, h.Ui.Writer, CancellationToken.None, () => release.Task);
-
-        Task resume = h.Dispatch(CommandCenterAction.ResumeSelectedSession);
-
-        h.State.FocusRegion = CommandCenterFocusRegion.Composer;
-
-        release.TrySetResult();
-
-        await Task.WhenAll(holder, resume).WaitAsync(HangGuard);
-
-        Assert.Equal(transcriptSession, h.State.SessionId);
-
-        Assert.DoesNotContain($"/api/sessions/{sidebarSession:D}", handler.Paths);
-    }
-
-    [Fact]
-    public async Task Submit_during_gated_resume_is_refused_without_sending_or_clearing_intent()
-    {
-        Guid source = Guid.NewGuid();
-        Guid destination = Guid.NewGuid();
-        TaskCompletionSource entered = NewSignal();
-        TaskCompletionSource release = NewSignal();
-        using Handler handler = new(async (request, token) =>
-        {
-            string path = request.RequestUri!.AbsolutePath;
-            if (path.EndsWith(destination.ToString("D"), StringComparison.Ordinal))
-            {
-                entered.TrySetResult();
-                await release.Task.WaitAsync(token);
-                return Json(new ApiResponse<SessionDetailDto>(new(destination, null, "Destination", "Active", 0, Epoch, Epoch, null, 0), true, null),
-                    ArcanumJsonContext.Default.ApiResponseSessionDetailDto);
-            }
-
-            return DefaultResponse(request);
-        });
-        await using Harness h = new(handler);
-        h.State.ApplySessionMeta(source, "Source", "Active", 0);
-        Guid attachment = Guid.NewGuid();
-        h.State.StageAttachmentReference(attachment);
-        h.Window.Input.Text = "message for destination";
-        Task resume = h.Host.RunGatedAsync(h.State, h.Ui.Writer, CancellationToken.None,
-            async () => Assert.Equal(SessionResumeOutcome.Success,
-                (await h.Workspace.ResumeSessionAsync(h.State, destination, CancellationToken.None)).Outcome));
-        await entered.Task.WaitAsync(HangGuard);
-        try
-        {
-            await h.Submit("message for destination").WaitAsync(HangGuard);
-            h.Pump();
-            Assert.DoesNotContain(handler.Paths, static p => p.Contains("intelligence", StringComparison.Ordinal));
-            Assert.Equal("message for destination", h.Window.Input.Text);
-            Assert.Equal(attachment, Assert.Single(h.State.StagedAttachmentReferences));
-            Assert.False(h.State.Generating);
-        }
-        finally
-        {
-            release.TrySetResult();
-            await resume.WaitAsync(HangGuard);
-        }
-        Assert.Equal(destination, h.State.SessionId);
-    }
-
-    [Theory]
-    [InlineData((int)CommandCenterFocusRegion.Composer, (int)CommandCenterOverlayKind.CommandPalette)]
-    [InlineData((int)CommandCenterFocusRegion.Sessions, (int)CommandCenterOverlayKind.None)]
-    [InlineData((int)CommandCenterFocusRegion.Transcript, (int)CommandCenterOverlayKind.None)]
-    [InlineData((int)CommandCenterFocusRegion.Composer, (int)CommandCenterOverlayKind.None)]
-    public async Task Turn_completion_preserves_the_operators_current_focus(
-        int focusValue, int overlayValue)
-    {
-        CommandCenterFocusRegion focus = (CommandCenterFocusRegion)focusValue;
-        CommandCenterOverlayKind overlay = (CommandCenterOverlayKind)overlayValue;
-        TaskCompletionSource entered = NewSignal();
-        TaskCompletionSource release = NewSignal();
-        using Handler handler = new(async (request, token) =>
-        {
-            if (request.RequestUri!.AbsolutePath.Contains("intelligence", StringComparison.Ordinal))
-            {
-                entered.TrySetResult();
-                await release.Task.WaitAsync(token);
-            }
-
-            return DefaultResponse(request);
-        });
-        await using Harness h = new(handler);
-        h.State.FocusRegion = CommandCenterFocusRegion.Composer;
-        h.Window.FocusInput();
-        Task turn = h.Submit("hello");
-        await entered.Task.WaitAsync(HangGuard);
-        h.Pump();
-        if (overlay == CommandCenterOverlayKind.CommandPalette)
-        {
-            CommandCenterHost.OpenPaletteNow(h.State, h.Window, CommandPaletteMode.Actions, string.Empty);
-        }
-        else
-        {
-            h.State.FocusRegion = focus;
-            if (focus == CommandCenterFocusRegion.Transcript) h.Window.FocusLog();
-        }
-        CommandCenterFocusRegion expected = h.State.FocusRegion;
-        release.TrySetResult();
-        await turn.WaitAsync(HangGuard);
-        h.Pump();
-        Assert.Equal(overlay, h.State.Overlay);
-        Assert.Equal(expected, h.State.FocusRegion);
-        if (overlay == CommandCenterOverlayKind.CommandPalette)
-        {
-            Assert.True(h.Window.OverlayFilter.HasFocus);
-            Assert.False(h.Window.Input.HasFocus);
-        }
-        Assert.False(h.State.Generating);
-        Assert.Null(h.State.TurnCts);
-    }
 
     [Theory]
     [InlineData(false)]
@@ -275,24 +56,23 @@ public sealed class CommandCenterSessionConcurrencyTests
         await using Harness h = new(handler);
         Task first = h.Submit("first");
         await entered.Task.WaitAsync(HangGuard);
-        h.Pump();
-        h.Window.Input.Text = "second";
         try
         {
-            await h.Submit("second").WaitAsync(HangGuard);
-            h.Pump();
-            Assert.Equal("second", h.Window.Input.Text);
+            Assert.False(h.State.TryBeginTurn());
+
+            await h.SendAsync("second").WaitAsync(HangGuard);
+            Assert.Contains("No active host turn", h.State.FooterHint, StringComparison.Ordinal);
             Assert.Single(handler.Paths, static p => p.Contains("intelligence", StringComparison.Ordinal));
             Assert.True(h.State.Generating);
-            Task stop = h.Dispatch(CommandCenterAction.CancelTurn);
+            Task stop = h.StopAsync();
 
             await discovering.Task.WaitAsync(HangGuard);
 
             if (holdDiscovery)
             {
                 Assert.False(stop.IsCompleted);
-                Assert.Contains("Requesting Stop", h.State.FormatHeaderText(includeModel: false), StringComparison.Ordinal);
-                await h.Dispatch(CommandCenterAction.CancelTurn).WaitAsync(HangGuard);
+                Assert.Contains("Requesting Stop", h.State.StopStatus, StringComparison.Ordinal);
+                await h.StopAsync().WaitAsync(HangGuard);
             }
 
             await stop.WaitAsync(HangGuard);
@@ -379,17 +159,11 @@ public sealed class CommandCenterSessionConcurrencyTests
         {
             await originalTurn.Reading.Task.WaitAsync(HangGuard);
 
-            h.Pump();
-
-            h.Window.SetComposerText(draft);
-
             h.State.StageAttachmentPath(path);
 
             h.State.StageAttachmentReference(reference);
 
-            await h.Submit(draft).WaitAsync(HangGuard);
-
-            h.Pump();
+            await h.SendAsync(draft).WaitAsync(HangGuard);
 
             string originalWire = Assert.Single(sent);
 
@@ -406,7 +180,9 @@ public sealed class CommandCenterSessionConcurrencyTests
                 Assert.Equal("snapshot at send time", input.GetProperty("attachedFiles")[0].GetProperty("content").GetString());
             }
 
-            Assert.Equal(draft, h.Window.GetComposerText());
+            Assert.Equal(draft, h.State.WorkMessageDraft?.ComposerText);
+
+            Assert.Null(h.Acknowledged);
 
             Assert.Equal(path, Assert.Single(h.State.StagedAttachmentPaths));
 
@@ -416,13 +192,15 @@ public sealed class CommandCenterSessionConcurrencyTests
 
             workspace.WriteFile("notes.txt", "a later change must not be sent under the same message ID");
 
-            await h.Submit(draft).WaitAsync(HangGuard);
-
-            h.Pump();
+            await h.SendAsync(draft).WaitAsync(HangGuard);
 
             Assert.Equal(new[] { originalWire, originalWire }, sent.ToArray());
 
-            Assert.Empty(h.Window.GetComposerText());
+            CommandCenterWorkMessageDraft acknowledged = Assert.IsType<CommandCenterWorkMessageDraft>(h.Acknowledged);
+
+            Assert.True(acknowledged.Acknowledged);
+
+            Assert.True(h.State.TryClearStagedIfUnchanged(acknowledged.Staged));
 
             Assert.Empty(h.State.StagedAttachmentPaths);
 
@@ -447,7 +225,7 @@ public sealed class CommandCenterSessionConcurrencyTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Busy_send_leaves_edits_and_attachments_made_before_the_host_reply(bool accepted)
+    public async Task Busy_send_keeps_attachments_staged_while_waiting_for_the_host_reply(bool accepted)
     {
         Guid workId = Guid.NewGuid();
 
@@ -507,19 +285,13 @@ public sealed class CommandCenterSessionConcurrencyTests
         {
             await originalTurn.Reading.Task.WaitAsync(HangGuard);
 
-            h.Pump();
-
-            h.Window.SetComposerText("first correction");
-
             h.State.StageAttachmentReference(firstAttachment);
 
-            pickUp = h.Submit("first correction");
+            pickUp = h.SendAsync("first correction");
 
             await Task.WhenAny(pickUp, messageRead.Task).WaitAsync(HangGuard);
 
             Assert.True(messageRead.Task.IsCompleted, "The busy send did not reach the host.");
-
-            h.Window.SetComposerText("edited draft");
 
             h.State.StageAttachmentReference(laterAttachment);
 
@@ -527,9 +299,20 @@ public sealed class CommandCenterSessionConcurrencyTests
 
             await pickUp.WaitAsync(HangGuard);
 
-            h.Pump();
+            if (accepted)
+            {
+                CommandCenterWorkMessageDraft acknowledged = Assert.IsType<CommandCenterWorkMessageDraft>(h.Acknowledged);
 
-            Assert.Equal("edited draft", h.Window.GetComposerText());
+                Assert.Equal("first correction", acknowledged.ComposerText);
+
+                Assert.Equal(firstAttachment, Assert.Single(acknowledged.Staged.References));
+
+                Assert.False(h.State.TryClearStagedIfUnchanged(acknowledged.Staged));
+            }
+            else
+            {
+                Assert.Null(h.Acknowledged);
+            }
 
             Assert.Contains(firstAttachment, h.State.StagedAttachmentReferences);
 
@@ -592,8 +375,6 @@ public sealed class CommandCenterSessionConcurrencyTests
         await using Harness h = new(handler);
 
         await h.Submit("Original goal.").WaitAsync(HangGuard);
-
-        h.Pump();
 
         SessionLogEntry[] turns = h.State.Log.Snapshot()
             .Where(entry => entry.Kind is SessionLogEntryKind.User or SessionLogEntryKind.Assistant)
@@ -663,7 +444,7 @@ public sealed class CommandCenterSessionConcurrencyTests
         {
             await firstStream.Reading.Task.WaitAsync(HangGuard);
 
-            stop = h.Dispatch(CommandCenterAction.CancelTurn);
+            stop = h.StopAsync();
 
             await Task.WhenAny(stop, stopEntered.Task).WaitAsync(HangGuard);
 
@@ -675,9 +456,7 @@ public sealed class CommandCenterSessionConcurrencyTests
 
             Assert.False(firstOwner.IsCancellationRequested);
 
-            await h.Dispatch(CommandCenterAction.NoOp).WaitAsync(HangGuard);
-
-            await h.Dispatch(CommandCenterAction.CancelTurn).WaitAsync(HangGuard);
+            await h.StopAsync().WaitAsync(HangGuard);
 
             Assert.True(firstOwner.IsCancellationRequested, "A second Cancel must release the local stream while host Stop is pending.");
 
@@ -784,7 +563,7 @@ public sealed class CommandCenterSessionConcurrencyTests
 
             Assert.True(submission.HasValue && submission.Value != Guid.Empty, "The stream request must be discoverable before its headers return.");
 
-            await h.Dispatch(CommandCenterAction.CancelTurn).WaitAsync(HangGuard);
+            await h.StopAsync().WaitAsync(HangGuard);
             await turn.WaitAsync(HangGuard);
 
             Assert.Equal(2, discoveries);
@@ -839,23 +618,23 @@ public sealed class CommandCenterSessionConcurrencyTests
         {
             await stream.Reading.Task.WaitAsync(HangGuard);
 
-            stop = h.Dispatch(CommandCenterAction.CancelTurn);
+            stop = h.StopAsync();
             await Task.WhenAny(stop, readingSettlement.Task).WaitAsync(HangGuard);
 
             Assert.True(readingSettlement.Task.IsCompleted, "The Stop acknowledgement must be followed by an exact status read.");
-            Assert.Contains("Stop requested", h.State.FormatHeaderText(includeModel: false), StringComparison.Ordinal);
+            Assert.Contains("Stop requested", h.State.StopStatus, StringComparison.Ordinal);
 
             stream.Release.TrySetResult();
             await stream.EndOfStream.Task.WaitAsync(HangGuard);
 
             Assert.True(h.State.Generating);
-            Assert.Contains("Stop requested", h.State.FormatHeaderText(includeModel: false), StringComparison.Ordinal);
+            Assert.Contains("Stop requested", h.State.StopStatus, StringComparison.Ordinal);
 
             settle.TrySetResult();
             await Task.WhenAll(stop, turn).WaitAsync(HangGuard);
 
             Assert.False(h.State.Generating);
-            Assert.DoesNotContain("Stop requested", h.State.FormatHeaderText(includeModel: false), StringComparison.Ordinal);
+            Assert.Null(h.State.StopStatus);
             Assert.Contains("interrupted", h.State.FooterHint, StringComparison.OrdinalIgnoreCase);
         }
         finally
@@ -902,10 +681,10 @@ public sealed class CommandCenterSessionConcurrencyTests
             await stream.Reading.Task.WaitAsync(HangGuard);
             CancellationTokenSource owner = Assert.IsAssignableFrom<CancellationTokenSource>(h.State.TurnCts);
 
-            await h.Dispatch(CommandCenterAction.CancelTurn).WaitAsync(HangGuard);
+            await h.StopAsync().WaitAsync(HangGuard);
 
             Assert.False(owner.IsCancellationRequested);
-            Assert.Contains(expectedStatus, h.State.FormatHeaderText(includeModel: false), StringComparison.Ordinal);
+            Assert.Contains(expectedStatus, h.State.StopStatus, StringComparison.Ordinal);
             Assert.Equal(acknowledgement == "completed" ? 0 : 1,
                 handler.Paths.Count(path => path == $"/api/intelligence/work/{workId:D}"));
         }
@@ -981,13 +760,13 @@ public sealed class CommandCenterSessionConcurrencyTests
         {
             await stream.Reading.Task.WaitAsync(HangGuard);
 
-            stop = h.Dispatch(CommandCenterAction.CancelTurn);
+            stop = h.StopAsync();
 
             if (settlesBeforeStream)
             {
                 await stop.WaitAsync(HangGuard);
 
-                Assert.Contains(expectedStatus, h.State.FormatHeaderText(includeModel: false), StringComparison.Ordinal);
+                Assert.Contains(expectedStatus, h.State.StopStatus, StringComparison.Ordinal);
                 Assert.DoesNotContain(workPath, handler.Paths);
             }
             else
@@ -1049,32 +828,9 @@ public sealed class CommandCenterSessionConcurrencyTests
     }
 
     [Theory]
-    [InlineData((int)CommandCenterAction.LoadOlderSessionPage)]
-    [InlineData((int)CommandCenterAction.LoadNewerSessionPage)]
-    [InlineData((int)CommandCenterAction.LoadOlderTranscriptPage)]
-    [InlineData((int)CommandCenterAction.LoadNewerTranscriptPage)]
-    public async Task Paging_while_generating_is_refused_and_releases_the_action_gate(int actionValue)
-    {
-        using Handler handler = new((request, _) => Task.FromResult(DefaultResponse(request)));
-        await using Harness h = new(handler);
-        Assert.True(h.State.TryBeginTurn());
-        await h.Dispatch((CommandCenterAction)actionValue).WaitAsync(HangGuard);
-        Assert.Empty(handler.Paths);
-        Assert.Contains("active turn", h.State.FooterHint, StringComparison.Ordinal);
-        bool ran = false;
-        await h.Host.RunGatedAsync(h.State, h.Ui.Writer, CancellationToken.None, () =>
-        {
-            ran = true;
-            return Task.CompletedTask;
-        }).WaitAsync(HangGuard);
-        Assert.True(ran);
-        h.State.EndTurn();
-    }
-
-    [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Closing_ui_during_a_turn_does_not_fault_submit_or_leak_turn_ownership(bool cancelInvocation)
+    public async Task Completing_or_cancelling_a_pending_stream_releases_turn_ownership(bool cancelInvocation)
     {
         TaskCompletionSource entered = NewSignal();
         TaskCompletionSource release = NewSignal();
@@ -1091,28 +847,12 @@ public sealed class CommandCenterSessionConcurrencyTests
         await using Harness h = new(handler);
         Task turn = h.Submit("finishing during exit");
         await entered.Task.WaitAsync(HangGuard);
-        h.Ui.Writer.TryComplete();
         if (cancelInvocation) h.Cancellation.Cancel();
         release.TrySetResult();
         await turn.WaitAsync(HangGuard);
         Assert.False(h.State.Generating);
         Assert.Null(h.State.TurnCts);
         Assert.DoesNotContain(h.Logger.Entries, static entry => entry.Level >= Microsoft.Extensions.Logging.LogLevel.Error);
-    }
-
-    [Fact]
-    public async Task Duplicate_submit_after_ui_closes_is_still_a_nonthrowing_refusal()
-    {
-        using Handler handler = new((request, _) => Task.FromResult(DefaultResponse(request)));
-        await using Harness h = new(handler);
-        Assert.True(h.State.TryBeginTurn());
-        h.Window.Input.Text = "keep this";
-        h.Ui.Writer.TryComplete();
-        await h.Submit("keep this").WaitAsync(HangGuard);
-        Assert.Empty(handler.Paths);
-        Assert.Equal("keep this", h.Window.Input.Text);
-        Assert.True(h.State.Generating);
-        h.State.EndTurn();
     }
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1148,44 +888,75 @@ public sealed class CommandCenterSessionConcurrencyTests
     private sealed class Harness : IAsyncDisposable
     {
         private readonly ServiceProvider _provider;
-        internal CommandCenterState State { get; } = new(new SessionLogBuffer());
-        internal Channel<CommandCenterUiUpdate> Ui { get; } = Channel.CreateUnbounded<CommandCenterUiUpdate>();
-        internal CancellationTokenSource Cancellation { get; } = new();
-        internal CommandCenterWindow Window { get; } = new();
-        internal IApplication App { get; } = Application.Create().Init("ansi");
-        internal CommandCenterHost Host { get; }
 
-        internal TestCapturingLogger<CommandCenterHost> Logger { get; } = new();
-        internal SessionWorkspaceService Workspace => _provider.GetRequiredService<SessionWorkspaceService>();
+        private readonly CommandCenterWorkControl _control;
+
+        private readonly ChannelWriter<CommandCenterUiUpdate> _updates = Channel.CreateUnbounded<CommandCenterUiUpdate>().Writer;
+
+        internal CommandCenterState State { get; } = new(new SessionLogBuffer());
+
+        internal CancellationTokenSource Cancellation { get; } = new();
+
+        internal TestCapturingLogger<CommandCenterChatRunner> Logger { get; } = new();
+
+        internal CommandCenterWorkMessageDraft? Acknowledged { get; private set; }
 
         internal Harness(Handler handler)
         {
             ServiceCollection services = new();
+
             CliApplicationFactory.ConfigureCliServices(services, new ConfigurationManager());
-            services.RemoveAll<Microsoft.Extensions.Logging.ILogger<CommandCenterHost>>();
-            services.AddSingleton<Microsoft.Extensions.Logging.ILogger<CommandCenterHost>>(Logger);
-            services.RemoveAll<ArcanumApiClient>();
-            services.AddSingleton(new ArcanumApiClient(new Factory(handler), ArcanumApiCredentialLeaseTestFactory.Create("test-key")));
-            services.RemoveAll<ILastSessionStore>();
+
+            ArcanumApiClient client = new(new Factory(handler), ArcanumApiCredentialLeaseTestFactory.Create("test-key"));
+
+            services.AddSingleton(client);
+
+            services.AddSingleton<ILogger<CommandCenterChatRunner>>(Logger);
+
             services.AddSingleton<ILastSessionStore>(new LastSessionStore());
+
             _provider = services.BuildServiceProvider();
-            Host = (CommandCenterHost)_provider.GetRequiredService<ICommandCenterHost>();
-            Window.ApplyAbsoluteLayout(120, 40);
+
+            _control = new(client, _provider.GetRequiredService<IOptionsMonitor<ArcanumSettings>>(), TimeProvider.System, Logger);
         }
 
-        internal Task Dispatch(CommandCenterAction action) => (Task)typeof(CommandCenterHost)
-            .GetMethod("DispatchActionAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(Host, [action, State, Ui.Writer, App, Window, Cancellation, (Action)(() => throw new InvalidOperationException("Unexpected submit."))])!;
-        internal Task Submit(string text) => (Task)typeof(CommandCenterHost)
-            .GetMethod("HandleSubmitAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(Host, [text, State, Ui.Writer, App, Window, Cancellation])!;
-        internal void Pump() => App.TimedEvents!.RunTimers();
+        internal Task StopAsync() =>
+            _control.StopTurnAsync(State, State.CaptureTurnStop()!.Value, _updates, Cancellation.Token);
+
+        internal Task SendAsync(string text) =>
+            _control.SubmitWorkMessageAsync(text, text, State, _updates, status => State.FooterHint = status,
+                (draft, _) => Acknowledged = draft, Cancellation.Token);
+
+        internal async Task Submit(string text)
+        {
+            Assert.True(State.TryBeginTurn());
+
+            CancellationTokenSource owner = CancellationTokenSource.CreateLinkedTokenSource(Cancellation.Token);
+
+            State.TurnCts = owner;
+
+            try
+            {
+                await _provider.GetRequiredService<CommandCenterChatRunner>().RunTurnAsync(text, State, _updates, owner.Token);
+
+                await State.FinishTurnResponse(owner).WaitAsync(owner.Token);
+            }
+            catch (OperationCanceledException) when (owner.IsCancellationRequested)
+            {
+                // A repeated Stop detaches this client before the host's response arrives.
+            }
+            finally
+            {
+                State.EndTurn(owner);
+            }
+        }
+
         public async ValueTask DisposeAsync()
         {
             Cancellation.Cancel();
+
             await _provider.DisposeAsync();
-            Window.Dispose();
-            App.Dispose();
+
             Cancellation.Dispose();
         }
     }
@@ -1215,5 +986,157 @@ public sealed class CommandCenterSessionConcurrencyTests
             Paths.Enqueue(request.RequestUri!.AbsolutePath);
             return respond(request, cancellationToken);
         }
+    }
+}
+
+public sealed partial class CommandCenterInlineChatTests
+{
+    [Fact]
+    public async Task Queued_session_page_keys_advance_one_cursor_at_a_time_and_retrace_each_step()
+    {
+        DateTimeOffset first = DateTimeOffset.UnixEpoch.AddDays(10);
+
+        ConcurrentQueue<DateTimeOffset> cursors = new();
+
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using HostApi api = new()
+        {
+            Intercept = async (request, token) =>
+            {
+                if (request.RequestUri!.AbsolutePath != "/api/sessions")
+                {
+                    return null;
+                }
+
+                DateTimeOffset next = first;
+
+                if (System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["beforeUpdatedAt"] is { } value)
+                {
+                    DateTimeOffset cursor = DateTimeOffset.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+
+                    cursors.Enqueue(cursor);
+
+                    entered.TrySetResult();
+
+                    await release.Task.WaitAsync(token);
+
+                    next = cursor.AddDays(-1);
+                }
+
+                return MenuResult($$"""{"summaries":[],"nextBeforeUpdatedAt":"{{next:O}}","hasMore":true}""");
+            },
+        };
+
+        // Open Sessions, request two older and two newer pages, then dismiss and quit.
+        Terminal terminal = new(12, "\u000f\e[6;5~\e[6;5~\e[5;5~\e[5;5~\u0011\u0011");
+
+        using CancellationTokenSource limit = new(TimeSpan.FromSeconds(10));
+
+        Task<int> launch = LaunchAsync(api, terminal, cancellationToken: limit.Token);
+
+        try
+        {
+            await entered.Task.WaitAsync(limit.Token);
+
+            Assert.Equal(first, Assert.Single(cursors));
+
+            Assert.False(launch.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        Assert.Equal(0, await launch);
+
+        Assert.Equal([first, first.AddDays(-1), first], cursors.ToArray());
+
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact]
+    public async Task Queued_submit_waits_for_resume_then_uses_the_committed_destination()
+    {
+        Guid destination = Guid.NewGuid();
+
+        TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using HostApi api = new()
+        {
+            Intercept = async (request, token) =>
+            {
+                string path = request.RequestUri!.AbsolutePath;
+
+                if (path == $"/api/sessions/{destination:D}")
+                {
+                    entered.TrySetResult();
+
+                    await release.Task.WaitAsync(token);
+
+                    return MenuResult($$"""{"id":"{{destination}}","title":"Destination","status":"Active"}""");
+                }
+
+                if (path == $"/api/sessions/{destination:D}/entries")
+                {
+                    return MenuResult("[]");
+                }
+
+                return path == "/api/sessions" ? MenuResult("""{"summaries":[],"hasMore":false}""") : null;
+            },
+        };
+
+        Terminal terminal = new(12, $"/resume {destination:D}\nmessage for destination\n\u0011");
+
+        using CancellationTokenSource limit = new(TimeSpan.FromSeconds(10));
+
+        Task<int> launch = LaunchAsync(api, terminal, resume: true, cancellationToken: limit.Token);
+
+        try
+        {
+            await entered.Task.WaitAsync(limit.Token);
+
+            Assert.Empty(api.Requests);
+
+            Assert.False(launch.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        Assert.Equal(0, await launch);
+
+        var request = Assert.Single(api.Requests);
+
+        Assert.Equal(destination, request.SessionId);
+
+        Assert.Equal("message for destination", request.Prompt);
+    }
+
+    [Fact]
+    public async Task Session_and_paging_shortcuts_during_generation_leave_the_draft_in_the_composer()
+    {
+        ActiveChat chat = new();
+
+        chat.Event(Token("working"));
+
+        chat.On("Arcanum › working", () => chat.Type("\u000f\e[5;5~\e[6;5~draft"));
+
+        chat.When(t => t.CaretRow == "You › draft" && t.Busy, chat.Finish);
+
+        chat.When(t => !t.Busy && t.CaretRow == "You › draft", () => chat.Type("\u0015"));
+
+        Terminal terminal = await chat.RunAsync();
+
+        Assert.Empty(chat.Controls);
+
+        Assert.DoesNotContain("Older saved entries", terminal.Transcript);
+
+        Assert.DoesNotContain("Newest saved entries", terminal.Transcript);
     }
 }

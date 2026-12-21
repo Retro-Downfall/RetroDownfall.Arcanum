@@ -64,6 +64,11 @@ internal sealed partial class CommandCenterInlineChat
             WriteDestination();
         }
 
+        if (previous != state.SessionId || parsed.Kind is ShellCommandKind.AttachmentsList or ShellCommandKind.AttachmentsRefresh)
+        {
+            attachmentDriftMonitor.RequestRefresh();
+        }
+
         WriteEntries();
 
         if (state.PendingAlternativePrompt is { } prompt)
@@ -101,7 +106,7 @@ internal sealed partial class CommandCenterInlineChat
         }
     }
 
-    private static readonly (string Key, string Action)[] Shortcuts =
+    internal static readonly (string Key, string Action)[] Shortcuts =
     [
         ("Enter", "Send a message or command. Steer active work or answer the Mage."),
         ("Ctrl+J", "Insert a newline."),

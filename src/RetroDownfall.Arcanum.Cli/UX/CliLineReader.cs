@@ -61,6 +61,9 @@ internal interface ICliLineTerminal
     /// <summary>Whether cursor-motion escape sequences reach the terminal.</summary>
     bool SupportsAnsi { get; }
 
+    /// <summary>Cursor movement for interactive chat is independent of the console color policy.</summary>
+    bool SupportsCursorMovement => SupportsAnsi;
+
     /// <summary>Whether a keystroke can be taken without blocking.</summary>
     bool KeyAvailable { get; }
 
@@ -111,6 +114,10 @@ internal sealed class SystemCliLineTerminal : ICliLineTerminal
 
     public int CursorLeft => TryRead(static () => Console.CursorLeft, -1);
 
+    public bool SupportsCursorMovement =>
+        !Console.IsOutputRedirected && !Console.IsInputRedirected
+        && !string.Equals(Environment.GetEnvironmentVariable("TERM"), "dumb", StringComparison.OrdinalIgnoreCase);
+
     public bool SupportsAnsi => TryRead(static () => AnsiConsole.Profile.Capabilities.Ansi, false);
 
     /// <summary>
@@ -128,7 +135,7 @@ internal sealed class SystemCliLineTerminal : ICliLineTerminal
 
         try
         {
-            return new ChatInput(previous, OperatingSystem.IsWindows() && SupportsAnsi ? WindowsTerminalInput.Begin() : null);
+            return new ChatInput(previous, OperatingSystem.IsWindows() ? WindowsTerminalInput.Begin() : null);
         }
         catch
         {

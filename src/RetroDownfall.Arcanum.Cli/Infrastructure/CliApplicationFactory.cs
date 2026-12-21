@@ -208,7 +208,7 @@ internal static class CliApplicationFactory
 
         services.AddTransient<CommandCenterAttachmentDriftMonitor>();
 
-        services.AddTransient<CommandCenterApp>();
+        services.AddSingleton<ICliLineTerminal>(SystemCliLineTerminal.Instance);
 
         services.AddTransient<ICommandCenterHost, CommandCenterHost>();
 

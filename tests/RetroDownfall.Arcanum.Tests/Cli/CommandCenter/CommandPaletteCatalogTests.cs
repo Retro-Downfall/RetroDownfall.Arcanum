@@ -49,7 +49,7 @@ public sealed class CommandPaletteCatalogTests
     }
 
     [Fact]
-    public void Choose_Model_opens_the_model_drop_down_instead_of_running_a_slash_command()
+    public void Choose_Model_opens_the_model_picker()
     {
         CommandPaletteEntry choose = Assert.Single(
             CommandPaletteCatalog.Actions,
@@ -60,7 +60,7 @@ public sealed class CommandPaletteCatalogTests
         Assert.Null(choose.SlashText);
     }
 
-    /// <summary>The rows that drive the window rather than a slash command name the key that does the same.</summary>
+    /// <summary>Interactive actions name their keyboard shortcuts.</summary>
     [Fact]
     public void Interface_actions_say_what_they_do_and_which_key_does_it_too()
     {

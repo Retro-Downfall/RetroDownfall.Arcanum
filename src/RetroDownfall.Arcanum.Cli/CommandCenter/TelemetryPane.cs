@@ -3,23 +3,14 @@ using RetroDownfall.Arcanum.Core.Intelligence;
 namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 
 /// <summary>
-/// Non-focusable telemetry pane displaying the latest provider-call context breakdown.
+/// Formats the latest provider-call context breakdown.
 /// </summary>
 public sealed class TelemetryPane
 {
-    public bool CanFocus => false;
-
-    public object? Width => null;
-
-    public int Height => 10;
-
     public string Text { get; private set; } = "Context telemetry will appear after the first model call.";
 
-    public TelemetryPane() { }
-
     /// <summary>
-    /// Formats one immutable provider-call breakdown. Rendering is a single string replacement so
-    /// token deltas never rebuild the surrounding Terminal.Gui view tree.
+    /// Formats one immutable provider-call breakdown.
     /// </summary>
     public void UpdateContext(ContextTokenBreakdown? breakdown)
     {

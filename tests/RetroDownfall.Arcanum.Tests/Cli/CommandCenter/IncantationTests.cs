@@ -1,6 +1,4 @@
-using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Globalization;
 using RetroDownfall.Arcanum.Cli.CommandCenter;
 using RetroDownfall.Arcanum.Core.Tower;
 
@@ -80,7 +78,7 @@ public sealed class IncantationStoreTests
     [Fact]
     public void Clamping_oversized_json_arguments_keeps_the_safe_summary_keys()
     {
-        // Dropping the bytes must not cost the operator the one thing the pane shows for a heavy
+        // Dropping the bytes must not cost the operator the summary shown for a heavy
         // tool: the safe summary built from the argument object's non-sensitive scalar keys.
         string body = new('z', 900_000);
         IncantationStore store = new();
@@ -95,45 +93,12 @@ public sealed class IncantationStoreTests
         Assert.DoesNotContain("zzzz", joined, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Repeated_refreshes_of_an_unchanged_store_do_not_reformat_every_record()
-    {
-        // Every composer keystroke re-runs the layout pass, which re-copies the Incantations lines.
-        // Without memoization that re-parses each retained payload as JSON on the UI thread. Reference
-        // identity proves reuse directly without depending on machine speed or coverage instrumentation.
-        const int contentWidth = 60;
-
-        IncantationStore store = Fill(new IncantationStore(), 20);
-        ObservableCollection<string> lines = new();
-        List<string?> anchors = new();
-
-        store.CopyDisplayLinesTo(lines, anchors, contentWidth);
-
-        IReadOnlyList<IncantationRecord> records = store.Snapshot();
-        IReadOnlyList<string>[] cachedBlocks = records
-            .Select(record => record.DisplayLines(contentWidth))
-            .ToArray();
-
-        for (int i = 0; i < 20; i++)
-        {
-            store.CopyDisplayLinesTo(lines, anchors, contentWidth);
-        }
-
-        for (int i = 0; i < records.Count; i++)
-        {
-            Assert.Same(cachedBlocks[i], records[i].DisplayLines(contentWidth));
-        }
-    }
-
     /// <summary>
-    /// The chat runner mutates these records on a thread-pool thread for the whole of a streamed turn
-    /// while the Terminal.Gui main loop copies the pane on every layout pass, so formatting outside the
-    /// store gate reads a record mid-mutation: the result text is re-read after its own null check and
-    /// the ward-note list is indexed after its own count. The sibling <c>SessionLogBuffer.CopyLinesTo</c>
-    /// builds its lines inside the gate for exactly this reason.
+    /// A tool call can receive new Ward notes and results while the operator inspects it.
+    /// Readers need a consistent view of those fields during formatting.
     /// </summary>
     [Fact]
-    public async Task Copying_display_lines_while_the_chat_thread_mutates_a_record_does_not_throw()
+    public async Task Inspecting_a_tool_while_the_chat_thread_updates_it_does_not_throw()
     {
         IncantationStore store = new();
         _ = store.UpsertCall("c-race", "execute_command", """{"command":"dotnet --version"}""");
@@ -161,13 +126,13 @@ public sealed class IncantationStoreTests
 
         Task reader = Task.Run(() =>
         {
-            ObservableCollection<string> lines = new();
-            List<string?> anchors = new();
             try
             {
                 while (!writer.IsCompleted)
                 {
-                    store.CopyDisplayLinesTo(lines, anchors, 60);
+                    IncantationRecord record = Assert.Single(store.Snapshot());
+
+                    _ = IncantationFormatter.FormatBlock(record, 60, includeResult: false);
                 }
             }
             catch (Exception ex)
@@ -180,33 +145,6 @@ public sealed class IncantationStoreTests
 
         Assert.Null(writerFailure);
         Assert.Null(readerFailure);
-    }
-
-    [Fact]
-    public void Display_lines_are_memoized_until_the_record_changes()
-    {
-        IncantationRecord record = new("c10", "read_file");
-        record.ApplyCall("read_file", """{"path":"/tmp/a"}""");
-
-        IReadOnlyList<string> first = record.DisplayLines(60);
-        Assert.Same(first, record.DisplayLines(60));
-        Assert.NotSame(first, record.DisplayLines(40));
-
-        record.ApplyResult("ok");
-        Assert.NotSame(first, record.DisplayLines(60));
-    }
-
-    private static IncantationStore Fill(IncantationStore store, int records)
-    {
-        string filler = new('a', 1_500);
-        for (int i = 0; i < records; i++)
-        {
-            string id = "call-" + i.ToString(CultureInfo.InvariantCulture);
-            _ = store.UpsertCall(id, "read_file", $$"""{"path":"/tmp/{{i}}","note":"{{filler}}"}""");
-            _ = store.UpsertResult(id, "read_file", $$"""{"bytes":{{i}},"body":"{{filler}}"}""");
-        }
-
-        return store;
     }
 
     [Fact]
@@ -353,16 +291,39 @@ public sealed class IncantationFormatterTests
         Assert.True(lines.Count <= 3);
         if (lines.Count == 3)
         {
-            Assert.True(ComposerLayout.MeasureCellWidth(lines[2]) <= 20);
+            Assert.True(TerminalCellMetrics.MeasureWidth(lines[2]) <= 20);
         }
     }
 
-    [Fact]
-    public void Separator_is_outside_block()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Tool_inspection_shows_the_latest_ward_note_without_the_result_payload(bool failed)
     {
-        string sep = IncantationFormatter.SeparatorLine(10);
-        Assert.Equal(10, sep.Length);
-        Assert.All(sep, c => Assert.Equal('─', c));
+        IncantationRecord record = new("id", "list_directory");
+
+        record.ApplyCall("list_directory", """{"path":"/test"}""");
+
+        if (failed)
+        {
+            record.ApplyError("sensitive error");
+        }
+        else
+        {
+            record.ApplyResult("sensitive output");
+        }
+
+        record.AppendWardNote("Ward pending");
+
+        record.AppendWardNote("Ward resolved");
+
+        string text = string.Join('\n', IncantationFormatter.FormatBlock(record, 80, includeResult: false));
+
+        Assert.Contains("Ward resolved", text, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("Ward pending", text, StringComparison.Ordinal);
+
+        Assert.DoesNotContain("sensitive", text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -372,7 +333,7 @@ public sealed class IncantationFormatterTests
 
         // "ab" → pad 6 to column 8, "c" → pad 7 to column 16.
         Assert.Equal("ab" + new string(' ', 6) + "c" + new string(' ', 7) + "d", sanitized);
-        Assert.Equal(17, ComposerLayout.MeasureCellWidth(sanitized));
+        Assert.Equal(17, TerminalCellMetrics.MeasureWidth(sanitized));
     }
 
     /// <summary>
@@ -445,96 +406,6 @@ public sealed class IncantationFormatterTests
     }
 }
 
-public sealed class CommandCenterFocusCycleTests
-{
-    [Theory]
-    [InlineData(true, CommandCenterFocusRegion.Composer, true, CommandCenterFocusRegion.Sessions)]
-    [InlineData(true, CommandCenterFocusRegion.Sessions, true, CommandCenterFocusRegion.Transcript)]
-    [InlineData(true, CommandCenterFocusRegion.Transcript, true, CommandCenterFocusRegion.Incantations)]
-    [InlineData(true, CommandCenterFocusRegion.Incantations, true, CommandCenterFocusRegion.Composer)]
-    [InlineData(false, CommandCenterFocusRegion.Composer, true, CommandCenterFocusRegion.Transcript)]
-    [InlineData(false, CommandCenterFocusRegion.Transcript, true, CommandCenterFocusRegion.Incantations)]
-    [InlineData(false, CommandCenterFocusRegion.Incantations, true, CommandCenterFocusRegion.Composer)]
-    internal void Next_cycles_expected(
-        bool sidebar,
-        CommandCenterFocusRegion current,
-        bool forward,
-        CommandCenterFocusRegion expected)
-    {
-        Assert.Equal(
-            expected,
-            CommandCenterFocusCycle.Next(current, forward, sidebar, modelSelectorVisible: false));
-    }
-
-    /// <summary>
-    /// The model drop-down is a real focus region, so Tab has to reach it — otherwise it is a mouse
-    /// affordance in a keyboard-only surface.
-    /// </summary>
-    [Theory]
-    [InlineData(true, CommandCenterFocusRegion.Incantations, true, CommandCenterFocusRegion.Model)]
-    [InlineData(true, CommandCenterFocusRegion.Model, true, CommandCenterFocusRegion.Composer)]
-    [InlineData(true, CommandCenterFocusRegion.Composer, false, CommandCenterFocusRegion.Model)]
-    [InlineData(false, CommandCenterFocusRegion.Incantations, true, CommandCenterFocusRegion.Model)]
-    internal void Next_includes_the_model_selector_when_it_is_on_screen(
-        bool sidebar,
-        CommandCenterFocusRegion current,
-        bool forward,
-        CommandCenterFocusRegion expected)
-    {
-        Assert.Equal(
-            expected,
-            CommandCenterFocusCycle.Next(current, forward, sidebar, modelSelectorVisible: true));
-    }
-
-    /// <summary>
-    /// Below the width threshold the drop-down is not rendered, and Tab must not strand focus on a
-    /// control the operator cannot see.
-    /// </summary>
-    [Fact]
-    internal void Next_skips_the_model_selector_when_the_viewport_is_too_narrow()
-    {
-        Assert.Equal(
-            CommandCenterFocusRegion.Composer,
-            CommandCenterFocusCycle.Next(
-                CommandCenterFocusRegion.Incantations,
-                forward: true,
-                sidebarVisible: false,
-                modelSelectorVisible: false));
-    }
-
-    /// <summary>A region that just went off screen restarts the cycle rather than trapping focus.</summary>
-    [Fact]
-    internal void A_hidden_model_region_falls_back_to_the_start_of_the_cycle()
-    {
-        Assert.Equal(
-            CommandCenterFocusRegion.Composer,
-            CommandCenterFocusCycle.Next(
-                CommandCenterFocusRegion.Model,
-                forward: true,
-                sidebarVisible: true,
-                modelSelectorVisible: false));
-    }
-
-    [Fact]
-    public void Overlay_current_starts_cycle()
-    {
-        Assert.Equal(
-            CommandCenterFocusRegion.Composer,
-            CommandCenterFocusCycle.Next(
-                CommandCenterFocusRegion.Overlay,
-                forward: true,
-                sidebarVisible: true,
-                modelSelectorVisible: false));
-        Assert.Equal(
-            CommandCenterFocusRegion.Incantations,
-            CommandCenterFocusCycle.Next(
-                CommandCenterFocusRegion.Overlay,
-                forward: false,
-                sidebarVisible: false,
-                modelSelectorVisible: false));
-    }
-}
-
 public sealed class ThinkingSpinnerTests
 {
     [Fact]
@@ -543,41 +414,5 @@ public sealed class ThinkingSpinnerTests
         Assert.Equal(ThinkingSpinner.Frames[0], ThinkingSpinner.Frame(0));
         Assert.Equal(ThinkingSpinner.Frames[0], ThinkingSpinner.Frame(ThinkingSpinner.Frames.Length));
         Assert.StartsWith("Thinking ", ThinkingSpinner.Format(3), StringComparison.Ordinal);
-    }
-}
-
-public sealed class SessionLogBufferTranscriptSplitTests
-{
-    [Fact]
-    public void CopyLinesTo_excludes_Tool_entries()
-    {
-        SessionLogBuffer log = new();
-        _ = log.Append(SessionLogEntryKind.User, "hi");
-        _ = log.Append(SessionLogEntryKind.Tool, "should not appear");
-        _ = log.Append(SessionLogEntryKind.Assistant, "yo");
-
-        System.Collections.ObjectModel.ObservableCollection<string> lines = new();
-        log.CopyLinesTo(lines, wrapWidth: 80);
-        Assert.DoesNotContain(lines, static l => l.Contains("should not appear", StringComparison.Ordinal));
-        Assert.Contains(lines, static l => l.Contains("hi", StringComparison.Ordinal));
-    }
-}
-
-public sealed class ComposerLayoutMinBodyTests
-{
-    [Fact]
-    public void MinBodyHeight_is_six()
-    {
-        Assert.Equal(6, ComposerLayout.MinBodyHeight);
-        Assert.Equal(3, ComposerLayout.MinTranscriptHeight);
-        Assert.Equal(3, ComposerLayout.MinIncantationsHeight);
-    }
-
-    [Fact]
-    public void EffectiveMax_shrinks_for_taller_min_body_at_floor()
-    {
-        // 80x12 floor: header~3, footer 1, min body 6, border 2 → little room for composer
-        int max = ComposerLayout.EffectiveMaxContentRows(12, headerHeight: 3, footerHeight: 1);
-        Assert.Equal(ComposerLayout.MinContentRows, max);
     }
 }

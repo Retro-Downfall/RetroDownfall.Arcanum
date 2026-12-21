@@ -45,7 +45,7 @@ internal sealed class CommandCenterTermination : IDisposable
     public CommandCenterTermination()
         : this(
             CliApplicationFactory.ProcessTerminationGrace,
-            static code => EndProcess(code, CommandCenterApp.RestoreTerminalModes, Environment.Exit),
+            static code => EndProcess(code, static () => Console.Write("\e[?2004l\e[0m"), Environment.Exit),
             registerSignals: true)
     {
     }
@@ -78,8 +78,7 @@ internal sealed class CommandCenterTermination : IDisposable
 
     /// <summary>
     /// The backstop's exit. It skips the host's cleanup, which is the point of a backstop, so it restores
-    /// the terminal itself first: a hung interface would otherwise leave the shell with mouse reporting on
-    /// and the alternate screen up.
+    /// the terminal itself first so a hung chat cannot leave bracketed paste or a color active.
     /// </summary>
     /// <remarks>
     /// The backstop is for a host that has hung, and the restore is a write to the terminal, which can hang

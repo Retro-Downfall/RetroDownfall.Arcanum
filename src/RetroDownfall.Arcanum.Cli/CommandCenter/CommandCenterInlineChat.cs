@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Threading.Channels;
 using Microsoft.Extensions.Options;
@@ -10,7 +11,7 @@ namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 
 /// <summary>
 /// Owns only the current prompt. Previously emitted lines belong to the terminal.
-/// The host owns startup, Session restore and shutdown for both presentation paths.
+/// The host owns startup, Session restore and shutdown.
 /// </summary>
 internal sealed partial class CommandCenterInlineChat(
     ICliLineTerminal terminal,
@@ -21,7 +22,8 @@ internal sealed partial class CommandCenterInlineChat(
     SessionWorkspaceService sessionWorkspace,
     CommandCenterWorkControl control,
     CommandCenterHumanPromptCoordinator human,
-    ArcanumApiClient apiClient) : ICommandCenterTurnOutput
+    ArcanumApiClient apiClient,
+    CommandCenterAttachmentDriftMonitor attachmentDriftMonitor) : ICommandCenterTurnOutput
 {
     // SGR 39 follows the terminal's configured foreground when it cannot report a
     // reliable background. Do not send a color query that could race the first keystroke.
@@ -40,10 +42,12 @@ internal sealed partial class CommandCenterInlineChat(
 
     private readonly Palette _colors = Palette.For(terminal.BackgroundColor);
 
+    private readonly ConcurrentQueue<((Guid? SessionId, long Revision) Binding, string Text)> _attachmentNotices = new();
+
     private const string Prompt = "You › ";
 
-    // Only the full-screen UI needs refresh notifications. Inline writes happen on the
-    // runner's serialized event path, independent of this bounded compatibility channel.
+    // Refresh requests may coalesce. The editor polls the latest state, while the
+    // runner delivers transcript text directly and in order.
     private readonly ChannelWriter<CommandCenterUiUpdate> _updates =
         Channel.CreateBounded<CommandCenterUiUpdate>(new BoundedChannelOptions(1)
         {
@@ -77,6 +81,8 @@ internal sealed partial class CommandCenterInlineChat(
 
     private async Task<int> RunLoopAsync(CancellationToken cancellationToken)
     {
+        using IDisposable? inputMode = terminal.BeginVirtualTerminalInput();
+
         foreach (string row in CommandCenterBrandBanner.Lines)
         {
             WriteLine(Paint(row, _colors.Text));
@@ -99,27 +105,22 @@ internal sealed partial class CommandCenterInlineChat(
         // On Unix the first Console.KeyAvailable poll puts the TTY into intercepted
         // input mode. Do that before advertising readiness or an immediate paste can
         // echo once in the line discipline and once in the editor. No key is consumed.
-        using IDisposable? inputMode = terminal.BeginVirtualTerminalInput();
-
         _ = terminal.KeyAvailable;
 
         _shutdown = cancellationToken;
 
-        if (terminal.SupportsAnsi)
-        {
-            terminal.Write("\e[?2004h");
-        }
-
         try
         {
+            terminal.Write("\e[?2004h");
+
+            attachmentDriftMonitor.Start(state, _updates, cancellationToken,
+                (binding, text) => _attachmentNotices.Enqueue((binding, text)));
+
             return await ReadTurnsAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            if (terminal.SupportsAnsi)
-            {
-                terminal.Write("\e[?2004l");
-            }
+            terminal.Write("\e[?2004l");
         }
     }
 
@@ -230,8 +231,7 @@ internal sealed partial class CommandCenterInlineChat(
     {
         foreach (SessionLogEntry entry in state.Log.Snapshot())
         {
-            if (entry.Kind == SessionLogEntryKind.Reasoning || string.IsNullOrEmpty(entry.Text)
-                || (entry.Kind == SessionLogEntryKind.Status && entry.Text == string.Join('\n', CommandCenterWelcome.Lines)))
+            if (entry.Kind == SessionLogEntryKind.Reasoning || string.IsNullOrEmpty(entry.Text))
             {
                 continue;
             }
@@ -258,7 +258,7 @@ internal sealed partial class CommandCenterInlineChat(
     }
 
     private string Paint(string text, string foreground) =>
-        state.MonochromeTheme || !terminal.SupportsAnsi ? text : $"\e[{foreground}m{text}\e[0m";
+        state.MonochromeTheme ? text : $"\e[{foreground}m{text}\e[0m";
 
     private void WriteLine(string text)
     {

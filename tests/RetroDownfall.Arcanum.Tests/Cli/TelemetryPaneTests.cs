@@ -11,13 +11,6 @@ namespace RetroDownfall.Arcanum.Cli.Tests;
 public class TelemetryPaneTests
 {
     [Fact]
-    public void Pane_IsNonFocusable()
-    {
-        TelemetryPane pane = new();
-        Assert.False(pane.CanFocus);
-    }
-
-    [Fact]
     public void Pane_RendersRequiredContextSourcesAndProviderBilledTotal()
     {
         TelemetryPane pane = new();
@@ -67,7 +60,7 @@ public class TelemetryPaneTests
     }
 
     [Fact]
-    public void State_ReportsBackgroundAttachmentIndexingInFooter()
+    public void State_ReportsBackgroundAttachmentIndexing()
     {
         CommandCenterState state = new(new SessionLogBuffer())
         {
@@ -81,7 +74,7 @@ public class TelemetryPaneTests
 
         Assert.StartsWith(
             "Indexing attachments: 2 pending · 1 failed",
-            state.FooterHints,
+            state.AttachmentIndexingStatusText,
             StringComparison.Ordinal);
 
         state.SessionAttachments =
@@ -92,7 +85,7 @@ public class TelemetryPaneTests
 
         Assert.StartsWith(
             "Attachment indexing complete: 2 indexed",
-            state.FooterHints,
+            state.AttachmentIndexingStatusText,
             StringComparison.Ordinal);
 
         state.SessionAttachments =
@@ -102,33 +95,8 @@ public class TelemetryPaneTests
 
         Assert.StartsWith(
             "Attachment indexing failed: 1",
-            state.FooterHints,
+            state.AttachmentIndexingStatusText,
             StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Window_ShowsAndHidesContextTelemetryPane()
-    {
-        CommandCenterState state = new(new SessionLogBuffer())
-        {
-            LastContextBreakdown = Breakdown(),
-        };
-
-        CommandCenterWindow window = new();
-
-        window.ApplyAbsoluteLayout(120, 40);
-
-        window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshSidebar);
-
-        Assert.True(window.ContextTelemetryFrame.Visible);
-
-        Assert.Contains("Chat history", window.ContextTelemetryBody.Text.ToString(), StringComparison.Ordinal);
-
-        state.ShowTelemetryPane = false;
-
-        window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshSidebar);
-
-        Assert.False(window.ContextTelemetryFrame.Visible);
     }
 
     private static ContextTokenBreakdown Breakdown(

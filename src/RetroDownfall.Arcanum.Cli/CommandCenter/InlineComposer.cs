@@ -215,7 +215,7 @@ internal sealed class InlineComposer
                 _paste = new StringBuilder();
 
                 return true;
-            case "\e\r" or "\e\n" or "\e[13;2u" or "\e[13;3u" or "\e[13;5u":
+            case "\e\r" or "\e\n" or "\e[13;2u" or "\e[13;3u" or "\e[13;5u" or "\e[106;5u":
                 Insert("\n");
 
                 return true;

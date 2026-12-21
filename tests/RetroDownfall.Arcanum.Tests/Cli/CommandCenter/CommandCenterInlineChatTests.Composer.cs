@@ -20,7 +20,7 @@ public sealed partial class CommandCenterInlineChatTests
     {
         using HostApi api = new();
 
-        Terminal terminal = new(12, "/exit\n") { Width = 32 };
+        Terminal terminal = new(12, "/exit\n") { ResizeOnLaunch = 32 };
 
         Assert.Equal(0, await LaunchAsync(api, terminal, model: "other-model"));
 

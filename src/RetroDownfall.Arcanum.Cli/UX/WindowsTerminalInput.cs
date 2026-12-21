@@ -9,32 +9,43 @@ internal sealed class WindowsTerminalInput : IDisposable
 {
     private const uint EnableVirtualTerminalInput = 0x0200;
 
-    private readonly nint _input;
+    private const uint EnableVirtualTerminalProcessing = 0x0004;
 
-    private readonly uint _previous;
+    private readonly nint _input = GetStdHandle(-10);
 
-    private WindowsTerminalInput(nint input, uint previous)
+    private readonly nint _output = GetStdHandle(-11);
+
+    private readonly uint _previousInput;
+
+    private readonly uint _previousOutput;
+
+    private WindowsTerminalInput()
     {
-        _input = input;
-
-        _previous = previous;
-    }
-
-    public static WindowsTerminalInput? Begin()
-    {
-        nint input = GetStdHandle(-10);
-
-        if (GetConsoleMode(input, out uint mode) == 0 || (mode & EnableVirtualTerminalInput) != 0)
+        // Monochrome disables Spectre's ANSI writer, but the inline composer still
+        // needs cursor motion. Restore the console's original modes on every exit.
+        if (GetConsoleMode(_input, out _previousInput) == 0
+            || GetConsoleMode(_output, out _previousOutput) == 0
+            || SetConsoleMode(_output, _previousOutput | EnableVirtualTerminalProcessing) == 0)
         {
-            return null;
+            throw new IOException("The Windows console does not support ANSI cursor movement.");
         }
 
-        return SetConsoleMode(input, mode | EnableVirtualTerminalInput) != 0
-            ? new WindowsTerminalInput(input, mode)
-            : null;
+        if (SetConsoleMode(_input, _previousInput | EnableVirtualTerminalInput) == 0)
+        {
+            _ = SetConsoleMode(_output, _previousOutput);
+
+            throw new IOException("The Windows console does not support virtual terminal input.");
+        }
     }
 
-    public void Dispose() => _ = SetConsoleMode(_input, _previous);
+    public static WindowsTerminalInput Begin() => new();
+
+    public void Dispose()
+    {
+        _ = SetConsoleMode(_input, _previousInput);
+
+        _ = SetConsoleMode(_output, _previousOutput);
+    }
 
     [DllImport("kernel32.dll")]
     private static extern nint GetStdHandle(int handle);

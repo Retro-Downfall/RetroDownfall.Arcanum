@@ -132,11 +132,11 @@ public sealed class CommandCenterStateTests
     }
 
     /// <summary>
-    /// A session title is text the host stores from a conversation, so it reaches the sidebar and the
-    /// session picker as attacker-influenced text and must not carry anything a terminal would act on.
+    /// A session title is text the host stores from a conversation, so it reaches the session
+    /// picker as attacker-influenced text and must not carry anything a terminal would act on.
     /// </summary>
     [Fact]
-    public void A_session_title_from_the_host_is_stripped_before_it_becomes_a_sidebar_row()
+    public void A_session_title_from_the_host_is_stripped_before_it_becomes_a_picker_row()
     {
         SessionSummaryDto summary = new(
             Guid.NewGuid(),
@@ -171,7 +171,7 @@ public sealed class CommandCenterStateTests
     }
 
     [Fact]
-    public void Session_metadata_from_the_host_is_stripped_before_it_reaches_the_header()
+    public void Session_metadata_from_the_host_is_stripped_before_display()
     {
         CommandCenterState state = new(new SessionLogBuffer());
 
@@ -183,7 +183,5 @@ public sealed class CommandCenterStateTests
 
         Assert.Equal("Trip plan", state.SessionTitle);
         Assert.Equal("Active", state.SessionStatus);
-        Assert.DoesNotContain('\u001b', state.HeaderText);
-        Assert.DoesNotContain('\u0007', state.HeaderText);
     }
 }

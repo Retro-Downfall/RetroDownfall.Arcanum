@@ -9,7 +9,6 @@ namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 /// (<see cref="WithTrailingFlushAsync"/>). A newline does not bypass the cadence: every flush copies
 /// the whole answer and re-wraps its entry, so flushing per line made a line-heavy answer cost one
 /// rebuild per line.
-/// Never mutates Terminal.Gui controls — only writes to a UI channel.
 /// </summary>
 internal sealed class StreamingUiCoalescer : IAsyncDisposable
 {

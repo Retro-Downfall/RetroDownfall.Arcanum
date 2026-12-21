@@ -28,9 +28,8 @@ namespace RetroDownfall.Arcanum.Tests.Cli.CommandCenter;
 
 /// <summary>
 /// What <c>/model</c> does end to end through the dispatcher, against a host that answers
-/// <c>GET /api/providers</c> and <c>GET /api/models</c>. A refused name must leave the session model
-/// exactly as it was: the header label and the drop-down's marker both read it, so a name that was
-/// stored and then failed the next turn showed as the current model until then.
+/// <c>GET /api/providers</c> and <c>GET /api/models</c>. A refused name must leave the
+/// session model unchanged so the picker still marks the model in use.
 /// </summary>
 public sealed class CommandCenterModelSelectionDispatchTests
 {
@@ -234,7 +233,7 @@ public sealed class CommandCenterModelSelectionDispatchTests
                     "Models (● this session):",
                     "● ornith1.5:35b (Ollama)",
                     "  gemma4:e4b (Ollama)",
-                    "Choose with /model <name>, or Shift+Tab to the model control and press Enter.",
+                    "Use /model to choose a model.",
                 ]),
             listing);
 

@@ -95,7 +95,7 @@ public sealed class CommandCenterHardModalArbiterTests
     /// Promotion dequeues an entry and marks it active under the gate, then invokes its show callback
     /// outside it. A prompt whose owner completes in that gap must be able to decline the slot it
     /// inherited, otherwise <c>_active</c> stays set with no visible modal and blocks every later
-    /// prompt and auxiliary overlay.
+    /// prompt.
     /// </summary>
     [Fact]
     public void A_modal_promoted_after_its_owner_resolved_releases_the_slot()

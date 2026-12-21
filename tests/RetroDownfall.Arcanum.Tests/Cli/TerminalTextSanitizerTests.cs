@@ -14,7 +14,7 @@ public sealed class TerminalTextSanitizerTests
     }
 
     /// <summary>
-    /// A single-line sink (a sidebar row, a header, a prompt) cannot take a line break, so a line is the
+    /// A single-line sink (a menu row, a header, a prompt) cannot take a line break, so a line is the
     /// block rules plus newlines flattened to spaces.
     /// </summary>
     [Theory]
@@ -138,8 +138,6 @@ public sealed class TerminalTextSanitizerTests
     [InlineData("\uFE0F\tX", "\uFE0F", 0)]
     public void Tabs_count_complete_final_visible_graphemes_after_controls_are_filtered(string input, string visible, int columns)
     {
-        Assert.Equal(columns, Terminal.Gui.Text.StringExtensions.GetColumns(visible));
-
         string expected = visible + new string(' ', TerminalCellMetrics.TabStop - columns) + "X";
 
         Assert.Equal(expected, TerminalTextSanitizer.SanitizeBlock(input));

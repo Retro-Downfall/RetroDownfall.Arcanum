@@ -482,7 +482,7 @@ internal static partial class HostedGrimoireProducerInventory
                         return canonical.ToMetadataReference();
                     }
 
-                    return CreateProductionMetadataReference(file);
+                    return MetadataReference.CreateFromFile(file);
                 })
                 .ToArray();
 
@@ -27169,7 +27169,6 @@ internal static partial class HostedGrimoireProducerInventory
                 || IsReviewedPrimitiveQueueMember(method, node, model, context)
                 || IsReviewedClosedScalarLog(method, node, model)
                 || IsReviewedInvariantScalarInterpolation(method, node, model)
-                || IsReviewedRuneColumnCalculation(method)
                 || IsReviewedSystemClockElapsed(method, node, model, context)
                 || IsReviewedInvariantDateTimeParser(method, node, model)
                 || IsReviewedDefaultProviderUInt32Format(method, node, model)

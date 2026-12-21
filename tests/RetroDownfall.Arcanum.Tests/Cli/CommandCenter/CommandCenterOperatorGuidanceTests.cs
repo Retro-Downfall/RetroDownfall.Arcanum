@@ -31,23 +31,11 @@ public sealed class CommandCenterOperatorGuidanceTests
         }
     }
 
-    [Fact]
-    public void Host_diagnostics_name_a_live_direct_command()
+    [Theory]
+    [MemberData(nameof(HostDiagnostics))]
+    public void Host_diagnostics_name_a_live_direct_command(string message)
     {
-        Assert.Contains(
-            "arcanum run",
-            CommandCenterHost.DescribeTerminalTooSmall(70, 20),
-            StringComparison.Ordinal);
-
-        Assert.Contains(
-            "arcanum run",
-            CommandCenterHost.StartFailureMessage,
-            StringComparison.Ordinal);
-
-        Assert.Contains(
-            "arcanum run",
-            CommandCenterHost.RuntimeFailureMessage,
-            StringComparison.Ordinal);
+        Assert.Contains("arcanum run", message, StringComparison.Ordinal);
     }
 
     /// <summary>The size gate must still lead with the remedy that actually applies.</summary>
@@ -58,67 +46,9 @@ public sealed class CommandCenterOperatorGuidanceTests
 
         Assert.Contains("70x20", message, StringComparison.Ordinal);
 
-        Assert.Contains(
-            $"{CommandCenterApp.MinCols}x{CommandCenterApp.MinRows}",
-            message,
-            StringComparison.Ordinal);
+        Assert.Contains("80x12", message, StringComparison.Ordinal);
 
         Assert.Contains("Resize the terminal", message, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The F1 overlay's slash summary is the operator's in-app command list, so every spelling it
-    /// prints has to survive the parser rather than dead-ending on a removed form.
-    /// </summary>
-    [Fact]
-    public void The_F1_slash_summary_lists_only_spellings_the_parser_accepts()
-    {
-        AssertEveryDocumentedFormParses(CommandCenterHost.HelpOverlaySlashSummary);
-    }
-
-    /// <summary>
-    /// Every surface that teaches the composer and ask_human keys: F1, <c>/keys</c>, the ask_human
-    /// hint lines and footer, and the focused composer's title.
-    /// </summary>
-    public static TheoryData<string> KeyGuidance =>
-    [
-        string.Join('\n', CommandCenterHost.HelpOverlayLines),
-        ShellCommandDispatcher.BuildKeysHelp(),
-        string.Join('\n', HumanPromptOverlayContent.HintLines),
-        CommandCenterGuidance.HumanPromptFooter,
-        CommandCenterGuidance.ComposerFocusedTitle,
-    ];
-
-    /// <summary>
-    /// Enter sends and Ctrl+J inserts a line break. Guidance still teaching Ctrl+Enter to send or Enter
-    /// for a new line sends the operator to the chord that, in Terminal.app, iTerm2's defaults, tmux and
-    /// xterm.js, arrives as the same CR as Enter.
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(KeyGuidance))]
-    public void Key_guidance_never_teaches_Ctrl_Enter_to_send_or_Enter_for_a_new_line(string guidance)
-    {
-        foreach (string retired in new[] { "Ctrl+Enter send", "Ctrl+Enter Send", "Enter newline", "Enter Newline" })
-        {
-            Assert.DoesNotContain(retired, guidance, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>Ctrl+J is a line feed in every terminal, so it is the newline key every surface names.</summary>
-    [Theory]
-    [MemberData(nameof(KeyGuidance))]
-    public void Key_guidance_names_Ctrl_J_for_a_new_line(string guidance)
-    {
-        Assert.Contains("Ctrl+J", guidance, StringComparison.Ordinal);
-    }
-
-    /// <summary>The way out stays the last thing <c>/keys</c> says, where an operator looking for it ends up.</summary>
-    [Fact]
-    public void The_keys_help_ends_with_the_exit_row()
-    {
-        string last = ShellCommandDispatcher.BuildKeysHelp().Split(System.Environment.NewLine)[^1];
-
-        Assert.StartsWith("  /exit", last, StringComparison.Ordinal);
     }
 
     [Fact]

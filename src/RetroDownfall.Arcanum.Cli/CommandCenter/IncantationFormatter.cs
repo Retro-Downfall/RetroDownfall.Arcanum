@@ -120,12 +120,6 @@ internal static partial class IncantationFormatter
         return name;
     }
 
-    public static string SeparatorLine(int contentWidth)
-    {
-        int w = Math.Max(1, contentWidth);
-        return new string('─', w);
-    }
-
     public static IReadOnlyList<string> FormatBlock(IncantationRecord record, int contentWidth, bool includeResult = true)
     {
         ArgumentNullException.ThrowIfNull(record);
@@ -255,7 +249,7 @@ internal static partial class IncantationFormatter
     internal static string FitEllipsis(string line, int width)
     {
         string sanitized = Sanitize(line);
-        int ellipsisWidth = ComposerLayout.MeasureCellWidth(Ellipsis);
+        int ellipsisWidth = TerminalCellMetrics.MeasureWidth(Ellipsis);
         int budget = Math.Max(0, width - ellipsisWidth);
         if (budget <= 0)
         {
@@ -293,13 +287,13 @@ internal static partial class IncantationFormatter
         int col = 0;
         foreach (string g in graphemes)
         {
-            int gw = ComposerLayout.MeasureGraphemeCellWidth(g, col);
+            int gw = TerminalCellMetrics.MeasureGraphemeWidth(g, col);
             if (col > 0 && col + gw > w)
             {
                 yield return line.ToString();
                 line.Clear();
                 col = 0;
-                gw = ComposerLayout.MeasureGraphemeCellWidth(g, 0);
+                gw = TerminalCellMetrics.MeasureGraphemeWidth(g, 0);
             }
 
             if (gw > w && line.Length == 0)
@@ -330,7 +324,7 @@ internal static partial class IncantationFormatter
         while (enumerator.MoveNext())
         {
             string g = enumerator.GetTextElement();
-            int gw = ComposerLayout.MeasureGraphemeCellWidth(g, col);
+            int gw = TerminalCellMetrics.MeasureGraphemeWidth(g, col);
             if (col + gw > maxCells)
             {
                 break;

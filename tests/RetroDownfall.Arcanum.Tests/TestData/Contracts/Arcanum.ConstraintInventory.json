@@ -743,8 +743,7 @@
         "src/RetroDownfall.Arcanum.Cli/UX/CliStreamDiagnostic.cs",
         "src/RetroDownfall.Arcanum.Cli/UX/McpReadoutPanel.cs#MaxServerRows",
         "src/RetroDownfall.Arcanum.Cli/UX/ToolDiagnosticLine.cs#MaxPreviewLength",
-        "src/RetroDownfall.Arcanum.Cli/CommandCenter/ComposerLayout.cs#MaxContentRows",
-        "src/RetroDownfall.Arcanum.Cli/CommandCenter/OverlayLayout.cs#MaxWrappedPreviewRows",
+        "src/RetroDownfall.Arcanum.Cli/CommandCenter/CommandCenterInlineChat.Composer.cs#MaxContentRows",
         "src/RetroDownfall.Arcanum.Cli/CommandCenter/IncantationFormatter.cs#MaxContentLines",
         "src/RetroDownfall.Arcanum.Cli/CommandCenter/SessionLogBuffer.cs#DefaultMaxEntries+DefaultMaxCommandChars+DefaultMaxToolChars+DefaultMaxAssistantChars+DefaultMaxReasoningChars",
         "src/RetroDownfall.Arcanum.Cli/CommandCenter/IncantationStore.cs#DefaultMaxEntries",
@@ -753,13 +752,13 @@
       ],
       "coveredSymbols": [
         "ChatLayoutRenderer.MaxLiveDiagnosticLines+McpReadoutPanel.MaxServerRows+ToolDiagnosticLine.MaxPreviewLength",
-        "ComposerLayout.MaxContentRows+OverlayLayout.MaxWrappedPreviewRows+IncantationFormatter.MaxContentLines",
+        "CommandCenterInlineChat.MaxContentRows+IncantationFormatter.MaxContentLines",
         "SessionLogBuffer.previewBounds+IncantationStore.DefaultMaxEntries+CliStreamContent.DefaultMaxReasoningChars",
         "ConfigurationPresetPlanner.MaxDiagnosticSamples"
       ],
       "symbolValues": {
         "ChatLayoutRenderer.MaxLiveDiagnosticLines+McpReadoutPanel.MaxServerRows+ToolDiagnosticLine.MaxPreviewLength": "Former 6-line ChatLayoutRenderer projection removed; retained 10 MCP server rows and 80-character tool preview",
-        "ComposerLayout.MaxContentRows+OverlayLayout.MaxWrappedPreviewRows+IncantationFormatter.MaxContentLines": "10 composer rows, 4 wrapped overlay preview rows, and 3 incantation content lines",
+        "CommandCenterInlineChat.MaxContentRows+IncantationFormatter.MaxContentLines": "10 composer rows and 3 incantation content lines",
         "SessionLogBuffer.previewBounds+IncantationStore.DefaultMaxEntries+CliStreamContent.DefaultMaxReasoningChars": "1,000 Command Center log entries; 16,384 command, 4,096 tool, 200,000 assistant, and 65,536 reasoning characters per local preview; 500 incantation cache entries; 65,536 characters of ephemeral streaming reasoning",
         "ConfigurationPresetPlanner.MaxDiagnosticSamples": "5 representative validation details"
       },
@@ -774,7 +773,7 @@
       "replacementOrContinuation": "Open the owning detail/log/configuration surface for complete state; these values bound only the live preview.",
       "tests": [
         "CliStreamDiagnosticTests",
-        "ComposerLayoutTests",
+        "CommandCenterInlineChatTests",
         "IncantationFormatterTests.Cap_excludes_separator_and_ellipsis_fits_line_three",
         "SessionLogBufferTests",
         "CommandCenterReasoningTests",
@@ -1497,7 +1496,7 @@
       },
       "currentValue": "Current 40-session or 200-entry view only, with exact older/newer cursor/offset navigation and no durable-history total",
       "owner": "physical-resource",
-      "enforcementPoint": "SessionWorkspaceService page loading and CommandCenter Ctrl+Page navigation",
+      "enforcementPoint": "SessionWorkspaceService page loading and inline Session navigation",
       "userVisibleBehavior": "Ctrl+PgDn/PgUp navigates older/newer session pages and Ctrl+PgUp/PgDn navigates transcript pages; no-progress/missing checkpoints fail actionably.",
       "originalRationale": "The prior in-memory totals kept the terminal responsive but silently made older sessions/transcript entries unreachable.",
       "threatOrFailureModel": "Only the active page should occupy UI widgets; exact server cursors/offsets, cancellation, and repeated-cursor checks preserve complete navigation.",
@@ -1507,7 +1506,7 @@
       "tests": [
         "SessionWorkspaceServiceTests",
         "CommandCenterHostTests",
-        "CommandCenterKeymapTests"
+        "CommandCenterInlineChatTests"
       ],
       "id": "workflow.command-center-session-transcript-pages",
       "subsystem": "Command Center"

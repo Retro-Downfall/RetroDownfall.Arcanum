@@ -75,8 +75,21 @@ internal sealed class CommandCenterAttachmentDriftMonitor(
         _timeProvider = timeProvider;
     }
 
-    public void Start(CommandCenterState state, ChannelWriter<CommandCenterUiUpdate> uiUpdates, CancellationToken cancellationToken)
+    public void Start(CommandCenterState state, ChannelWriter<CommandCenterUiUpdate> uiUpdates,
+        CancellationToken cancellationToken, Action<(Guid? SessionId, long Revision), string>? notify = null)
     {
+        void Publish((Guid? SessionId, long Revision) binding, string message)
+        {
+            if (notify is null)
+            {
+                state.Log.Append(SessionLogEntryKind.Status, message);
+            }
+            else
+            {
+                notify(binding, message);
+            }
+        }
+
         ArgumentNullException.ThrowIfNull(state);
 
         ArgumentNullException.ThrowIfNull(uiUpdates);
@@ -98,7 +111,7 @@ internal sealed class CommandCenterAttachmentDriftMonitor(
 
             // Explicit refresh and indexing polling do not depend on an optional filesystem watcher.
             // Capture the token before scheduling so immediate disposal cannot invalidate its source.
-            _pump = Task.Run(() => PumpAsync(state, uiUpdates, lifetime));
+            _pump = Task.Run(() => PumpAsync(state, uiUpdates, lifetime, Publish));
 
             string? unavailable = null;
 
@@ -148,7 +161,7 @@ internal sealed class CommandCenterAttachmentDriftMonitor(
 
                 logger.LogWarning("Automatic attachment drift notifications unavailable ({Reason}). Use /attachments to recheck; restore workspace access and restart Command Center to retry notifications. Explicit attachment refresh and pending indexing checks continue.", unavailable);
 
-                state.Log.Append(SessionLogEntryKind.Status, "Automatic attachment drift notifications unavailable. Use /attachments to recheck; restore workspace access and restart Command Center to retry notifications. Explicit attachment refresh and pending indexing checks continue.");
+                Publish(state.AttachmentBinding, "Automatic attachment drift notifications unavailable. Use /attachments to recheck; restore workspace access and restart Command Center to retry notifications. Explicit attachment refresh and pending indexing checks continue.");
 
                 _ = uiUpdates.TryWrite(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshLog));
             }
@@ -195,7 +208,8 @@ internal sealed class CommandCenterAttachmentDriftMonitor(
         return notices;
     }
 
-    private async Task PumpAsync(CommandCenterState state, ChannelWriter<CommandCenterUiUpdate> uiUpdates, CancellationToken cancellationToken)
+    private async Task PumpAsync(CommandCenterState state, ChannelWriter<CommandCenterUiUpdate> uiUpdates,
+        CancellationToken cancellationToken, Action<(Guid? SessionId, long Revision), string> publish)
     {
         long? lastCompletedRequest = null;
 
@@ -263,7 +277,7 @@ internal sealed class CommandCenterAttachmentDriftMonitor(
 
                         foreach (string notice in notices)
                         {
-                            state.Log.Append(SessionLogEntryKind.Status, notice);
+                            publish(binding, notice);
                         }
 
                         refreshLog = notices.Count > 0;

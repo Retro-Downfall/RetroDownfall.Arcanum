@@ -1,5 +1,4 @@
 using System.Net;
-using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -131,26 +130,18 @@ public sealed class CommandCenterTranscriptReconciliationTests
     }
 
     [Fact]
-    public async Task Scrolled_latest_page_retains_wrapped_selection_focus_and_view_when_new_rows_evict_its_anchor()
+    public async Task A_pinned_page_keeps_its_selection_when_new_rows_evict_its_anchor()
     {
         await using Harness harness = new();
-        EntryDto selected = harness.Entry("assistant", string.Join(' ', Enumerable.Repeat("selected wrapped answer", 80)));
+        EntryDto selected = harness.Entry("assistant", "selected answer");
         harness.State.LoadedTranscriptEntries = [selected];
         harness.State.Log.ReplaceWithApiHistory([(SessionLogEntryKind.Assistant, selected.Content!, selected.Id)], false);
-        harness.Window.ApplyState(harness.State);
-        harness.Window.ScrollLogHome();
-        harness.Window.ScrollLogDown(2);
-        harness.Window.FocusLog();
-        harness.State.FocusRegion = CommandCenterFocusRegion.Transcript;
-        int? line = harness.Window.LogView.SelectedItem;
-        Assert.False(harness.Window.FollowTail);
+        harness.State.SelectedTranscriptEntryId = selected.Id;
+        harness.PreservePage = true;
         harness.Http.Entries = Enumerable.Range(0, 201).Select(i => harness.Entry("assistant", $"new {i}")).ToArray();
         await harness.SubmitAsync();
-        harness.Pump();
         Assert.Equal(selected.Id, Assert.Single(harness.State.LoadedTranscriptEntries).Id);
-        Assert.False(harness.Window.FollowTail);
-        Assert.Equal(line, harness.Window.LogView.SelectedItem);
-        Assert.Equal(CommandCenterFocusRegion.Transcript, harness.State.FocusRegion);
+        Assert.Equal(selected.Id, harness.State.SelectedTranscriptEntryId);
         Assert.True(harness.State.HasNewerTranscriptEntries);
     }
 
@@ -216,17 +207,16 @@ public sealed class CommandCenterTranscriptReconciliationTests
     }
 
     [Fact]
-    public async Task Cancelling_the_post_result_snapshot_keeps_the_live_answer_and_recovery_guidance()
+    public async Task Cancelling_the_post_result_snapshot_keeps_the_live_answer_and_releases_the_turn()
     {
         await using Harness harness = new();
         harness.Http.HoldEntries = true;
         Task turn = harness.SubmitAsync();
         await harness.Http.EntriesEntered.Task.WaitAsync(Deadline);
         Assert.True(harness.State.TryCancelTurn());
-        await turn.WaitAsync(Deadline);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => turn.WaitAsync(Deadline));
         Assert.Empty(harness.State.LoadedTranscriptEntries);
         Assert.Contains(harness.State.Log.Snapshot(), entry => entry.Kind == SessionLogEntryKind.Assistant && entry.SourceEntryId is null);
-        Assert.Contains("/resume", harness.State.Log.RenderPlainText(), StringComparison.Ordinal);
         Assert.False(harness.State.Generating);
         Assert.Null(harness.State.TurnCts);
     }
@@ -241,16 +231,8 @@ public sealed class CommandCenterTranscriptReconciliationTests
         EntryDto answer = harness.Entry("assistant", "persisted final answer");
         harness.Http.Entries = [answer, prompt];
         await harness.SubmitAsync();
-        harness.Window.ApplyState(harness.State);
-        for (int line = 0; line < harness.Window.LogView.Source!.Count; line++)
-        {
-            harness.Window.LogView.SelectedItem = line;
-            if (harness.Window.GetSelectedTranscriptEntryId(harness.State) == answer.Id)
-            {
-                break;
-            }
-        }
-        harness.State.SelectedTranscriptEntryId = harness.Window.GetSelectedTranscriptEntryId(harness.State);
+        harness.State.SelectedTranscriptEntryId = Assert.Single(
+            harness.State.LoadedTranscriptEntries, entry => entry.Role == "assistant").Id;
         Assert.Equal(answer.Id, harness.State.SelectedTranscriptEntryId);
         await harness.DispatchAsync(alternative ? "/fork alternative" : "/fork at");
         Assert.Equal(alternative ? null : answer.Id, harness.Http.ForkRequest?.UpToEntryId);
@@ -292,25 +274,20 @@ public sealed class CommandCenterTranscriptReconciliationTests
     }
 
     [Fact]
-    public async Task Scrolling_during_a_held_snapshot_preserves_the_current_view_not_only_the_pre_turn_view()
+    public async Task A_page_pinned_while_the_snapshot_is_in_flight_is_preserved()
     {
         await using Harness harness = new();
-        EntryDto old = harness.Entry("assistant", string.Join(' ', Enumerable.Repeat("old anchored row", 80)));
+        EntryDto old = harness.Entry("assistant", "old anchored row");
         harness.State.LoadedTranscriptEntries = [old];
         harness.State.Log.ReplaceWithApiHistory([(SessionLogEntryKind.Assistant, old.Content!, old.Id)], false);
-        harness.Window.ApplyState(harness.State);
-        Assert.True(harness.Window.FollowTail);
         harness.Http.HoldEntries = true;
         Task turn = harness.SubmitAsync();
         await harness.Http.EntriesEntered.Task.WaitAsync(Deadline);
-        harness.Window.ScrollLogHome();
-        Assert.False(harness.Window.FollowTail);
+        harness.PreservePage = true;
         harness.Http.ReleaseEntries.TrySetResult();
         await turn.WaitAsync(Deadline);
-        harness.Pump();
         Assert.Equal(old.Id, Assert.Single(harness.State.LoadedTranscriptEntries).Id);
         Assert.True(harness.State.HasNewerTranscriptEntries);
-        Assert.False(harness.Window.FollowTail);
     }
 
     [Theory]
@@ -344,8 +321,8 @@ public sealed class CommandCenterTranscriptReconciliationTests
     {
         private readonly ServiceProvider _provider;
 
-        private readonly Terminal.Gui.App.IApplication _app;
-        public CommandCenterWindow Window { get; } = new();
+        public bool PreservePage { get; set; }
+
         private readonly CancellationTokenSource _lifetime = new();
         public HttpFixture Http { get; } = new();
         public SessionStore Store { get; } = new();
@@ -360,27 +337,39 @@ public sealed class CommandCenterTranscriptReconciliationTests
             services.RemoveAll<ILastSessionStore>();
             services.AddSingleton<ILastSessionStore>(Store);
             _provider = services.BuildServiceProvider();
-            _app = Terminal.Gui.App.Application.Create().Init("ansi");
-            Window.ApplyAbsoluteLayout(120, 24);
             State.ApplySessionMeta(Http.SessionId, "before", "Active", 0);
             Http.Entries = [Entry("assistant", "durable answer")];
         }
 
         public EntryDto Entry(string role, string text) => new(Guid.NewGuid(), Http.SessionId, role, text, null, null, DateTimeOffset.UtcNow);
 
-        public Task SubmitAsync() => (Task)typeof(CommandCenterHost).GetMethod("HandleSubmitAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(
-            _provider.GetRequiredService<ICommandCenterHost>(),
-            ["question", State, Channel.CreateUnbounded<CommandCenterUiUpdate>().Writer, _app, Window, _lifetime])!;
+        public async Task SubmitAsync()
+        {
+            Assert.True(State.TryBeginTurn());
+
+            CancellationTokenSource owner = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+
+            State.TurnCts = owner;
+
+            try
+            {
+                TurnTranscriptReceipt receipt = await _provider.GetRequiredService<CommandCenterChatRunner>()
+                    .RunTurnAsync("question", State, Channel.CreateUnbounded<CommandCenterUiUpdate>().Writer, owner.Token);
+
+                await _provider.GetRequiredService<SessionWorkspaceService>()
+                    .ReconcileCompletedTurnAsync(State, receipt, () => PreservePage, owner.Token);
+            }
+            finally
+            {
+                State.EndTurn(owner);
+            }
+        }
 
         public Task<ShellDispatchResult> DispatchAsync(string command) => _provider.GetRequiredService<ShellCommandDispatcher>().DispatchAsync(command, State, CancellationToken.None);
-
-        public void Pump() => _app.TimedEvents!.RunTimers();
 
         public async ValueTask DisposeAsync()
         {
             _lifetime.Dispose();
-            Window.Dispose();
-            _app.Dispose();
             await _provider.DisposeAsync();
         }
     }

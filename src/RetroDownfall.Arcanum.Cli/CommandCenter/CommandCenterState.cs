@@ -101,8 +101,6 @@ internal sealed class CommandCenterState
 
     public string? ModelListing { get; set; }
 
-    public bool ShowTelemetryPane { get; set; } = true;
-
     public Guid? CampaignId { get; set; }
 
     public ServeLaunchResult? ServeLaunch { get; set; }
@@ -517,33 +515,7 @@ internal sealed class CommandCenterState
 
     public string SessionFilter { get; set; } = string.Empty;
 
-    /// <summary>
-    /// Models offered by the drop-down, fetched from <c>GET /api/models</c> — which is where the
-    /// operator's hide list is already applied, so nothing hidden reaches this list.
-    /// </summary>
     public IReadOnlyList<ModelPickerItem> ModelChoices { get; set; } = [];
-
-    /// <summary>Type-ahead text narrowing <see cref="ModelChoices"/>.</summary>
-    public string ModelFilter { get; set; } = string.Empty;
-
-    /// <summary>Row the model drop-down has highlighted, within <see cref="FilteredModels"/>.</summary>
-    public int SelectedModelIndex { get; set; }
-
-    public IReadOnlyList<ModelPickerItem> FilteredModels =>
-        CommandCenterModelPicker.Filter(ModelChoices, ModelFilter);
-
-    /// <summary>
-    /// Which list the command palette shows: the curated actions (<c>Ctrl+K</c>) or every slash
-    /// command (<c>/</c>). Both are <see cref="CommandCenterOverlayKind.CommandPalette"/>.
-    /// </summary>
-    public CommandPaletteMode PaletteMode { get; set; }
-
-    /// <summary>Type-ahead text narrowing the palette; in the slash menu it starts with the <c>/</c>.</summary>
-    public string PaletteFilter { get; set; } = string.Empty;
-
-    /// <summary>The palette rows on screen, in order: the row Enter runs is the one at the highlight.</summary>
-    public IReadOnlyList<CommandPaletteEntry> FilteredPaletteEntries =>
-        CommandPaletteCatalog.Filter(PaletteMode, PaletteFilter);
 
     public Guid? SelectedSessionId { get; set; }
 
@@ -558,10 +530,6 @@ internal sealed class CommandCenterState
     public string? PendingAlternativePrompt { get; set; }
 
     public PendingSessionFork? PendingFork { get; set; }
-
-    public CommandCenterFocusRegion FocusRegion { get; set; } = CommandCenterFocusRegion.Composer;
-
-    public CommandCenterOverlayKind Overlay { get; set; } = CommandCenterOverlayKind.None;
 
     /// <summary>Transient header/footer status (loading/refresh). Not written to the transcript.</summary>
     public string? TransientStatus { get; set; }
@@ -629,55 +597,6 @@ internal sealed class CommandCenterState
         return $"{health}  {modelLine}{sessionLine}{generating}{transient}";
     }
 
-    /// <summary>
-    /// The footer as one plain line: the ephemeral <see cref="FooterHint"/> message when one is set,
-    /// otherwise every hint <see cref="FooterHintItems"/> lists. The window fits the hints to the
-    /// terminal through <see cref="CommandCenterHintBar.Fit"/> rather than using this line.
-    /// </summary>
-    public string FooterHints =>
-        !string.IsNullOrWhiteSpace(FooterHint)
-            ? FooterHint!
-            : string.Join(CommandCenterHintBar.Separator, FooterHintItems(modelSelectorVisible: true));
-
-    /// <summary>
-    /// The footer hints for the focused region or open overlay, most important first: the
-    /// attachment-indexing status when there is one, then that region's own keys. The composer offers the
-    /// header model control only when <paramref name="modelSelectorVisible"/>, since a narrow terminal does
-    /// not render it.
-    /// </summary>
-    public IReadOnlyList<string> FooterHintItems(bool modelSelectorVisible)
-    {
-        IReadOnlyList<string> controls = FocusRegion switch
-        {
-            CommandCenterFocusRegion.Sessions or CommandCenterFocusRegion.Overlay
-                when Overlay is CommandCenterOverlayKind.SessionPicker or CommandCenterOverlayKind.None
-                => CommandCenterGuidance.SessionHints,
-            CommandCenterFocusRegion.Transcript
-                => CommandCenterGuidance.TranscriptHints,
-            CommandCenterFocusRegion.Incantations
-                => CommandCenterGuidance.IncantationsHints,
-            CommandCenterFocusRegion.Model
-                => CommandCenterGuidance.ModelControlHints,
-            CommandCenterFocusRegion.Overlay when Overlay == CommandCenterOverlayKind.ModelPicker
-                => CommandCenterGuidance.ModelPickerHints,
-            CommandCenterFocusRegion.Overlay when Overlay == CommandCenterOverlayKind.CommandPalette
-                => CommandCenterGuidance.CommandPaletteHints,
-            CommandCenterFocusRegion.Overlay when Overlay == CommandCenterOverlayKind.Help
-                => CommandCenterGuidance.HelpOverlayHints,
-            CommandCenterFocusRegion.Overlay
-                when Overlay is CommandCenterOverlayKind.QuitConfirm or CommandCenterOverlayKind.DiscardConfirm
-                => CommandCenterGuidance.ConfirmHints,
-            CommandCenterFocusRegion.Overlay when Overlay == CommandCenterOverlayKind.HumanPrompt
-                => CommandCenterGuidance.HumanPromptHints,
-            _
-                => CommandCenterGuidance.ComposerHints(modelSelectorVisible),
-        };
-
-        string? indexing = AttachmentIndexingStatusText;
-
-        return indexing is null ? controls : [indexing, .. controls];
-    }
-
     public string? AttachmentIndexingStatusText
     {
         get
@@ -721,37 +640,6 @@ internal sealed class CommandCenterState
             return indexed > 0
                 ? $"Attachment indexing complete: {indexed:N0} indexed"
                 : null;
-        }
-    }
-
-    /// <summary>Legacy right-pane text retained for tests / compact fallbacks.</summary>
-    public string SidebarText
-    {
-        get
-        {
-            int mcpUp = McpServers.Count(static s => s.State == McpServerState.Running);
-
-            string mana = LastContextBreakdown is { } context
-                ? $"Mana: {context.InputTokens}+{context.ReservedTokens} ({context.OverallClassification})"
-                : ManaLimit is > 0
-                    ? $"Mana: {ManaUsed ?? 0}/{ManaLimit}"
-                    : ManaUsed is { } used
-                        ? $"Mana: {used}"
-                        : "Mana: -";
-
-            string serve = ServeLaunch?.Status.ToString() ?? "Unknown";
-
-            return string.Join(
-                Environment.NewLine,
-                [
-                    "MCP",
-                    $"  {mcpUp}/{McpServers.Count} up",
-                    "",
-                    mana,
-                    "",
-                    "Serve",
-                    $"  {serve}",
-                ]);
         }
     }
 
@@ -907,18 +795,6 @@ internal sealed record SessionListItem(
     }
 }
 
-internal enum CommandCenterOverlayKind
-{
-    None,
-    Help,
-    CommandPalette,
-    SessionPicker,
-    QuitConfirm,
-    DiscardConfirm,
-    HumanPrompt,
-    ModelPicker,
-}
-
 internal enum CommandCenterUiUpdateKind
 {
     RefreshAll,
@@ -927,9 +803,6 @@ internal enum CommandCenterUiUpdateKind
     RefreshSidebar,
     RefreshFooter,
     RefreshIncantations,
-    FocusInput,
-    FocusSessions,
-    FocusTranscript,
 }
 
 internal sealed record CommandCenterUiUpdate(CommandCenterUiUpdateKind Kind);

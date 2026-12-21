@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Collections.ObjectModel;
 using System.Text;
 using System.Text.Json;
 using RetroDownfall.Arcanum.Core.Primitives;
@@ -62,37 +61,6 @@ internal sealed class IncantationRecord
 
     /// <summary>Ward audit notes for this invocation (Incantations-only).</summary>
     public IReadOnlyList<string> WardNotes => _wardNotes;
-
-    private long _revision;
-
-    private IReadOnlyList<string>? _cachedLines;
-
-    private int _cachedWidth = -1;
-
-    private long _cachedRevision = -1;
-
-    /// <summary>
-    /// Formatted display lines for this record, memoized per wrap width until the record changes.
-    /// The pane is re-copied on every layout pass — which the composer fires on every keystroke — and
-    /// formatting re-parses the retained argument and result JSON, so an unchanged record must cost
-    /// nothing on the second pass (mirrors <see cref="SessionLogBuffer"/>'s per-entry wrap cache).
-    /// </summary>
-    public IReadOnlyList<string> DisplayLines(int contentWidth)
-    {
-        // Read the revision first: a mutation racing the format below leaves the cache stamped with
-        // the older revision, so the next caller recomputes rather than serving stale lines.
-        long revision = Interlocked.Read(ref _revision);
-        if (_cachedLines is { } cached && _cachedWidth == contentWidth && _cachedRevision == revision)
-        {
-            return cached;
-        }
-
-        IReadOnlyList<string> formatted = IncantationFormatter.FormatBlock(this, contentWidth);
-        _cachedLines = formatted;
-        _cachedWidth = contentWidth;
-        _cachedRevision = revision;
-        return formatted;
-    }
 
     public void ApplyCall(string? toolName, string? argumentsJson)
     {
@@ -258,7 +226,6 @@ internal sealed class IncantationRecord
     private void Touch()
     {
         UpdatedUtc = DateTimeOffset.UtcNow;
-        _ = Interlocked.Increment(ref _revision);
     }
 }
 
@@ -474,55 +441,6 @@ internal sealed class IncantationStore
         {
             return _order.ToArray();
         }
-    }
-
-    /// <summary>
-    /// Formats display lines and returns the CallId for the first content line of each block
-    /// (separator lines map to null).
-    /// </summary>
-    public void CopyDisplayLinesTo(
-        ObservableCollection<string> target,
-        List<string?> lineAnchors,
-        int contentWidth)
-    {
-        ArgumentNullException.ThrowIfNull(target);
-        ArgumentNullException.ThrowIfNull(lineAnchors);
-
-        List<string> lines = new();
-        List<string?> anchors = new();
-
-        // Format inside the gate, exactly as SessionLogBuffer.CopyLinesTo does. The chat thread mutates
-        // these records for the whole of a streamed turn, and the formatter re-reads each nullable
-        // payload after its own null check and indexes WardNotes after its own count — reading them
-        // outside the lock throws on the Terminal.Gui main loop. The per-record memo keeps the repeat
-        // cost of holding the gate here negligible.
-        lock (_gate)
-        {
-            for (int i = 0; i < _order.Count; i++)
-            {
-                if (i > 0)
-                {
-                    string rule = IncantationFormatter.SeparatorLine(contentWidth);
-                    lines.Add(rule);
-                    anchors.Add(null);
-                }
-
-                IncantationRecord record = _order[i];
-                IReadOnlyList<string> block = record.DisplayLines(contentWidth);
-                foreach (string line in block)
-                {
-                    lines.Add(line);
-                    anchors.Add(record.CallId);
-                }
-            }
-        }
-
-        // Tail edit rather than Clear-then-re-Add: the bound list view rescans the whole collection on
-        // every change notification, so a full rebuild per streaming flush is quadratic in pane size.
-        _ = CommandCenterLineSync.ApplyTailEdit(target, lines);
-
-        lineAnchors.Clear();
-        lineAnchors.AddRange(anchors);
     }
 
     private IncantationRecord GetOrCreateUnlocked(string? callId, string? toolName)

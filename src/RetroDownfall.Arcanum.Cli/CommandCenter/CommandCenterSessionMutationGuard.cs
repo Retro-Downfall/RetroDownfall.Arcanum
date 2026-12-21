@@ -2,8 +2,7 @@ namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 
 /// <summary>
 /// UI-neutral session-mutation gate while a turn is generating.
-/// Sets footer status on <see cref="CommandCenterState"/> and returns a UI update —
-/// never touches Terminal.Gui controls.
+/// Sets footer status on <see cref="CommandCenterState"/> and returns a UI update.
 /// </summary>
 internal static class CommandCenterSessionMutationGuard
 {

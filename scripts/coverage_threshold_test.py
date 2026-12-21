@@ -585,7 +585,7 @@ class CoverageThresholdParserTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("COVERAGE_CLI_LINE_TARGET", stderr)
 
-    def test_runsettings_instrument_the_cli_and_secrets_and_exclude_only_interactive_and_platform_code(
+    def test_runsettings_instrument_the_cli_and_secrets_and_exclude_only_platform_and_generated_code(
         self,
     ) -> None:
         settings = ET.parse(
@@ -608,8 +608,8 @@ class CoverageThresholdParserTests(unittest.TestCase):
 
         self.assertNotIn("RetroDownfall.Arcanum.Api.DevHost", include)
 
-        # The Terminal.Gui Command Center is interactive, and every Terminal.Gui reference is in it.
-        self.assertIn("**/RetroDownfall.Arcanum.Cli/CommandCenter/**/*.cs", exclude_by_file.split(","))
+        # Inline input and rendering are exercised through the same terminal interface in tests.
+        self.assertNotIn("CommandCenter", exclude_by_file)
 
         # Platform-exclusive credential stores and marker slots cannot be reached on every lane. Each
         # excluded name has to be a real type, or a rename silently re-admits it to the report.

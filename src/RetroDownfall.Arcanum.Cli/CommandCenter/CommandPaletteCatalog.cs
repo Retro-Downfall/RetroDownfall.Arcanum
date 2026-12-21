@@ -363,20 +363,3 @@ internal static class CommandPaletteCatalog
         return width >= cells ? text : text + new string(' ', cells - width);
     }
 }
-
-/// <summary>
-/// The welcome a new session's transcript opens with: the keys an operator needs before they know
-/// any, written as one entry so it reads as a block rather than as six separate messages.
-/// </summary>
-internal static class CommandCenterWelcome
-{
-    public static IReadOnlyList<string> Lines { get; } =
-    [
-        "New Session — your first message creates it.",
-        "  Enter sends · Ctrl+J adds a new line",
-        "  / lists commands · Ctrl+K opens the command palette",
-        "  Ctrl+N new session · Ctrl+O past sessions",
-        "  Shift+Tab reaches the model control (top right) to change model",
-        "  F1 shows every key",
-    ];
-}

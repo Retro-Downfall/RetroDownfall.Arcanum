@@ -345,7 +345,7 @@ public sealed class CommandCenterReasoningTests
         Assert.Equal(breakdown.InputTokens, state.LastContextBreakdown!.InputTokens);
         Assert.Equal(breakdown.Profile, state.LastContextBreakdown.Profile);
         Assert.Equal(breakdown.ProviderReportedInputTokens, state.LastContextBreakdown.ProviderReportedInputTokens);
-        Assert.Contains("Estimated", state.SidebarText, StringComparison.Ordinal);
+        Assert.Equal(TokenEstimateClassification.Estimated, state.LastContextBreakdown.OverallClassification);
         Assert.DoesNotContain(
             state.Log.Snapshot(),
             static entry => entry.Text.Contains("Context token accounting", StringComparison.Ordinal));
@@ -383,14 +383,12 @@ public sealed class CommandCenterReasoningTests
     }
 
     [Fact]
-    public async Task First_reasoning_updates_the_actual_window_header_once_and_refreshes_log()
+    public async Task First_reasoning_stops_thinking_once_and_refreshes_log()
     {
         CommandCenterChatRunner runner = CreateRunner(new StaticNdjsonHandler(
             SerializeFrames(Reasoning("first"), Reasoning(" second"))));
         CommandCenterState state = new(new SessionLogBuffer());
-        CommandCenterWindow window = new();
-        window.ApplyAbsoluteLayout(120, 40);
-        ObservingUiWriter updates = new(state, window);
+        ObservingUiWriter updates = new(state);
 
         await runner.RunTurnAsync("question", state, updates, CancellationToken.None);
 
@@ -411,23 +409,21 @@ public sealed class CommandCenterReasoningTests
             static update =>
                 update.Kind == CommandCenterUiUpdateKind.RefreshLog
                 && update.ReasoningEntries == 1);
-        Assert.False(window.ThinkingLabel.Visible);
+        Assert.False(state.ThinkingActive);
         Assert.Single(
             state.Log.Snapshot(),
             static entry => entry.Kind == SessionLogEntryKind.Reasoning);
     }
 
     [Fact]
-    public async Task First_token_updates_the_actual_window_header_once_and_hides_spinner()
+    public async Task First_token_signals_the_end_of_thinking_once()
     {
         CommandCenterChatRunner runner = CreateRunner(new StaticNdjsonHandler(
             SerializeFrames(
                 new IntelligenceEvent(IntelligenceEventType.Token, string.Empty, "first"),
                 new IntelligenceEvent(IntelligenceEventType.Token, string.Empty, " second\n"))));
         CommandCenterState state = new(new SessionLogBuffer());
-        CommandCenterWindow window = new();
-        window.ApplyAbsoluteLayout(120, 40);
-        ObservingUiWriter updates = new(state, window);
+        ObservingUiWriter updates = new(state);
 
         await runner.RunTurnAsync("question", state, updates, CancellationToken.None);
 
@@ -436,11 +432,11 @@ public sealed class CommandCenterReasoningTests
             1,
             updates.Updates.Count(static update =>
                 update.Kind == CommandCenterUiUpdateKind.RefreshHeader));
-        Assert.False(window.ThinkingLabel.Visible);
+        Assert.False(state.ThinkingActive);
     }
 
     [Fact]
-    public async Task Provider_progress_updates_the_live_label_without_adding_transcript_entries()
+    public async Task Provider_progress_updates_live_status_without_adding_transcript_entries()
     {
         CommandCenterChatRunner runner = CreateRunner(new StaticNdjsonHandler(
             SerializeFrames(
@@ -452,11 +448,7 @@ public sealed class CommandCenterReasoningTests
 
         CommandCenterState state = new(new SessionLogBuffer());
 
-        CommandCenterWindow window = new();
-
-        window.ApplyAbsoluteLayout(120, 40);
-
-        ObservingUiWriter updates = new(state, window);
+        ObservingUiWriter updates = new(state);
 
         await runner.RunTurnAsync("question", state, updates, CancellationToken.None);
 
@@ -479,75 +471,6 @@ public sealed class CommandCenterReasoningTests
             {
                 ProviderCall = new ProviderCallProgress("call-1", phase, elapsed, null, null, null),
             };
-    }
-
-    [Fact]
-    public void Reasoning_refresh_preserves_a_scrolled_transcript_viewport()
-    {
-        SessionLogBuffer log = new();
-        SessionLogEntry first = log.Append(SessionLogEntryKind.Assistant, "entry 0");
-        for (int i = 1; i < 30; i++)
-        {
-            log.Append(SessionLogEntryKind.Assistant, $"entry {i}");
-        }
-
-        CommandCenterState state = new(log);
-        CommandCenterWindow window = new();
-        window.ApplyAbsoluteLayout(120, 24);
-        window.ApplyState(state);
-        window.LogView.SelectedItem = 10;
-        int selectedBefore = window.LogView.SelectedItem ?? 0;
-
-        _ = log.InsertBefore(first, SessionLogEntryKind.Reasoning, "live reasoning");
-        window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshLog);
-
-        Assert.True(
-            window.LogView.SelectedItem > selectedBefore,
-            $"Expected the selected transcript anchor to move past inserted reasoning; remained at {selectedBefore}.");
-    }
-
-    [Fact]
-    public void Transcript_refresh_preserves_line_offset_inside_a_multiline_entry()
-    {
-        SessionLogBuffer log = new();
-        SessionLogEntry first = log.Append(SessionLogEntryKind.Assistant, "before");
-        SessionLogEntry target = log.Append(
-            SessionLogEntryKind.Assistant,
-            "target line zero\ntarget line one\ntarget line two\ntarget line three");
-        _ = log.Append(SessionLogEntryKind.Assistant, "after");
-
-        System.Collections.ObjectModel.ObservableCollection<string> oldLines = [];
-        List<Guid?> oldAnchors = [];
-        log.CopyLinesTo(oldLines, oldAnchors, wrapWidth: 200);
-        int[] oldTargetLines = oldAnchors
-            .Select((anchor, index) => (anchor, index))
-            .Where(candidate => candidate.anchor == target.Id)
-            .Select(static candidate => candidate.index)
-            .ToArray();
-        Assert.True(oldTargetLines.Length >= 3);
-        const int selectedLineOffset = 2;
-        string selectedLine = oldLines[oldTargetLines[selectedLineOffset]];
-
-        CommandCenterState state = new(log);
-        CommandCenterWindow window = new();
-        window.ApplyAbsoluteLayout(120, 24);
-        window.ApplyState(state);
-        window.LogView.SelectedItem = oldTargetLines[selectedLineOffset];
-
-        _ = log.InsertBefore(first, SessionLogEntryKind.Reasoning, "inserted reasoning");
-        window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshLog);
-
-        System.Collections.ObjectModel.ObservableCollection<string> newLines = [];
-        List<Guid?> newAnchors = [];
-        log.CopyLinesTo(newLines, newAnchors, wrapWidth: 200);
-        int[] newTargetLines = newAnchors
-            .Select((anchor, index) => (anchor, index))
-            .Where(candidate => candidate.anchor == target.Id)
-            .Select(static candidate => candidate.index)
-            .ToArray();
-
-        Assert.Equal(newTargetLines[selectedLineOffset], window.LogView.SelectedItem);
-        Assert.Equal(selectedLine, newLines[window.LogView.SelectedItem!.Value]);
     }
 
     [Fact]
@@ -887,8 +810,7 @@ public sealed class CommandCenterReasoningTests
         string ThinkingText);
 
     private sealed class ObservingUiWriter(
-        CommandCenterState state,
-        CommandCenterWindow window) : ChannelWriter<CommandCenterUiUpdate>
+        CommandCenterState state) : ChannelWriter<CommandCenterUiUpdate>
     {
         public List<ObservedUiUpdate> Updates { get; } = [];
 
@@ -896,13 +818,12 @@ public sealed class CommandCenterReasoningTests
 
         public override bool TryWrite(CommandCenterUiUpdate item)
         {
-            window.ApplyState(state, kind: item.Kind);
             Updates.Add(new ObservedUiUpdate(
                 item.Kind,
-                window.ThinkingLabel.Visible,
+                state.ThinkingActive || state.ProviderActivityDisplay is not null,
                 state.Log.Snapshot().Count(static entry =>
                     entry.Kind == SessionLogEntryKind.Reasoning),
-                window.ThinkingLabel.Text?.ToString() ?? string.Empty));
+                state.ProviderActivityDisplay ?? string.Empty));
 
             return true;
         }

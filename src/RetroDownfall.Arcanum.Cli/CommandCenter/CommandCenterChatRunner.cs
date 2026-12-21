@@ -21,7 +21,7 @@ internal sealed record TurnTranscriptReceipt(
 
 /// <summary>
 /// Streams a chat turn via <see cref="ArcanumApiClient"/>. Does not call <c>ChatCommand</c>.
-/// Updates flow through <see cref="CommandCenterState"/> and a UI channel — never mutate Terminal.Gui views here.
+/// Updates flow through <see cref="CommandCenterState"/> and the serialized turn output.
 /// </summary>
 internal sealed class CommandCenterChatRunner(
     ArcanumApiClient apiClient,
@@ -123,7 +123,7 @@ internal sealed class CommandCenterChatRunner(
                 staged = state.SnapshotStaged();
             }
 
-            // Off the caller's thread on purpose: submit reaches here straight from the Terminal.Gui key
+            // Off the caller's thread on purpose: submit reaches here straight from the inline key
             // handler with nothing awaited in between, and the build reads every staged text file and
             // base64-encodes every staged image. Doing that inline freezes the main loop — no redraw, no
             // spinner, and Ctrl+C never pumped — for as long as the reads take. This await is the turn's

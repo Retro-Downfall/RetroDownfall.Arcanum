@@ -155,7 +155,7 @@ public sealed partial class CommandCenterInlineChatTests
 
             Terminal terminal = new(12, "")
             {
-                Width = width,
+                ResizeOnLaunch = width,
                 Next = _keys.Dequeue,
                 Available = t =>
                 {
@@ -644,7 +644,7 @@ public sealed partial class CommandCenterInlineChatTests
 
         Terminal terminal = new(12, "")
         {
-            Width = 48,
+            ResizeOnLaunch = 48,
             Next = keys.Dequeue,
             Available = t =>
             {

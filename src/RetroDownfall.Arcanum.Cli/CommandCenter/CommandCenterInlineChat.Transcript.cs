@@ -70,7 +70,7 @@ internal sealed partial class CommandCenterInlineChat
 
     public void ShowProgress(string? text)
     {
-        if (!terminal.SupportsAnsi || _column != 0 || _progress == text)
+        if (_column != 0 || _progress == text)
         {
             return;
         }

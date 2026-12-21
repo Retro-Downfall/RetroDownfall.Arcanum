@@ -1,7 +1,5 @@
 using System.Globalization;
 using RetroDownfall.Arcanum.Cli.CommandCenter;
-using Terminal.Gui.Drivers;
-using Terminal.Gui.Text;
 
 namespace RetroDownfall.Arcanum.Tests.Cli.CommandCenter;
 
@@ -26,19 +24,16 @@ public sealed class TerminalCellMetricsRendererTests
     [InlineData("界", 2)]
     [InlineData("e\u0301", 1)]
     [InlineData("한", 2)]
-    public void Visible_graphemes_match_the_pinned_renderer_measurement_and_output_buffer(string grapheme, int columns)
+    public void Visible_graphemes_advance_the_inline_caret_by_their_cell_width(string grapheme, int columns)
     {
         Assert.Single(StringInfo.ParseCombiningCharacters(grapheme));
-        Assert.Equal(columns, grapheme.GetColumns());
 
-        OutputBufferImpl buffer = new();
+        InlineComposer editor = new();
 
-        buffer.SetSize(40, 1);
-        buffer.Move(0, 0);
-        buffer.AddStr(grapheme + "X");
+        editor.Restore(grapheme + "X");
 
-        Assert.Equal(columns + 1, buffer.Col);
-        Assert.Equal("X", buffer.Contents![0, columns].Grapheme);
+        Assert.Equal(columns + 1, editor.Layout(40).Column);
+
         Assert.Equal(columns, TerminalCellMetrics.MeasureWidth(grapheme));
         Assert.Equal(columns, TerminalCellMetrics.MeasureGraphemeWidth(grapheme, 0));
     }
@@ -52,17 +47,12 @@ public sealed class TerminalCellMetricsRendererTests
     [InlineData("\u0301")]
     public void Standalone_format_and_variation_marks_do_not_manufacture_measurement_columns(string grapheme)
     {
-        Assert.Equal(0, grapheme.GetColumns());
-        Assert.All(grapheme.EnumerateRunes(), static rune => Assert.Equal(0, rune.GetColumns()));
+        InlineComposer editor = new();
 
-        // The pinned buffer advances one cell even for a standalone zero-width cluster. Measurement
-        // follows GetColumns, not that cursor quirk, and makes no universal terminal/font promise.
-        OutputBufferImpl buffer = new();
+        editor.Restore(grapheme);
 
-        buffer.SetSize(8, 1);
-        buffer.AddStr(grapheme);
+        Assert.Equal(0, editor.Layout(40).Column);
 
-        Assert.Equal(1, buffer.Col);
         Assert.Equal(0, TerminalCellMetrics.MeasureWidth(grapheme));
         Assert.Equal(0, TerminalCellMetrics.MeasureGraphemeWidth(grapheme, 3));
     }
@@ -83,8 +73,13 @@ public sealed class TerminalCellMetricsRendererTests
 
         string repeated = string.Concat(Enumerable.Repeat(grapheme, 3));
 
-        Assert.Equal(new[] { grapheme, grapheme, grapheme }, SessionLogBuffer.WrapLine(repeated, 2));
-        Assert.Equal(3, ComposerLayout.CountWrappedRows(repeated, 2));
+        InlineComposer editor = new();
+
+        editor.Restore(repeated);
+
+        Assert.Equal(
+            [grapheme, grapheme, grapheme],
+            editor.Layout(2).Rows.Select(row => repeated.Substring(row.Start, row.Length)));
     }
 
     [Theory]
@@ -96,11 +91,10 @@ public sealed class TerminalCellMetricsRendererTests
         Assert.Equal(expected, TerminalCellMetrics.MeasureGraphemeWidth("\t", column));
 
     [Fact]
-    public void Mixed_text_and_zero_width_controls_follow_the_renderer_measurement()
+    public void Mixed_text_and_zero_width_controls_count_display_cells()
     {
         const string text = "A👩‍💻界e\u0301🜁";
 
-        Assert.Equal(7, text.GetColumns());
         Assert.Equal(7, TerminalCellMetrics.MeasureWidth(text));
         Assert.Equal(0, TerminalCellMetrics.MeasureWidth("\0\u0007"));
         Assert.Equal(0, TerminalCellMetrics.MeasureWidth(null));

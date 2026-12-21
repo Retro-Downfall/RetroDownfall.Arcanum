@@ -76,7 +76,7 @@ internal sealed partial class CommandCenterInlineChat
         _ when _sending is not null => "Sending message to the active turn…",
         _ when _settling => "Waiting for host settlement…",
         _ when _attachment is not null => "Staging attachment…",
-        _ => _hint,
+        _ => _hint ?? state.AttachmentIndexingStatusText,
     };
 
     private string[] Bindings(bool idle)

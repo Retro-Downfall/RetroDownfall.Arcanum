@@ -16,7 +16,7 @@ public sealed partial class CommandCenterInlineChatTests
 
     private static async Task<Terminal> MenuAsync(HostApi api, string keys, bool resume = false, int width = 80)
     {
-        Terminal terminal = new(12, keys + "\u0011") { Width = width };
+        Terminal terminal = new(12, keys + "\u0011") { ResizeOnLaunch = width };
 
         using CancellationTokenSource limit = new(TimeSpan.FromSeconds(10));
 

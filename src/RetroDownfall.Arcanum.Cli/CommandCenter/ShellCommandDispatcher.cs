@@ -16,7 +16,7 @@ namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 
 /// <summary>
 /// Explicit slash-command handlers. No reflection; no System.CommandLine recursion.
-/// UI-agnostic: mutates state / log / workspace only — never Terminal.Gui controls.
+/// UI-agnostic: mutates state / log / workspace only.
 /// </summary>
 internal sealed class ShellCommandDispatcher(
     ArcanumApiClient apiClient,
@@ -1013,39 +1013,11 @@ internal sealed class ShellCommandDispatcher(
             ]);
 
     /// <summary>
-    /// The <c>/keys</c> text. Enter sends and Ctrl+J inserts a line break: Ctrl+J is a line feed in every
-    /// terminal, while Ctrl+Enter arrives as the same CR as Enter in most of them. <c>/exit</c> stays the
-    /// last row, where an operator looking for the way out ends up.
+    /// Plain text equivalent of the inline <c>/keys</c> table.
     /// </summary>
-    internal static string BuildKeysHelp()
-    {
-        static string Row(string key, string text) => $"  {key,-14}{text}";
-
-        return string.Join(
-            Environment.NewLine,
-            [
-                "Keyboard:",
-                Row("Enter", "Send the message or /command"),
-                Row("Ctrl+J", "New line (also Alt+Enter, Shift+Enter, Ctrl+Enter where the terminal sends them)"),
-                Row("/", "Slash-command menu (empty composer)"),
-                Row("Ctrl+K", "Command palette"),
-                Row("Ctrl+N", "New session"),
-                Row("Ctrl+O", "Sessions (sidebar or picker)"),
-                Row("Shift+Tab", "Model control (Enter opens the model list)"),
-                Row("Tab/S-Tab", "Cycle focus (Composer→Sessions→Transcript→Incantations→Model)"),
-                Row("Ctrl+R / F5", "Refresh sessions"),
-                Row("F1", "Help overlay"),
-                Row("↑↓ / j k", "Move session selection"),
-                Row("PgUp/PgDn", "Scroll transcript"),
-                Row("Ctrl+PgUp/Dn", "Load newer/older transcript or session catalog page"),
-                Row("Home/End", "Jump transcript top / bottom"),
-                Row("Esc", "Close overlay / focus composer"),
-                Row("Ctrl+C", "Cancel turn / clear composer / quit hint"),
-                Row("Ctrl+Q", "Quit (confirm if generating)"),
-                Row("/keys", "Show this help"),
-                Row("/exit", "Leave Command Center"),
-            ]);
-    }
+    internal static string BuildKeysHelp() =>
+        string.Join(Environment.NewLine, CommandCenterInlineChat.Shortcuts.Select(
+            static shortcut => $"  {shortcut.Key,-18}{shortcut.Action}"));
 
     /// <summary>
     /// The <c>/context</c> view: how the context window is being spent on this turn. This is the
@@ -1470,7 +1442,7 @@ internal sealed class ShellCommandDispatcher(
             lines.Add($"{(active ? CommandCenterModelPicker.ActiveMarker : " ")} {model.Model} ({model.ProviderName})");
         }
 
-        lines.Add("Choose with /model <name>, or Shift+Tab to the model control and press Enter.");
+        lines.Add("Use /model to choose a model.");
 
         return string.Join(Environment.NewLine, lines);
     }

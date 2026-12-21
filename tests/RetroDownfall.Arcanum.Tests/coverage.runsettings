@@ -19,10 +19,6 @@
             interactive surface nor a small platform-specific one can move the floors the three
             gate assemblies are held to. Api.DevHost is WAF-only and must stay out of the report.
 
-            Cli: the Terminal.Gui Command Center UX is interactive and is not line-coverable, so every
-            file under Cli/CommandCenter is excluded by file (ExcludeByFile below). All Terminal.Gui
-            references live in that directory.
-
             Secrets: WindowsOsCredentialStore, MacOsCredentialStore and LinuxOsCredentialStore, and the
             three platform marker slots, are mutually exclusive by platform, so whichever do not match
             the runner would park structurally unreachable lines in the report on every lane; they are
@@ -36,7 +32,7 @@
           -->
           <Exclude>[*]*.Migrations*,[*]*JsonContext*,[*]*JsonSerializerContext*,[RetroDownfall.Arcanum.Secrets]*WindowsOsCredentialStore*,[RetroDownfall.Arcanum.Secrets]*MacOsCredentialStore*,[RetroDownfall.Arcanum.Secrets]*LinuxOsCredentialStore*,[RetroDownfall.Arcanum.Secrets]*WindowsHostProcessToolsMarkerSlot*,[RetroDownfall.Arcanum.Secrets]*MacOsHostProcessToolsMarkerSlot*,[RetroDownfall.Arcanum.Secrets]*LinuxHostProcessToolsMarkerSlot*</Exclude>
           <ExcludeByAttribute>Obsolete,GeneratedCodeAttribute,CompilerGeneratedAttribute,ExcludeFromCodeCoverage</ExcludeByAttribute>
-          <ExcludeByFile>**/obj/**/*.cs,**/*.g.cs,**/Migrations/**/*.cs,**/RetroDownfall.Arcanum.Cli/CommandCenter/**/*.cs</ExcludeByFile>
+          <ExcludeByFile>**/obj/**/*.cs,**/*.g.cs,**/Migrations/**/*.cs</ExcludeByFile>
           <IncludeTestAssembly>false</IncludeTestAssembly>
           <SkipAutoProps>true</SkipAutoProps>
           <SingleHit>false</SingleHit>

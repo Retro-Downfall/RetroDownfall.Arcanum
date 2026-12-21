@@ -6,6 +6,8 @@ namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 
 internal sealed partial class CommandCenterInlineChat
 {
+    private const int MaxContentRows = 10;
+
     private Guid? _lastWork;
 
     private readonly Lock _writer = new();
@@ -118,6 +120,8 @@ internal sealed partial class CommandCenterInlineChat
                     if (refresh.IsCompleted)
                     {
                         await refresh.ConfigureAwait(false);
+
+                        attachmentDriftMonitor.RequestRefresh();
 
                         break;
                     }
@@ -238,6 +242,14 @@ internal sealed partial class CommandCenterInlineChat
 
     private CliLineReadResult? PollComposer(bool idle)
     {
+        while (_attachmentNotices.TryDequeue(out var notice))
+        {
+            if (notice.Binding == state.AttachmentBinding)
+            {
+                Notice(notice.Text);
+            }
+        }
+
         (int width, int height) = Size;
 
         MenuKind? previousMenu = _menu;
@@ -403,13 +415,6 @@ internal sealed partial class CommandCenterInlineChat
 
         _visible = false;
 
-        if (!terminal.SupportsAnsi)
-        {
-            terminal.Write("\r" + new string(' ', _size.Width) + "\r");
-
-            return;
-        }
-
         int above = _rowCells.Count;
 
         int columns = terminal.Width;
@@ -457,18 +462,6 @@ internal sealed partial class CommandCenterInlineChat
 
         string Row(int i) => TerminalTextSanitizer.SanitizeBlock(Editor.Text.Substring(rows[i].Start, rows[i].Length));
 
-        if (!terminal.SupportsAnsi)
-        {
-            if (idle)
-            {
-                terminal.Write(Prompt + Row(caret));
-
-                _visible = true;
-            }
-
-            return;
-        }
-
         _belowPartial = _column > 0 || _progress is not null;
 
         if (_belowPartial)
@@ -479,7 +472,7 @@ internal sealed partial class CommandCenterInlineChat
         List<string> footer = Footer(width, idle);
 
         // Reserve the unfinished stream row and keep every live row addressable.
-        int capacity = Math.Clamp(_size.Height - footer.Count - 3, 1, ComposerLayout.MaxContentRows);
+        int capacity = Math.Clamp(_size.Height - footer.Count - 3, 1, MaxContentRows);
 
         int first = Math.Max(0, caret - capacity + 1);
 

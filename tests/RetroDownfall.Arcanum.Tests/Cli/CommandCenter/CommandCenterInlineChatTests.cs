@@ -143,7 +143,7 @@ public sealed partial class CommandCenterInlineChatTests
 
         Terminal terminal = new(12, "question\n/quit\n")
         {
-            Width = width,
+            ResizeOnLaunch = width,
             OnWrite = text =>
             {
                 if (text.Contains(visibleText, StringComparison.Ordinal))
@@ -664,12 +664,79 @@ public sealed partial class CommandCenterInlineChatTests
         Assert.Equal(0, api.QuitCount);
     }
 
+    [Theory]
+    [InlineData(80, 12, true, 0)]
+    [InlineData(79, 24, true, 1)]
+    [InlineData(80, 11, true, 1)]
+    [InlineData(80, 24, false, 1)]
+    public async Task Public_launch_checks_capabilities_before_starting_and_uses_the_interactive_terminal(
+        int columns, int rows, bool ansi, int expected)
+    {
+        Terminal terminal = new(rows, "/quit\n") { Width = columns, SupportsAnsi = ansi };
+
+        using HostApi api = new()
+        {
+            OwnsHost = true,
+        };
+
+        Assert.Equal(expected, await LaunchAsync(api, terminal));
+
+        Assert.Equal(expected == 0 ? 1 : 0, api.StartCount);
+
+        Assert.Equal(api.StartCount, api.QuitCount);
+
+        if (expected == 0)
+        {
+            Assert.Contains(Logo, terminal.Transcript);
+
+            Assert.Contains("Enter send", terminal.FirstScreen);
+
+            Assert.EndsWith("\e[?2004l", terminal.Output.ToString());
+
+            Assert.DoesNotContain("\e[?1049", terminal.Output.ToString());
+        }
+        else
+        {
+            Assert.Equal("shell\n", terminal.Output.ToString());
+        }
+    }
+
+    [Fact]
+    public async Task Paste_enable_failure_restores_input_and_output_and_stops_the_owned_host()
+    {
+        using HostApi api = new() { OwnsHost = true };
+
+        Terminal terminal = new(12, "")
+        {
+            OutputEncoding = Encoding.ASCII,
+            OnWrite = text =>
+            {
+                if (text.Contains("\e[?2004h", StringComparison.Ordinal))
+                {
+                    throw new IOException("paste enable failed after write");
+                }
+            },
+        };
+
+        Assert.Equal(1, await LaunchAsync(api, terminal));
+
+        Assert.EndsWith("\e[?2004l", terminal.Output.ToString());
+
+        Assert.False(terminal.InputActive);
+
+        Assert.Equal(Encoding.ASCII, terminal.OutputEncoding);
+
+        Assert.Equal(1, api.QuitCount);
+    }
+
     private static async Task<int> LaunchAsync(HostApi api, Terminal terminal, bool color = false,
         bool resume = false, CancellationToken cancellationToken = default, string model = "fixture-model")
     {
         ServiceCollection services = new();
 
         CliApplicationFactory.ConfigureCliServices(services, new ConfigurationManager());
+
+        services.AddSingleton<ICliLineTerminal>(terminal);
 
         services.AddSingleton<IArcanumServeLauncher>(api);
 
@@ -690,7 +757,9 @@ public sealed partial class CommandCenterInlineChatTests
 
         CommandCenterHost host = Assert.IsType<CommandCenterHost>(provider.GetRequiredService<ICommandCenterHost>());
 
-        return await host.RunCoreAsync(resume ? api.SessionId : null, terminal, cancellationToken);
+        return resume
+            ? await host.RunAsync(api.SessionId, cancellationToken)
+            : await host.RunAsync(cancellationToken);
     }
 
     private sealed record EnvironmentStub(bool ColorEnabled) : ICliEnvironment
@@ -700,7 +769,7 @@ public sealed partial class CommandCenterInlineChatTests
         public bool ShouldShowManaBar => false;
     }
 
-    private sealed class Terminal(int rows, string keys) : ICliLineTerminal
+    internal sealed class Terminal(int rows, string keys) : ICliLineTerminal
     {
         private int _position;
 
@@ -759,7 +828,23 @@ public sealed partial class CommandCenterInlineChatTests
 
         public Func<ConsoleKeyInfo>? Next { get; init; }
 
-        public bool SupportsAnsi => true;
+        public int? ResizeOnLaunch { get; init; }
+
+        public bool SupportsAnsi { get; init; } = true;
+
+        public bool InputActive { get; private set; }
+
+        public IDisposable BeginVirtualTerminalInput()
+        {
+            InputActive = true;
+
+            return new InputMode(this);
+        }
+
+        private sealed class InputMode(Terminal terminal) : IDisposable
+        {
+            public void Dispose() => terminal.InputActive = false;
+        }
 
         public Func<bool>? OnPoll { get; init; }
 
@@ -806,6 +891,11 @@ public sealed partial class CommandCenterInlineChatTests
         // A stale hint or a rule left in scrollback is visible even if the text was sent only once.
         public void Write(string text)
         {
+            if (Output.Length == "shell\n".Length && ResizeOnLaunch is { } columns)
+            {
+                Width = columns;
+            }
+
             // A terminal in canonical echo mode can receive the first line as soon as
             // the prompt becomes visible. The first key poll switches to intercepted input.
             if (ImmediateInput && !_intercepting && text.Contains("You ›", StringComparison.Ordinal))
@@ -918,8 +1008,16 @@ public sealed partial class CommandCenterInlineChatTests
 
         public HttpClient CreateClient(string name) => new(this, false) { BaseAddress = new Uri("http://localhost:5001/") };
 
-        public Task<ServeLaunchResult> EnsureRunningAsync(CancellationToken cancellationToken) =>
-            Task.FromResult(new ServeLaunchResult(FailLaunch ? ServeLaunchStatus.Failed : OwnsHost ? ServeLaunchStatus.Started : ServeLaunchStatus.AlreadyRunning, HealthProbeState.Healthy, TimeSpan.Zero, null, null));
+        public int StartCount { get; private set; }
+
+        public Task<ServeLaunchResult> EnsureRunningAsync(CancellationToken cancellationToken)
+        {
+            StartCount++;
+
+            return Task.FromResult(new ServeLaunchResult(FailLaunch
+                ? ServeLaunchStatus.Failed
+                : OwnsHost ? ServeLaunchStatus.Started : ServeLaunchStatus.AlreadyRunning, HealthProbeState.Healthy, TimeSpan.Zero, null, null));
+        }
 
         public Guid? GetLastSessionId() => null;
 
