@@ -300,7 +300,7 @@ internal sealed partial class ArcanumInternalToolServer
 
                 if (inputIsCurrent && lastLine == endLine)
                     evidence = new(input!, startLine, endLine);
-                else if (inputIsCurrent && reachedEnd && lastLine >= startLine && lastLine < endLine
+                else if (inputIsCurrent && reachedEnd && slice.Length > 0 && lastLine >= startLine && lastLine < endLine
                     && observation is { AllowTerminalEof: true, ExpectedInput: not null, PrerequisiteInput: not null })
                     evidence = new(input!, startLine, endLine) { VerifiedLastLine = lastLine };
 

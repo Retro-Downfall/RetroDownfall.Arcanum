@@ -1552,6 +1552,36 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.Single(run.Decisions, decision => decision == "ExecutedCallback");
     }
 
+    private const string RegionPlan = """
+        {"relativePath":"docs/result.txt","startLine":412,"endLine":495,"metamagic":{"version":3,"reads":[{"relativePath":"docs/result.txt","startLine":763,"endLine":785}]}}
+        """;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Native_search_discovers_two_regions_in_one_proposal_without_reading_on_its_own(bool enabled)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync(enabled ? "search-v2" : null, true, marker, scenario: "regions",
+            manifest: enabled ? MetamagicChainTests.SequenceManifest : null,
+            task: "Find the platformKey definitions and report the value just before the last one.");
+
+        Assert.Equal(enabled, run.Requests[1].ToolResults.Single().Contains(RegionPlan, StringComparison.Ordinal));
+
+        Assert.Equal(enabled ? 3 : 4, run.Requests.Count);
+
+        Assert.Equal(marker, run.Answer);
+
+        Assert.Equal(enabled, run.Decisions.Contains("ExecutedCallback"));
+
+        Assert.DoesNotContain(RegionPlan, run.Requests[^1].ToolResults[0]);
+
+        Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains(RegionPlan, StringComparison.Ordinal));
+    }
+
     private static async Task<RunObservation> RunAsync(string? mode, bool streaming, string marker,
         bool writeReady = true, int predecessorEndLine = 1, string? proposalFault = null,
         ConfirmationBoundary? confirmation = null, bool capPredecessor = false, bool writeResult = true, string? scenario = null,
@@ -1713,6 +1743,12 @@ public sealed class MetamagicQualificationEndpointTests
         {
             string content = scenario switch
             {
+                "regions" => string.Join('\n', Enumerable.Range(1, 785).Select(line => line switch
+                {
+                    428 or 495 or 779 or 785 => "platformKey",
+                    784 => marker,
+                    _ => "line",
+                })),
                 "discover" when terminalSuffix is not null => string.Concat(Enumerable.Repeat("ready\n", 96)) + marker + terminalSuffix,
                 "discover" => "ready\n" + marker,
                 "index" or "manual" => "ready\nvalue\n" + marker,
@@ -1893,7 +1929,7 @@ public sealed class MetamagicQualificationEndpointTests
                     int expectedTools = scenario switch
                     {
                         "long" or "trim" or "duplicateTrim" => 5,
-                        "chain" or "pair" or "index" => 3,
+                        "chain" or "pair" or "index" or "regions" => 3,
                         "discover" => predecessorEndLine == 1 ? 3 : 2,
                         "shortMiddle" or "noProgress" or "manual" => 2,
                         "replan" => 4,
@@ -2235,6 +2271,32 @@ public sealed class MetamagicQualificationEndpointTests
                 output["content"] = "STEERED";
                 finishReason = "stop";
             }
+            else if (scenario == "regions" && results.Length < 3)
+            {
+                bool search = results.Length == 0;
+
+                var call = ReadCall(ResultPath, "region-" + results.Length, false);
+
+                call["function"]!["name"] = search ? "search_workspace" : "read_file";
+
+                call["function"]!["arguments"] = results.Length switch
+                {
+                    0 => """{"pattern":"platformKey","mode":"literal","caseSensitive":true}""",
+                    1 when results[0].Contains(RegionPlan, StringComparison.Ordinal) => RegionPlan,
+                    1 => """{"relativePath":"docs/result.txt","startLine":412,"endLine":495}""",
+                    _ => """{"relativePath":"docs/result.txt","startLine":763,"endLine":785}""",
+                };
+
+                output["tool_calls"] = new JsonArray(call);
+
+                finishReason = "tool_calls";
+            }
+            else if (scenario == "regions")
+            {
+                output["content"] = results[2].Trim().Split('\n')[^2];
+
+                finishReason = "stop";
+            }
             else if (scenario is "index" or "manual" && results.Length == 0)
             {
                 output["tool_calls"] = new JsonArray(ReadCall(ReadyPath, "index", false, predecessorEndLine));
@@ -2532,6 +2594,8 @@ public sealed class MetamagicQualificationEndpointTests
         {
             JsonElement function = call.GetProperty("function");
 
+            if (scenario == "regions" && function.GetProperty("name").GetString() == "search_workspace") return "search";
+
             if (scenario == "discover" && call.GetProperty("id").GetString() == "listing")
             {
                 Assert.Equal("list_directory", function.GetProperty("name").GetString());
@@ -2544,6 +2608,8 @@ public sealed class MetamagicQualificationEndpointTests
             using var arguments = JsonDocument.Parse(function.GetProperty("arguments").GetString()!);
 
             Assert.False(arguments.RootElement.TryGetProperty("metamagic", out _));
+
+            if (scenario == "regions") return arguments.RootElement.GetProperty("relativePath").GetString()!;
 
             if (scenario == "discover" || scenario is "index" or "manual" && call.GetProperty("id").GetString() != "index")
             {

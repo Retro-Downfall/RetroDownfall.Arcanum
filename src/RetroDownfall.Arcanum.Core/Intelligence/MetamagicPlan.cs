@@ -15,6 +15,64 @@ internal enum MetamagicReadOutcome
 
 internal sealed record MetamagicLiteral(string RelativePath, int StartLine, int EndLine);
 
+/// <summary>Advisory candidates derived from visible hit positions. They carry no authority.</summary>
+internal sealed record MetamagicReadPair(MetamagicLiteral First, MetamagicLiteral Second)
+{
+    internal int Lines => First.EndLine - First.StartLine + Second.EndLine - Second.StartLine + 2;
+
+    internal static MetamagicReadPair[] Discover(WorkspaceSearchToolResultEnvelope? page)
+    {
+        if (page is not { Status: "ok", Truncated: false, Matches.Length: >= 2 and <= 256 }) return [];
+
+        List<MetamagicLiteral> regions = [];
+
+        foreach (var match in page.Matches)
+        {
+            if (match is null || match.Path is not { Length: <= 256 } || match.Line is < 1 or > MetamagicPlan.MaxStartLine
+                || !MetamagicPlan.ValidLiteral(new(match.Path, match.Line, match.Line))) return [];
+        }
+
+        // Never include a preview or infer a line past the last observed hit.
+        foreach (var file in page.Matches.GroupBy(hit => hit.Path, StringComparer.Ordinal))
+        {
+            foreach (int line in file.Select(hit => hit.Line).Distinct().Order())
+            {
+                var last = regions.LastOrDefault();
+
+                if (last is not null && last.RelativePath == file.Key && line - last.EndLine <= 80
+                    && line - last.StartLine < 128)
+                    regions[^1] = last with { EndLine = line };
+                else
+                    regions.Add(new(file.Key, Math.Max(1, line - 16), line));
+            }
+        }
+
+        List<MetamagicReadPair> pairs = [];
+
+        for (int i = 0; i < regions.Count && pairs.Count < 2; i++)
+        {
+            var first = regions[i];
+
+            if (i + 1 < regions.Count && first.RelativePath == regions[i + 1].RelativePath)
+                pairs.Add(new(first, regions[++i]));
+            else if (regions.Find(candidate => IsTestOf(first.RelativePath, candidate.RelativePath)) is { } test)
+                pairs.Add(new(first, test));
+        }
+
+        return [.. pairs];
+    }
+
+    private static bool IsTestOf(string source, string other)
+    {
+        string name = Path.GetFileNameWithoutExtension(source);
+
+        string test = Path.GetFileNameWithoutExtension(other);
+
+        return name.Length > 0 && Path.GetExtension(source) == Path.GetExtension(other)
+            && (test == name + "Tests" || test == "test_" + name || test == name + "_test");
+    }
+}
+
 internal sealed record MetamagicPlanNode(string Id, MetamagicLiteral Read);
 
 internal sealed record MetamagicPlanEvaluation(ImmutableArray<string> Eligible, bool Retired, bool Fallback);

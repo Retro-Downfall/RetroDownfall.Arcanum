@@ -3708,7 +3708,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                 string? metamagicMiss = null;
 
-                (string CallId, MeAiChatMessage Message, bool IsRead)? discovery = null;
+                (string CallId, MeAiChatMessage Message, bool IsRead, MetamagicReadPair? Pair)? discovery = null;
 
                 bool readHintOffered = false;
 
@@ -5228,8 +5228,14 @@ public sealed partial class WizardIntelligenceProvider(
                         bool readDiscovery = !readHintOffered && unplannedSequenceRead && confirmedRead?.Evidence is { } page
                             && page.EndLine > page.StartLine;
 
-                        discovery = mayReuse && (readDiscovery || metamagic.IsSequenceDiscovery(streamChatOptions, toolCalls))
-                            ? (toolCalls[^1].CallId, chatMessages[^1], readDiscovery) : null;
+                        if (mayReuse && (readDiscovery || metamagic.IsSequenceDiscovery(streamChatOptions, toolCalls)))
+                        {
+                            var pairs = toolCalls[^1].Name == "search_workspace" && !streamTurnContext.ProtectedContent
+                                && covenantScope?.Protection is null && covenantScope?.DerivedSensitivity is null
+                                ? MetamagicAttempt.SearchPairs(chatMessages[^1]) : [];
+
+                            discovery = (toolCalls[^1].CallId, chatMessages[^1], readDiscovery, pairs.FirstOrDefault());
+                        }
 
                         // If the actor continues one read at a time, respect that choice for this run of reads.
                         readHintOffered = unplannedSequenceRead && (readHintOffered || discovery is { IsRead: true });

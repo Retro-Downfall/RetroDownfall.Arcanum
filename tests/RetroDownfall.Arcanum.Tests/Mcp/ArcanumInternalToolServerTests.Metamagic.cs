@@ -7,6 +7,44 @@ namespace RetroDownfall.Arcanum.Tests.Mcp;
 public sealed partial class ArcanumInternalToolServerTests
 {
     [Theory]
+    [InlineData("ready\n\n", 2, null)]
+    [InlineData("ready\n", 2, null)]
+    [InlineData("ready\rmarker\r", 2, 2)]
+    [InlineData(null, 1, 97)]
+    public async Task Terminal_eof_requires_a_nonempty_suffix_and_keeps_both_ends(string? content, int start, int? actual)
+    {
+        _workspace.WriteFile("notes/proof.txt", content ?? string.Concat(Enumerable.Repeat("line\n", 97)));
+
+        _workspace.WriteFile("ready.txt", "ready");
+
+        await using TestMcpSession session = await CreateSessionAsync();
+
+        NativeReadFileObservation observation = new(
+            NativeReadFileInput.TryCapture(_workspace.Root, "notes/proof.txt"),
+            NativeReadFileInput.TryCapture(_workspace.Root, "ready.txt")) { AllowTerminalEof = true };
+
+        using IDisposable call = PersistedToolInvocationAmbient.Begin(new(Guid.NewGuid(), Guid.NewGuid())
+        {
+            ReadFileObservation = observation,
+        });
+
+        var result = await session.CallToolAsync("read_file", ReadFileArguments(start, 200));
+
+        Assert.False(result.IsError);
+
+        if (actual is null)
+            Assert.Null(observation.Completed);
+        else
+        {
+            var evidence = Assert.IsType<NativeReadFileEvidence>(observation.Completed);
+
+            Assert.Equal(200, evidence.EndLine);
+
+            Assert.Equal(actual, evidence.VerifiedLastLine);
+        }
+    }
+
+    [Theory]
     [InlineData("alpha\nbeta", 2, 2, true, "beta")]
     [InlineData("alpha\nbeta\n", 2, 3, false, "beta")]
     [InlineData("alpha\nbeta\n", 3, 3, false, "")]

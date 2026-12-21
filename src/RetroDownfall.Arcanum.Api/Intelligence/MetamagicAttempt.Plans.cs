@@ -4,6 +4,7 @@ using Microsoft.Extensions.AI;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Infrastructure.Mcp;
+using RetroDownfall.Arcanum.Infrastructure.Mcp.Protocol;
 
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
@@ -177,6 +178,37 @@ internal sealed partial class MetamagicAttempt
     }
 
     internal bool UsesSequence => _harness.Manifest?.UsesSequence == true;
+
+    internal static MetamagicReadPair[] SearchPairs(ChatMessage result)
+    {
+        if (result.Contents is not [FunctionResultContent { Result: string { Length: <= 262144 } json }]) return [];
+
+        try
+        {
+            return MetamagicReadPair.Discover(JsonSerializer.Deserialize(json,
+                McpJsonSerializerContext.Default.WorkspaceSearchToolResultEnvelope));
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    internal static string Suggest(MetamagicReadPair pair)
+    {
+        static JsonObject Arguments(MetamagicLiteral read) => new()
+        {
+            ["relativePath"] = read.RelativePath,
+            ["startLine"] = read.StartLine,
+            ["endLine"] = read.EndLine,
+        };
+
+        var root = Arguments(pair.First);
+
+        root[Control] = new JsonObject { ["version"] = 3, ["reads"] = new JsonArray(Arguments(pair.Second)) };
+
+        return MetamagicManifest.CandidateInstruction + "\n" + root.ToJsonString();
+    }
 
     internal bool IsSequenceDiscovery(ChatOptions native, List<FunctionCallContent> calls) =>
         UsesSequence && !RetireDeclaration && calls.Count > 0
