@@ -18,7 +18,7 @@ using RetroDownfall.Arcanum.Tests.Support;
 
 namespace RetroDownfall.Arcanum.Tests.Cli.CommandCenter;
 
-public sealed class CommandCenterInlineChatTests
+public sealed partial class CommandCenterInlineChatTests
 {
     private const string Logo =
         "▄▀█ █▀█ █▀▀ ▄▀█ █▄ █ █ █ █▀▄▀█\n" +
@@ -69,7 +69,11 @@ public sealed class CommandCenterInlineChatTests
 
         Assert.Equal(color, output.Contains("\e[38;2;220;220;225m", StringComparison.Ordinal));
 
-        Assert.DoesNotContain("\e[?", output);
+        Assert.Contains("\e[?2004h", output);
+
+        Assert.EndsWith("\e[?2004l", output);
+
+        Assert.DoesNotContain("\e[?", output.Replace("\e[?2004h", "").Replace("\e[?2004l", ""));
 
         Assert.DoesNotContain("\e[2J", output);
 
@@ -378,7 +382,7 @@ public sealed class CommandCenterInlineChatTests
         {
             Assert.Equal(1, raw.Split("answer-" + prompt[4..]).Length - 1);
 
-            Assert.Equal(1, raw.Split(prompt).Length - 1);
+            Assert.Equal(1, terminal.Transcript.Split(prompt).Length - 1);
         }
 
         Assert.Equal(40, api.EntryReads);
@@ -567,7 +571,7 @@ public sealed class CommandCenterInlineChatTests
 
         Assert.Equal(1, api.Peak);
 
-        string transcript = TerminalTextSanitizer.SanitizeBlock(terminal.Output.ToString());
+        string transcript = terminal.Transcript;
 
         Assert.Equal(1, transcript.Split(Logo).Length - 1);
 
@@ -595,7 +599,7 @@ public sealed class CommandCenterInlineChatTests
 
         Assert.Equal(0, await LaunchAsync(api, terminal, resume: true));
 
-        string transcript = TerminalTextSanitizer.SanitizeBlock(terminal.Output.ToString());
+        string transcript = terminal.Transcript;
 
         Assert.Matches(@"(?s)^shell\n▄▀█.*You › earlier.*Arcanum › saved.*You › third.*Arcanum › three", transcript);
 
@@ -661,7 +665,7 @@ public sealed class CommandCenterInlineChatTests
     }
 
     private static async Task<int> LaunchAsync(HostApi api, Terminal terminal, bool color = false,
-        bool resume = false, CancellationToken cancellationToken = default)
+        bool resume = false, CancellationToken cancellationToken = default, string model = "fixture-model")
     {
         ServiceCollection services = new();
 
@@ -677,9 +681,9 @@ public sealed class CommandCenterInlineChatTests
 
         services.PostConfigure<ArcanumSettings>(settings =>
         {
-            settings.DefaultModel = "fixture-model";
+            settings.DefaultModel = model;
 
-            settings.Providers = [new ProviderSettings { Name = "Local", Models = [new ModelEntry("fixture-model")] }];
+            settings.Providers = [new ProviderSettings { Name = "Local", Models = [new ModelEntry(model)] }];
         });
 
         await using ServiceProvider provider = services.BuildServiceProvider();
@@ -712,7 +716,48 @@ public sealed class CommandCenterInlineChatTests
 
         public Action<string>? OnWrite { get; init; }
 
-        public int CursorLeft => 0;
+        public int Height => rows;
+
+        public int CursorLeft { get; private set; }
+
+        public string CaretRow => _lines[_row];
+
+        public bool ReflowsOnResize { get; init; }
+
+        public void Shrink(int width)
+        {
+            Width = width;
+
+            for (int i = 0; i <= _row; i++)
+            {
+                string line = _lines[i];
+
+                if (line.Length <= width)
+                {
+                    continue;
+                }
+
+                _lines[i] = line[..width];
+
+                _lines.Insert(i + 1, line[width..]);
+
+                if (i < _row || CursorLeft >= width)
+                {
+                    if (i == _row)
+                    {
+                        CursorLeft -= width;
+                    }
+
+                    _row++;
+                }
+            }
+        }
+
+        public bool Busy { get; private set; }
+
+        public Func<Terminal, bool>? Available { get; init; }
+
+        public Func<ConsoleKeyInfo>? Next { get; init; }
 
         public bool SupportsAnsi => true;
 
@@ -728,7 +773,7 @@ public sealed class CommandCenterInlineChatTests
             {
                 _intercepting = true;
 
-                return OnPoll?.Invoke() ?? true;
+                return OnPoll?.Invoke() ?? Available?.Invoke(this) ?? !Busy;
             }
         }
 
@@ -742,6 +787,11 @@ public sealed class CommandCenterInlineChatTests
         {
             FirstScreen ??= string.Join('\n', _lines.TakeLast(rows));
 
+            if (Next is not null)
+            {
+                return Next();
+            }
+
             char c = keys[_position++];
 
             if (c == '\u0001')
@@ -749,7 +799,7 @@ public sealed class CommandCenterInlineChatTests
                 return new ConsoleKeyInfo('\0', ConsoleKey.PageUp, false, false, true);
             }
 
-            return new ConsoleKeyInfo(c, c == '\n' ? ConsoleKey.Enter : ConsoleKey.A, false, false, false);
+            return c == '\n' ? Key('\r') : Key(c);
         }
 
         // Model the prompt's vertical motion and erasure independently of the raw output.
@@ -769,41 +819,55 @@ public sealed class CommandCenterInlineChatTests
 
             OnWrite?.Invoke(text);
 
-            string[] parts = text.Split("\e[");
-
-            _lines[_row] += TerminalTextSanitizer.SanitizeBlock(parts[0]);
-
-            foreach (string part in parts.Skip(1))
+            if (text.Contains("Working", StringComparison.Ordinal))
             {
-                if (part.StartsWith("1A", StringComparison.Ordinal))
-                {
-                    _row--;
-                }
-                else if (part.StartsWith("1B", StringComparison.Ordinal))
-                {
-                    _row++;
-                }
-                else if (part.StartsWith("2A", StringComparison.Ordinal))
-                {
-                    _row -= 2;
-                }
-                else if (part.StartsWith("2B", StringComparison.Ordinal))
-                {
-                    _row += 2;
-                }
-                else if (part.StartsWith("2K", StringComparison.Ordinal))
-                {
-                    _lines[_row] = "";
-                }
-                else if (part.StartsWith("0J", StringComparison.Ordinal))
-                {
-                    _lines.RemoveRange(_row, _lines.Count - _row);
+                Busy = true;
+            }
+            else if (text.Contains("Enter send", StringComparison.Ordinal))
+            {
+                Busy = false;
+            }
 
-                    _lines.Add("");
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] == '\e')
+                {
+                    int start = i += 2;
+
+                    while (text[i] is < '@' or > '~')
+                    {
+                        i++;
+                    }
+
+                    _ = int.TryParse(text.AsSpan(start, i - start), out int n);
+
+                    switch (text[i])
+                    {
+                        case 'A': _row -= n; break;
+                        case 'B': _row += n; break;
+                        case 'C': CursorLeft += n; break;
+                        case 'K': _lines[_row] = ""; break;
+                        case 'J':
+                            _lines.RemoveRange(_row, _lines.Count - _row);
+
+                            _lines.Add("");
+
+                            break;
+                    }
+                }
+                else if (text[i] == '\r')
+                {
+                    CursorLeft = 0;
+                }
+                else if (text[i] == '\n')
+                {
+                    Advance();
                 }
                 else
                 {
-                    _lines[_row] += TerminalTextSanitizer.SanitizeBlock("\e[" + part);
+                    _lines[_row] += text[i];
+
+                    CursorLeft++;
                 }
             }
         }
@@ -811,6 +875,13 @@ public sealed class CommandCenterInlineChatTests
         public void WriteLine()
         {
             Output.Append('\n');
+
+            Advance();
+        }
+
+        private void Advance()
+        {
+            CursorLeft = 0;
 
             if (++_row == _lines.Count)
             {

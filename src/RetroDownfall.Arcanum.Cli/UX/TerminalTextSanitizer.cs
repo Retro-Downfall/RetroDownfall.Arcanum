@@ -81,7 +81,7 @@ internal static class TerminalTextSanitizer
             return text;
         }
 
-        return ExpandVisibleTabs(FilterControls(StripEscapeSequences(text), preserveNewlines: true));
+        return ExpandVisibleTabs(SanitizeDraft(text));
     }
 
     /// <summary>
@@ -103,6 +103,10 @@ internal static class TerminalTextSanitizer
 
         return ExpandVisibleTabs(FilterControls(StripEscapeSequences(text), preserveNewlines: false));
     }
+
+    // Preserve tabs in the payload. Only the terminal projection expands them.
+    internal static string SanitizeDraft(string text) =>
+        FilterControls(StripEscapeSequences(text), preserveNewlines: true);
 
     private static string FilterControls(string text, bool preserveNewlines)
     {

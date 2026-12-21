@@ -4,7 +4,6 @@ using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Cli.Infrastructure;
 using RetroDownfall.Arcanum.Cli.UX;
 using RetroDownfall.Arcanum.Core.Configuration;
-using Spectre.Console;
 
 namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 
@@ -93,13 +92,33 @@ internal sealed partial class CommandCenterInlineChat(
         // echo once in the line discipline and once in the editor. No key is consumed.
         _ = terminal.KeyAvailable;
 
+        if (terminal.SupportsAnsi)
+        {
+            terminal.Write("\e[?2004h");
+        }
+
+        try
+        {
+            return await ReadTurnsAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (terminal.SupportsAnsi)
+            {
+                terminal.Write("\e[?2004l");
+            }
+        }
+    }
+
+    private async Task<int> ReadTurnsAsync(CancellationToken cancellationToken)
+    {
         while (!state.RequestExit)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             terminal.WriteLine();
 
-            CliLineReadResult input = ReadPrompt(cancellationToken);
+            CliLineReadResult input = await ReadPromptAsync(cancellationToken).ConfigureAwait(false);
 
             if (input.Outcome == CliLineReadOutcome.EndOfInput)
             {
@@ -129,6 +148,8 @@ internal sealed partial class CommandCenterInlineChat(
             {
                 continue;
             }
+
+            WriteLine(Paint(Prompt, _colors.Accent) + TerminalTextSanitizer.SanitizeBlock(input.Line));
 
             if (slash)
             {
@@ -160,7 +181,7 @@ internal sealed partial class CommandCenterInlineChat(
 
             state.TurnCts = turn;
 
-            TurnTranscriptReceipt receipt = await runner.RunTurnAsync(prompt, state, _updates, turn.Token, this).ConfigureAwait(false);
+            TurnTranscriptReceipt receipt = await StreamWithComposerAsync(prompt, turn).ConfigureAwait(false);
 
             await state.FinishTurnResponse(turn).WaitAsync(turn.Token).ConfigureAwait(false);
 
@@ -211,103 +232,6 @@ internal sealed partial class CommandCenterInlineChat(
         }
 
         state.Log.Clear();
-    }
-
-    private CliLineReadResult ReadPrompt(CancellationToken cancellationToken)
-    {
-        int width = terminal.Width;
-
-        bool ansi = terminal.SupportsAnsi && width >= 80;
-
-        if (ansi)
-        {
-            string rule = Paint(new string('─', width - 1), _colors.Rule);
-
-            WriteLine(rule);
-
-            terminal.WriteLine();
-
-            WriteLine(rule);
-
-            terminal.Write(Status(width - 1));
-
-            terminal.Write("\r\e[2A");
-        }
-
-        terminal.Write(Paint(Prompt, _colors.Accent));
-
-        void RemoveRulesBeforeWrap()
-        {
-            if (width == terminal.Width)
-            {
-                terminal.Write("\e[1B\e[2K\e[0J\e[2A\e[2K\e[1B");
-
-                ansi = false;
-            }
-        }
-
-        CliLineReadResult? result = null;
-
-        try
-        {
-            result = CliLineReader.ReadInteractive(
-                terminal,
-                allowEmpty: true,
-                Prompt.Length,
-                cancellationToken,
-                allowOlderPage: state.HasOlderTranscriptEntries,
-                beforeWrap: ansi ? RemoveRulesBeforeWrap : null);
-
-            return result.Value;
-        }
-        finally
-        {
-            // A failed read leaves the cursor on the prompt, unlike a normal submission.
-            if (result is null)
-            {
-                terminal.WriteLine();
-            }
-
-            if (ansi)
-            {
-                ClearPromptDecorations(width, result?.Line ?? string.Empty);
-            }
-        }
-    }
-
-    private void ClearPromptDecorations(int width, string line)
-    {
-        // The caret is one line below the echo. Erase only the live tail, then remove
-        // the upper rule when it is still safe to address it relative to the cursor.
-        terminal.Write("\r\e[0J");
-
-        if (width == terminal.Width && line.GetCellWidth() + Prompt.Length < width)
-        {
-            terminal.Write("\e[2A\e[2K\e[2B");
-        }
-    }
-
-    private string Status(int width)
-    {
-        const string hints = "/ commands  Ctrl+J newline  Enter send";
-
-        string model = state.Model ?? "(default)";
-
-        string provider = string.Empty;
-
-        if (ProviderResolver.TryResolveProviderForModel(settings.CurrentValue, state.Model, out ProviderSettings? selected, out string resolved))
-        {
-            provider = TerminalTextSanitizer.SanitizeLine(selected!.Name);
-
-            model = resolved;
-        }
-
-        string suffix = (provider.Length > 0 ? " · " : "") + TerminalTextSanitizer.SanitizeLine(model);
-
-        int gap = width - provider.GetCellWidth() - suffix.GetCellWidth() - hints.Length;
-
-        return gap < 1 ? Paint(hints, _colors.Muted)
-            : Paint(provider, _colors.Accent) + Paint(suffix + new string(' ', gap) + hints, _colors.Muted);
     }
 
     private string Paint(string text, string foreground) =>

@@ -50,6 +50,11 @@ internal interface ICliLineTerminal
     /// <summary>Width in columns, or 0 when the console cannot report one.</summary>
     int Width { get; }
 
+    int Height => 12;
+
+    /// <summary>Existing normal-buffer rows soft-wrap again when the window narrows.</summary>
+    bool ReflowsOnResize => false;
+
     /// <summary>Column the caret occupies, or -1 when the console cannot report one.</summary>
     int CursorLeft { get; }
 
@@ -94,6 +99,13 @@ internal sealed class SystemCliLineTerminal : ICliLineTerminal
     }, null);
 
     public int Width => TryRead(static () => Console.WindowWidth, 0);
+
+    public bool ReflowsOnResize { get; } =
+        Environment.GetEnvironmentVariable("TMUX") is not null
+        || Environment.GetEnvironmentVariable("WT_SESSION") is not null
+        || Environment.GetEnvironmentVariable("TERM_PROGRAM") is "Apple_Terminal" or "iTerm.app" or "vscode" or "WezTerm" or "ghostty";
+
+    public int Height => TryRead(static () => Console.WindowHeight, 12);
 
     public int CursorLeft => TryRead(static () => Console.CursorLeft, -1);
 
@@ -222,13 +234,9 @@ internal static class CliLineReader
         ICliLineTerminal terminal,
         bool allowEmpty,
         int originColumn,
-        CancellationToken cancellationToken,
-        bool allowOlderPage = false,
-        Action? beforeWrap = null)
+        CancellationToken cancellationToken)
     {
         StringBuilder sb = new();
-
-        int checkAt = beforeWrap is null ? int.MaxValue : Math.Max(1, (terminal.Width - originColumn) / 2);
 
         while (true)
         {
@@ -240,13 +248,6 @@ internal static class CliLineReader
             }
 
             ConsoleKeyInfo key = terminal.ReadKey();
-
-            if (allowOlderPage && sb.Length == 0 && key.Key == ConsoleKey.PageUp && key.Modifiers == ConsoleModifiers.Control)
-            {
-                terminal.WriteLine();
-
-                return new CliLineReadResult(CliLineReadOutcome.OlderPage, null, false);
-            }
 
             if (key.Key == ConsoleKey.C && (key.Modifiers & ConsoleModifiers.Control) != 0)
             {
@@ -314,24 +315,6 @@ internal static class CliLineReader
             }
 
             _ = sb.Append(key.KeyChar);
-
-            // Each subsequent character takes at most two cells. Recheck only when a wrap
-            // is possible, while the first row of the live prompt is still addressable.
-            if (beforeWrap is not null && sb.Length >= checkAt)
-            {
-                int remaining = terminal.Width - originColumn - TerminalCellMetrics.MeasureWidth(sb.ToString());
-
-                if (remaining <= 2)
-                {
-                    beforeWrap();
-
-                    beforeWrap = null;
-                }
-                else
-                {
-                    checkAt = sb.Length + remaining / 2;
-                }
-            }
 
             terminal.Write(key.KeyChar.ToString());
         }
