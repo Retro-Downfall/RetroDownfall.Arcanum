@@ -64,6 +64,8 @@ internal interface ICliLineTerminal
     /// <summary>Whether a keystroke can be taken without blocking.</summary>
     bool KeyAvailable { get; }
 
+    IDisposable? BeginVirtualTerminalInput() => null;
+
     ConsoleKeyInfo ReadKey();
 
     void Write(string text);
@@ -117,6 +119,9 @@ internal sealed class SystemCliLineTerminal : ICliLineTerminal
     /// throws.
     /// </summary>
     public bool KeyAvailable => TryRead(static () => Console.KeyAvailable, true);
+
+    public IDisposable? BeginVirtualTerminalInput() =>
+        OperatingSystem.IsWindows() && SupportsAnsi ? WindowsTerminalInput.Begin() : null;
 
     public ConsoleKeyInfo ReadKey() => Console.ReadKey(intercept: true);
 

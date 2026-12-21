@@ -46,9 +46,24 @@ internal sealed class InlineComposer
             return null;
         }
 
-        if ((c == '\e' || _escape.Length > 0) && DecodeEscape(c))
+        if ((c == '\e' || _escape.Length > 0) && DecodeEscape(c, ref key))
         {
             return null;
+        }
+
+        // ConPTY in VT input mode supplies characters without console key codes.
+        if (key.Key == ConsoleKey.None)
+        {
+            key = c switch
+            {
+                '\r' => Native(ConsoleKey.Enter),
+                '\b' or '\x7f' => Native(ConsoleKey.Backspace),
+                '\x03' => Native(ConsoleKey.C, control: true),
+                '\x04' => Native(ConsoleKey.D, control: true),
+                '\x15' => Native(ConsoleKey.U, control: true),
+                '\x17' => Native(ConsoleKey.W, control: true),
+                _ => key,
+            };
         }
 
         bool control = key.Modifiers.HasFlag(ConsoleModifiers.Control);
@@ -138,7 +153,10 @@ internal sealed class InlineComposer
         return null;
     }
 
-    private bool DecodeEscape(char c)
+    private static ConsoleKeyInfo Native(ConsoleKey key, bool control = false) =>
+        new('\0', key, shift: false, alt: false, control);
+
+    private bool DecodeEscape(char c, ref ConsoleKeyInfo key)
     {
         if (c == '\e')
         {
@@ -163,14 +181,34 @@ internal sealed class InlineComposer
                 return true;
         }
 
-        if (sequence == "\e[" || (sequence.Length is > 2 and < 20 && c is >= '0' and <= '9' or ';'))
+        if (sequence is "\e[" or "\eO" || (sequence.Length is > 2 and < 20 && c is >= '0' and <= '9' or ';'))
         {
             _escape = sequence;
 
             return true;
         }
 
-        return sequence.Length > 2;
+        if (sequence.Length == 2)
+        {
+            return false;
+        }
+
+        ConsoleKey decoded = sequence switch
+        {
+            "\e[A" or "\eOA" => ConsoleKey.UpArrow,
+            "\e[B" or "\eOB" => ConsoleKey.DownArrow,
+            "\e[C" or "\eOC" or "\e[1;5C" => ConsoleKey.RightArrow,
+            "\e[D" or "\eOD" or "\e[1;5D" => ConsoleKey.LeftArrow,
+            "\e[H" or "\eOH" or "\e[1~" or "\e[1;5H" => ConsoleKey.Home,
+            "\e[F" or "\eOF" or "\e[4~" or "\e[1;5F" => ConsoleKey.End,
+            "\e[3~" or "\e[3;5~" => ConsoleKey.Delete,
+            "\e[5;5~" => ConsoleKey.PageUp,
+            _ => ConsoleKey.None,
+        };
+
+        key = Native(decoded, control: sequence.Contains(";5", StringComparison.Ordinal));
+
+        return decoded == ConsoleKey.None;
     }
 
     private void Insert(string value)

@@ -90,6 +90,8 @@ internal sealed partial class CommandCenterInlineChat(
         // On Unix the first Console.KeyAvailable poll puts the TTY into intercepted
         // input mode. Do that before advertising readiness or an immediate paste can
         // echo once in the line discipline and once in the editor. No key is consumed.
+        using IDisposable? inputMode = terminal.BeginVirtualTerminalInput();
+
         _ = terminal.KeyAvailable;
 
         if (terminal.SupportsAnsi)

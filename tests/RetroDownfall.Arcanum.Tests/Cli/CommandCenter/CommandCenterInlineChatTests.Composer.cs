@@ -410,4 +410,21 @@ public sealed partial class CommandCenterInlineChatTests
 
         Assert.DoesNotContain("\e[2J", terminal.Output.ToString());
     }
+
+    [Fact]
+    public async Task Windows_virtual_terminal_keys_preserve_bracketed_paste_and_editing()
+    {
+        using HostApi api = new();
+
+        // Windows virtual-terminal input delivers characters without virtual key codes.
+        const string raw = "\e[200~one\r\n\r\n  two\r\nthree\e[201~\e[D\e[3~E\nend\r\e[A\e[1;5H!\e[F\r/quit\r";
+
+        Queue<ConsoleKeyInfo> keys = new(raw.Select(c => new ConsoleKeyInfo(c, ConsoleKey.None, false, false, false)));
+
+        Terminal terminal = new(12, "") { Next = keys.Dequeue };
+
+        Assert.Equal(0, await LaunchAsync(api, terminal));
+
+        Assert.Equal(["one\n\n  two\nthreE\nend", "!one\n\n  two\nthreE\nend"], api.Requests.Select(r => r.Prompt));
+    }
 }
