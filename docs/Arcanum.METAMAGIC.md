@@ -922,7 +922,22 @@ For a paired check on macOS, run the Native AOT [qualification tool](#native-aot
 
 The two arms receive the same three ordered reads. Each intermediate assistant message must contain only a tool call. Narration would change the persisted answer. The prompt contains no control syntax or expected answer. The observer checks the actor's exact literals, the normalized plan, both receipt links, the selected revision, the hidden marker and the physical sends. A successful comparison requires four sends in the ordinary arm and two with the sequence. An absent proposal or failed grade cannot count as a skip. This probe supplies mechanism evidence only. Production activation still requires [independent qualification](#qualification-and-activation).
 
-In a macOS ARM64 check with Qwen4 35B MLX int8 and Ollama 0.40.25, the ordinary turn used 4 sends and 12,629 total tokens. The sequence used 2 sends and 7,114 tokens with the same answer and all three native results. Wall time was 7.83 and 7.63 seconds respectively. A single pair measures the mechanism on this fixture. Measure elapsed time, provider-reported cache reuse, confirmed callbacks and task score separately on open-ended work.
+#### Measured examples
+
+These local checks used one macOS ARM64 Native AOT host, Qwen4 35B MLX int8 and Ollama 0.40.25. Each pair used a new hidden marker. The first row uses the shipping `chain --sequence` verifier. The other rows are separate local fixtures. Counts include paid selections.
+
+| Task and comparison | Physical calls | Total tokens | Evidence |
+| --- | --- | --- | --- |
+| Three ordered reads, ordinary to sequence | 4 → 2 | 12,627 → 7,180 | Both correct. Two full-range receipts. Turn time was 10.020 s and 9.232 s. |
+| Read lines 1–120, then 1–200 of a 97-line file, ordinary to sequence | 3 → 2 | 9,926 → 7,526 | Both correct. The terminal callback settled once at EOF. |
+| Locate two distant blocks by search, ordinary to sequence | 4 → 3 | 14,425 → 11,574 | Only the sequence met the exact answer requirement. Exclude the pair from savings. |
+| Two candidate pairs, sequence to sequence-fast | 3 → 4 | 11,791 → 11,895 | Both correct. Each confirmed one callback. Fast ranking consumed 99 input and 5 output tokens without displacing another call. |
+
+The selector experiment used displaced and fallback estimates of 12,000 and 2,048 tokens. These estimates determine admission. Measure actual benefit against deterministic discovery before enabling paid ranking. Each comparison above demonstrates behavior on one fixture. Estimate task success and throughput separately on representative, repeated work.
+
+**Context check.** A separate three-file fixture retained all 92,754 bytes of tool results. The verified profile estimated 64,420 tokens for a final input of 50,272, including 34,575 cached tokens. On a cold start the initial request used the byte floor, then the next request used the verified profile. Its final estimate was 64,422 for 50,273 tokens. This leaves roughly 28% headroom on these requests. Both runs returned the expected final provider value but included intermediate narration in the recorded answer, so neither passed the full task grade.
+
+**Correction check.** In an isolated fault-injection test a proxy changed only the first proposal's `reads` key to an unknown field. Qwen4 received one correction and chose two ordinary reads. A separate fallback verifier checked the fresh IDs, absence of the rejected request in history and dispatch, two native results, all four charged requests and the final answer. This completed the task without any callbacks. It did not meet the stricter three-call recovery target. The scripted tests also cover a successful replacement sequence and a second rejection.
 
 ### Reading the sequence counters
 
@@ -930,7 +945,7 @@ The existing log API exposes one `Metamagic metrics` row when an eligible sequen
 
 | Field | Meaning |
 | --- | --- |
-| `Opportunities` | Pairs discovered from native search locations plus any explicit initial pair. Repeated discoveries count again. A candidate may still be suppressed or declined. |
+| `Opportunities` | Pairs discovered from native search locations plus any explicit initial pair. Repeated discoveries count again. A candidate may still be suppressed or declined. An actor can author its own sequence with zero host suggestions. |
 | `SingleReads` | Actor replies containing one read, including a rejected sequence. Host callbacks do not count. |
 | `NoPlan` | Sole valid literal reads with no control while the declaration was eligible. |
 | `Proposed`, `Accepted`, `Rejected` | Replies carrying control, bound plans and invalid proposals. An unavailable input or exhausted budget can leave a proposal unbound. |
