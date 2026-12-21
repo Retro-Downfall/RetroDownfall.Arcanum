@@ -3586,7 +3586,18 @@ public sealed partial class WizardIntelligenceProvider(
                     RecordDecision(disposition);
                 }
 
+                using var sequenceMetrics = metamagic?.UsesSequence == true
+                    ? new MetamagicSequenceMetrics(logger, workAttempt!.Id) : null;
+
                 ChatOptions providerChatOptions = metamagic?.DescribeToProvider(streamChatOptions) ?? streamChatOptions;
+
+                if (metamagic?.RequestedPair is { } requestedPair && !ReferenceEquals(providerChatOptions, streamChatOptions))
+                {
+                    providerChatOptions.Instructions += "\n\n" + MetamagicManifest.RequestedInstruction + "\n"
+                        + MetamagicAttempt.ArgumentsJson(requestedPair);
+
+                    sequenceMetrics!.Opportunities++;
+                }
 
                 if (streamCovenantDispatch.HasAdmittedContent)
                 {
@@ -3746,7 +3757,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                     // Steering can suppress Settle's callback. The resulting provider
                     // fallback belongs to the same retired attempt and must stop too.
-                    if (metamagic is not null && streamToolRoundCount > 0)
+                    if (metamagic is not null && (streamToolRoundCount > 0 || correctingSequence))
                     {
                         workAttempt!.Token.ThrowIfCancellationRequested();
 
@@ -3759,7 +3770,7 @@ public sealed partial class WizardIntelligenceProvider(
                             metamagicMiss ?? metamagic.FallbackReason)
                         : null;
 
-                    if (metamagic is not null && streamToolRoundCount > 0)
+                    if (metamagic is not null && (streamToolRoundCount > 0 || correctingSequence))
                     {
                         var access = await workAttempt!.Work.Metamagic!.IsValidAsync(
                             lease, metamagicInspector, settings.Value, inferenceToken).ConfigureAwait(false)
@@ -3770,6 +3781,17 @@ public sealed partial class WizardIntelligenceProvider(
                             RecordDecision(access);
 
                             if (hostAction is not null) continuation?.Retire(logger, "authorityChanged");
+
+                            if (correctingSequence)
+                            {
+                                inferenceError = "The invalid sequence could not be retried because the attempt changed.";
+
+                                inferenceTypedError = new Error(ErrorCodes.Hub.ProviderToolCallInvalid, inferenceError);
+
+                                streamAccountingStatus = InferenceRunStatus.Failed;
+
+                                break;
+                            }
 
                             hostAction = null;
 
@@ -4493,7 +4515,7 @@ public sealed partial class WizardIntelligenceProvider(
                             }
                         }
 
-                        if (correctingSequence)
+                        if (correctingSequence || (streamToolRoundCount == 0 && metamagic?.RequestedPair is not null))
                         {
                             correctingSequence = false;
 
@@ -4522,17 +4544,25 @@ public sealed partial class WizardIntelligenceProvider(
                             break;
                         }
 
+                        if (metamagic is not null) sequenceMetrics?.ObserveActor(toolCalls);
+
                         Result<MetamagicAttempt.Proposal?> proposal = metamagic is null
                             ? Result<MetamagicAttempt.Proposal?>.Success(null)
                             : metamagic.Decode(toolCalls, roundUpdates, streamToolRoundCount);
 
                         if (metamagic is not null && toolCalls.Count != 0)
+                        {
+                            sequenceMetrics?.ObserveProposal(metamagic.ProposalOutcome);
+
                             logger.LogInformation("Metamagic proposal {Attempt} {Round} {Outcome}",
                                 workAttempt!.Id, streamToolRoundCount, metamagic.ProposalOutcome);
+                        }
 
                         if (metamagic?.IsUnplannedCall(toolCalls, roundUpdates) == true)
                         {
                             unplannedSequenceRead = metamagic.UsesSequence;
+
+                            if (sequenceMetrics is not null) sequenceMetrics.NoPlan++;
 
                             RecordDecision(MetamagicDisposition.NoAuthoredPlan);
                         }
@@ -4549,6 +4579,8 @@ public sealed partial class WizardIntelligenceProvider(
                                 inferenceToken.ThrowIfCancellationRequested();
 
                                 correctingSequence = true;
+
+                                if (sequenceMetrics is not null) sequenceMetrics.Corrections++;
 
                                 logger.LogInformation("Metamagic correction {Attempt} {Round} invalidSequence",
                                     workAttempt!.Id, streamToolRoundCount);
@@ -4647,6 +4679,9 @@ public sealed partial class WizardIntelligenceProvider(
                     ToolExecutionPipeline.ConfirmedNativeRead? confirmedRead = null;
 
                     NativeCheckEvidence? confirmedCheck = null;
+
+                    if (sequenceMetrics is not null && metamagic is not null && toolCalls.Count > 1)
+                        sequenceMetrics.Batches++;
 
                     streamToolRoundCount++;
 
@@ -4891,6 +4926,10 @@ public sealed partial class WizardIntelligenceProvider(
                                     }
                                     finally
                                     {
+                                        if (sequenceMetrics is not null && hostAction is not null
+                                            && streamTurnContext.ReadObservation?.Dispatched == true)
+                                            sequenceMetrics.Dispatched++;
+
                                         streamTurnContext.ReadObservation = null;
 
                                         streamTurnContext.CheckObservation = null;
@@ -5193,6 +5232,12 @@ public sealed partial class WizardIntelligenceProvider(
                         {
                             continuation?.Confirm(logger, successor);
 
+                            if (sequenceMetrics is not null && confirmedRead is not null)
+                            {
+                                if (confirmedRead.Evidence.VerifiedLastLine.HasValue) sequenceMetrics.Eof++;
+                                else sequenceMetrics.Exact++;
+                            }
+
                             RecordDecision(MetamagicDisposition.ExecutedCallback);
                         }
                         else
@@ -5262,9 +5307,13 @@ public sealed partial class WizardIntelligenceProvider(
                                 && covenantScope?.Protection is null && covenantScope?.DerivedSensitivity is null
                                 ? MetamagicAttempt.SearchPairs(chatMessages[^1]) : [];
 
-                            var candidate = pairs.FirstOrDefault();
+                            var named = MetamagicReadPair.Named(pairs, request.Prompt);
 
-                            if (pairs.Length == 2 && metamagic.RanksDiscovery)
+                            var candidate = named ?? pairs.FirstOrDefault();
+
+                            if (sequenceMetrics is not null) sequenceMetrics.Opportunities += pairs.Length;
+
+                            if (pairs.Length == 2 && named is null && metamagic.RanksDiscovery)
                             {
                                 var budget = workAttempt!.Work.Metamagic!;
 
@@ -5275,11 +5324,14 @@ public sealed partial class WizardIntelligenceProvider(
                                     candidate = await metamagic.RankDiscoveryAsync(pairs,
                                         (first, second, token) => MetamagicSelector.SelectAsync(ModelCallExecutor,
                                             chatClientFactory, settings.Value, lease, first, second,
-                                            budget.DisplacedTokens, budget.FallbackTokens, token, discovery: true),
+                                            budget.DisplacedTokens, budget.FallbackTokens, token,
+                                            discoveryHits: (pairs[0].Hits, pairs[1].Hits)),
                                         result => ranking = result, inferenceToken).ConfigureAwait(false);
                                 }
                                 finally
                                 {
+                                    if (sequenceMetrics is not null) sequenceMetrics.Selections += ranking?.Sends ?? 0;
+
                                     if (ranking is not null && await RecordSelectionAsync(ranking, workAttempt.Id,
                                         round, streamAccountingLocal, lease.Provider.Name).ConfigureAwait(false) is { } charged)
                                         streamAccumulatedUsage = AccumulateUsage(streamAccumulatedUsage, charged);
@@ -5320,6 +5372,8 @@ public sealed partial class WizardIntelligenceProvider(
                         {
                             scheduledAction = metamagic.Settle(round, confirmedRead, mayReuse, confirmedCheck);
                         }
+
+                        if (sequenceMetrics is not null && metamagic.GuardMissed) sequenceMetrics.GuardMisses++;
 
                         metamagicMiss = metamagic.PlanOutcome
                             ?? (deferredAction is not null && scheduledAction is null ? "guardMiss" : null);

@@ -287,6 +287,8 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
     private (MetamagicLiteral First, MetamagicLiteral Second, bool HasFallback)? LiteralPair { get; init; }
 
+    internal MetamagicReadPair? RequestedPair { get; private init; }
+
     private bool _conditionalRetired;
 
     internal bool RequiresPrerequisite => LiteralPair is { HasFallback: true } && _harness.Manifest?.UsesTerminalFallback == true;
@@ -509,6 +511,7 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         {
             Assess = Recheck,
             LiteralPair = pair,
+            RequestedPair = selection.Harness.RequestedSequence(request.Prompt),
             _remainingReads = independent.IsEmpty ? null : [.. independent],
             CheckReadBinding = OwnsEffect,
             CheckLaunchBinding = selection.ObserveChecks ? OwnsEffect : null,

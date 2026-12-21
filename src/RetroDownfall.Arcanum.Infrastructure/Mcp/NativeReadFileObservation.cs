@@ -113,6 +113,12 @@ internal sealed class NativeReadFileObservation(
 
     private int _inputRejected;
 
+    private int _dispatched;
+
+    internal bool Dispatched => Volatile.Read(ref _dispatched) != 0;
+
+    internal void MarkDispatched() => Volatile.Write(ref _dispatched, 1);
+
     // The host supplies this check only for a qualified successor, never as tool arguments.
     internal Func<CancellationToken, Task<bool>>? CheckAuthority { get; init; }
 

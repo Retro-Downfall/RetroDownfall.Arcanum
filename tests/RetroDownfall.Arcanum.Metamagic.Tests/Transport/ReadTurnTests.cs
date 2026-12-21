@@ -131,17 +131,151 @@ public sealed class ReadTurnTests
     }
 
     [Fact]
-    public void CompactSequenceRequiresActorLiteralsAndBothNormalizedGraphLinks()
+    public void Sequence_exposes_only_bounded_counter_values_for_the_captured_attempt()
     {
         var receipts = Receipts();
 
         var raw = Evidence("chain-v2", receipts);
 
+        const string counts = "0 1 0 1 1 0 2 2 0 0 0 0 0";
+
+        JsonObject Row(string text) => new() { ["message"] = text, ["secret"] = "PRIVATE-LOG" };
+
+        var row = Row($"Metamagic metrics {Id(2)} {counts}");
+
+        JsonNode? Metrics(params JsonObject[] rows)
+        {
+            raw["metricLogs"] = new JsonArray(rows.Select(r => r.DeepClone()).ToArray());
+
+            return Chain.InspectArm(raw, "sequence", Marker, Key,
+                id => receipts.Single(r => r!["receiptId"].Text() == id)!.AsObject()).Costs["sequenceMetrics"];
+        }
+
+        var report = Assert.IsType<JsonObject>(Metrics(row));
+
+        Assert.Equal(1, report["accepted"].Number());
+
+        Assert.Equal(2, report["dispatched"].Number());
+
+        Assert.Equal(2, report["exact"].Number());
+
+        Assert.Equal(0, report["eof"].Number());
+
+        Assert.DoesNotContain("PRIVATE", report.ToJsonString());
+
+        Assert.DoesNotContain(Id(2), report.ToJsonString());
+
+        Assert.Null(Metrics());
+
+        Assert.Null(Metrics(row, row));
+
+        Assert.Null(Metrics(Row($"Metamagic metrics {Id(3)} {counts}")));
+
+        Assert.Null(Metrics(Row($"Metamagic metrics {Id(2)} -1 1 0 1 1 0 2 2 0 0 0 0 0")));
+
+        Assert.Null(Metrics(Row($"Metamagic metrics {Id(2)} 0 1 0 1 1 0 2 2 1 0 0 0 0")));
+
+        Assert.Null(Metrics(Row($"Metamagic metrics {Id(2)} {counts} PRIVATE")));
+
+        Assert.Null(Metrics(Row($"Metamagic metrics {Id(2)} 0 1 1 1 1 0 2 2 0 0 0 0 0")));
+
+        Assert.Null(Metrics(Row($"Metamagic metrics {Id(2)} 0 1 0 1 1 0 2 2 0 0 0 1 0")));
+
+        var logs = raw["callbackLogs"]!.AsArray();
+
+        logs[0]!["message"] = logs[0]!["message"].Text().Replace("|3 planComplete", "|2 planComplete");
+
+        Assert.Null(Metrics(row));
+    }
+
+    [Theory]
+    [InlineData(false, 3, 0)]
+    [InlineData(true, 2, 1)]
+    public void Sequence_diagnostics_distinguish_unbound_proposals_from_absent_plans(bool unbound, int missing, int proposed)
+    {
+        var raw = Evidence("ordinary", Receipts());
+
+        if (unbound) raw["physicalSends"]![0]!["reply"]!["toolCalls"]![0]!["arguments"] = Chain.Plan(Reads);
+
+        for (int i = 1; i <= 3; i++)
+            raw["callbackLogs"]!.AsArray().Insert(0, new JsonObject
+            {
+                ["message"] = $"Metamagic callback {Id(i + 20)} fallback {Id(1)}|{Id(2)}|revision|{Id(3)}|{i} noPlan"
+            });
+
+        raw["metricLogs"] = new JsonArray(new JsonObject
+        {
+            ["message"] = $"Metamagic metrics {Id(2)} 0 3 {missing} {proposed} 0 0 0 0 0 0 0 0 0"
+        });
+
+        var (_, costs) = Chain.InspectArm(raw, "sequence", Marker, Key, _ => throw new InvalidDataException());
+
+        var report = Assert.IsType<JsonObject>(costs["sequenceMetrics"]);
+
+        Assert.Equal(missing, report["noPlan"].Number());
+
+        Assert.Equal(proposed, report["proposed"].Number());
+
+        Assert.Equal(0, report["accepted"].Number());
+
+        Assert.Equal(0, report["rejected"].Number());
+    }
+
+    private const string SequenceFingerprint = "43a57e43ccc1a97013a871af4062f1275c58eed575c3c5af82cb3067219fce1f";
+
+    [Fact]
+    public void Sequence_metrics_allow_five_confirmations_in_two_sends_without_granting_a_three_read_proof()
+    {
+        var receipts = Receipts();
+
+        var raw = SequenceEvidence(receipts);
+
+        var logs = raw["callbackLogs"]!.AsArray();
+
+        var events = raw["hostEvents"]!.AsArray();
+
+        var reads = raw["physicalSends"]![0]!["reply"]!["toolCalls"]![0]!["arguments"]!["metamagic"]!["reads"]!.AsArray();
+
+        string revision = logs[0]!["message"].Text().Split('|')[2];
+
+        for (int i = 2; i < 5; i++)
+        {
+            reads.Add(Arg($"docs/next{i}.txt"));
+
+            var id = Id(20 + i);
+
+            logs.Insert(1, new JsonObject
+            {
+                ["message"] = $"Metamagic callback {id} register {Id(1)}|{Id(2)}|{revision}|{Id(3)}|{i + 1}|{Id(10 + i)}|{Id(39 + i)}|plan|action|tag"
+            });
+
+            logs.Insert(1, new JsonObject { ["message"] = $"Metamagic callback {id} confirmed {Id(40 + i)} seal" });
+
+            var call = events[4]!.DeepClone();
+
+            call["toolCall"]!["callId"] = "metamagic_" + Id(10 + i).Replace("-", "");
+
+            events.Insert(6, call);
+        }
+
+        logs[0]!["message"] = logs[0]!["message"].Text().Replace("|3 planComplete", "|6 planComplete");
+
+        raw["metricLogs"] = new JsonArray(new JsonObject { ["message"] = $"Metamagic metrics {Id(2)} 1 1 0 1 1 0 5 4 1 0 0 0 0" });
+
+        var (checks, costs) = Chain.InspectArm(raw, "sequence", Marker, Key, _ => throw new InvalidDataException());
+
+        Assert.False(checks["twoCertifiedLinks"].Flag());
+
+        Assert.Equal(5, Assert.IsType<JsonObject>(costs["sequenceMetrics"])["dispatched"].Number());
+    }
+
+    private static JsonObject SequenceEvidence(JsonArray receipts)
+    {
+        var raw = Evidence("chain-v2", receipts);
+
         var manifest = Manifest.Extend(null, "plan:chain", "context:history", "prompt:sequence");
 
-        const string fingerprint = "43a57e43ccc1a97013a871af4062f1275c58eed575c3c5af82cb3067219fce1f";
-
-        raw["callbackLogs"] = Logs(receipts, revision: Manifest.Revision(manifest), fingerprint: fingerprint, nodes: ["read1", "read2"]);
+        raw["callbackLogs"] = Logs(receipts, revision: Manifest.Revision(manifest), fingerprint: SequenceFingerprint, nodes: ["read1", "read2"]);
 
         var first = raw["physicalSends"]![0]!;
 
@@ -158,6 +292,20 @@ public sealed class ReadTurnTests
 
         call["arguments"] = authored;
 
+        return raw;
+    }
+
+    [Fact]
+    public void CompactSequenceRequiresActorLiteralsAndBothNormalizedGraphLinks()
+    {
+        var receipts = Receipts();
+
+        var raw = SequenceEvidence(receipts);
+
+        var authored = raw["physicalSends"]![0]!["reply"]!["toolCalls"]![0]!["arguments"]!;
+
+        var manifest = Manifest.Extend(null, "plan:chain", "context:history", "prompt:sequence");
+
         bool Passes() => Chain.InspectArm(raw, "sequence", Marker, Key,
             id => receipts.Single(r => r!["receiptId"].Text() == id)!.AsObject()).Checks.All(pair => pair.Value.Flag());
 
@@ -169,13 +317,112 @@ public sealed class ReadTurnTests
 
         authored["metamagic"]!["reads"]![1]!["startLine"] = 1;
 
-        raw["callbackLogs"] = Logs(receipts, revision: "other", fingerprint: fingerprint, nodes: ["read1", "read2"]);
+        raw["callbackLogs"] = Logs(receipts, revision: "other", fingerprint: SequenceFingerprint, nodes: ["read1", "read2"]);
 
         Assert.False(Passes());
 
         raw["callbackLogs"] = Logs(receipts, revision: Manifest.Revision(manifest));
 
         Assert.False(Passes());
+    }
+
+    private static JsonObject SequenceArm(string mode, int input, int elapsed)
+    {
+        var receipts = Receipts();
+
+        var raw = mode == "ordinary" ? Evidence(mode, receipts) : SequenceEvidence(receipts);
+
+        if (mode == "sequence")
+            raw["metricLogs"] = new JsonArray(new JsonObject { ["message"] = $"Metamagic metrics {Id(2)} 0 1 0 1 1 0 2 2 0 0 0 0 0" });
+
+        foreach (var send in raw["physicalSends"]!.AsArray())
+        {
+            send!["elapsedMilliseconds"] = 4;
+
+            send["reply"]!["usage"] = new JsonObject
+            {
+                ["prompt_tokens"] = input, ["completion_tokens"] = 2, ["total_tokens"] = input + 2
+            };
+        }
+
+        foreach (var frame in raw["hostEvents"]!.AsArray())
+        {
+            if (frame!["providerCall"] is JsonObject call)
+                call["usage"] = new JsonObject { ["inputTokens"] = input, ["outputTokens"] = 2, ["totalTokens"] = input + 2 };
+        }
+
+        var (checks, costs) = Chain.InspectArm(raw, mode, Marker, Key,
+            id => receipts.Single(r => r!["receiptId"].Text() == id)!.AsObject());
+
+        Assert.All(checks, pair => Assert.True(pair.Value.Flag(), pair.Key));
+
+        return new JsonObject
+        {
+            ["mode"] = mode, ["providerVersion"] = "1.2.3", ["disposition"] = "passed",
+            ["turnElapsedMilliseconds"] = elapsed, ["costs"] = costs, ["checks"] = checks
+        };
+    }
+
+    [Theory]
+    [InlineData(10, 60, 24, 40)]
+    [InlineData(30, 120, -16, -20)]
+    public void Sequence_comparison_reports_signed_total_costs_for_successful_paired_turns(
+        int input, int elapsed, int tokens, int milliseconds)
+    {
+        var arms = new JsonArray(SequenceArm("ordinary", 10, 100), SequenceArm("sequence", input, elapsed));
+
+        var comparison = Chain.Comparison(arms, inspection: false, sequence: true);
+
+        var savings = Assert.IsType<JsonObject>(comparison["netSavings"]);
+
+        Assert.Equal(2, savings["inferenceCalls"].Number());
+
+        Assert.Equal(tokens, savings["tokens"].Number());
+
+        Assert.Equal(milliseconds, savings["turnMilliseconds"].Number());
+
+        Assert.DoesNotContain("PRIVATE", comparison.ToJsonString());
+    }
+
+    [Fact]
+    public void Sequence_comparison_requires_the_baseline_and_every_send_to_be_matched()
+    {
+        var ordinary = SequenceArm("ordinary", 10, 100);
+
+        var sequence = SequenceArm("sequence", 10, 60);
+
+        void Unknown(params JsonObject[] arms)
+        {
+            var comparison = Chain.Comparison(new JsonArray(arms.Select(a => a.DeepClone()).ToArray()), false, true);
+
+            Assert.True(comparison.ContainsKey("netSavings"));
+
+            Assert.Null(comparison["netSavings"]);
+        }
+
+        Unknown(sequence);
+
+        Unknown(ordinary, sequence, sequence);
+
+        foreach (var mutation in new Action<JsonObject>[]
+        {
+            arm => arm["disposition"] = "inconclusive",
+            arm => arm["providerVersion"] = "1.2.4",
+            arm => arm["turnElapsedMilliseconds"] = null,
+            arm => arm["costs"]!["sequenceMetrics"] = null,
+            arm => arm["costs"]!["totalTokens"] = 0,
+            arm => arm["costs"]!["sends"]![1]!["hostUsage"]!["total"] = null,
+            arm => arm["costs"]!["sends"]![1]!["hostUsage"]!["input"] = 11,
+            arm => arm["costs"]!["sends"]![0]!["elapsedMilliseconds"] = null,
+            arm => arm["costs"]!["sends"]!.AsArray().Add(arm["costs"]!["sends"]![0]!.DeepClone())
+        })
+        {
+            var copy = sequence.Copy();
+
+            mutation(copy);
+
+            Unknown(ordinary, copy);
+        }
     }
 
     [Fact]

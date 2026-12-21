@@ -77,6 +77,8 @@ public sealed class MetamagicQualificationEndpointTests
 
         Assert.Equal(firstEnd == 1, run.Decisions.Contains("ExecutedCallback"));
 
+        AssertSequenceMetrics(run, firstEnd == 1 ? "0 1 0 1 1 0 1 1 0 0 0 0 0" : "0 1 0 1 1 0 0 0 0 1 0 0 0");
+
         Assert.Equal(firstEnd == 1 ? marker : "STOP", run.Answer);
 
         Assert.DoesNotContain(marker, run.Requests[1].Body);
@@ -181,6 +183,8 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.Equal(marker, run.Answer);
 
         Assert.Equal(2, run.Decisions.Count(decision => decision == "NoAuthoredPlan"));
+
+        AssertSequenceMetrics(run, "0 2 2 0 0 0 0 0 0 0 0 0 0");
 
         Assert.DoesNotContain("ExecutedCallback", run.Decisions);
 
@@ -1545,6 +1549,8 @@ public sealed class MetamagicQualificationEndpointTests
         var run = await RunAsync("search-v2", streaming, marker, scenario: "discover",
             manifest: MetamagicChainTests.SequenceManifest, terminalSuffix: terminator);
 
+        AssertSequenceMetrics(run, "0 1 0 1 1 0 1 0 1 0 0 0 0");
+
         Assert.Equal(marker, run.Answer);
 
         Assert.Equal(3, run.Requests.Count);
@@ -1577,6 +1583,11 @@ public sealed class MetamagicQualificationEndpointTests
 
         Assert.Equal(enabled, run.Decisions.Contains("ExecutedCallback"));
 
+        if (enabled)
+            AssertSequenceMetrics(run, "1 1 0 1 1 0 1 1 0 0 0 0 0");
+        else
+            Assert.Empty(run.Metrics);
+
         Assert.DoesNotContain(RegionPlan, run.Requests[^1].ToolResults[0]);
 
         Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains(RegionPlan, StringComparison.Ordinal));
@@ -1588,6 +1599,7 @@ public sealed class MetamagicQualificationEndpointTests
     [InlineData("declined", true)]
     [InlineData("uneconomic", true)]
     [InlineData("single", false)]
+    [InlineData("named", false)]
     public async Task Discovery_selection_only_ranks_ambiguous_candidates_and_reconciles_every_send(string outcome, bool ambiguous)
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
@@ -1596,11 +1608,12 @@ public sealed class MetamagicQualificationEndpointTests
 
         var run = await RunAsync("search-v2", true, marker, scenario: "regions", selection: outcome,
             manifest: MetamagicChainTests.SequenceManifest.Replace("sequence", "sequence-fast", StringComparison.Ordinal),
-            task: "Find the platformKey definitions and report the value just before the last one in result.txt.");
+            task: outcome == "named" ? "Inspect platformKey in docs/result.txt and return the last value."
+                : "Find the platformKey definitions and report the value just before the last one.");
 
         bool paid = ambiguous && outcome != "uneconomic";
 
-        bool accepted = outcome is "single" or "selected";
+        bool accepted = outcome is "single" or "selected" or "named";
 
         Assert.Equal(marker, run.Answer);
 
@@ -1610,11 +1623,24 @@ public sealed class MetamagicQualificationEndpointTests
 
         Assert.Equal(accepted, run.Decisions.Contains("ExecutedCallback"));
 
+        AssertSequenceMetrics(run, outcome switch
+        {
+            "single" => "1 1 0 1 1 0 1 1 0 0 0 0 0",
+            "named" => "2 1 0 1 1 0 1 1 0 0 0 0 0",
+            "selected" => "2 1 0 1 1 0 1 1 0 0 0 1 0",
+            "uneconomic" => "2 2 2 0 0 0 0 0 0 0 0 0 0",
+            _ => "2 2 2 0 0 0 0 0 0 0 0 1 0",
+        });
+
         Assert.Equal(accepted, run.Requests[paid ? 2 : 1].Body.Contains("Candidate read_file", StringComparison.Ordinal));
 
         if (paid)
         {
             Assert.DoesNotContain("platformKey", run.Requests[1].Body);
+
+            Assert.Contains("4 hits", run.Requests[1].Body);
+
+            Assert.Contains("2 hits", run.Requests[1].Body);
 
             Assert.DoesNotContain(ResultPath, run.Requests[1].Body);
 
@@ -1637,6 +1663,8 @@ public sealed class MetamagicQualificationEndpointTests
             manifest: MetamagicChainTests.SequenceManifest, proposalFault: repeat ? "again" : null);
 
         Assert.Equal(repeat ? 2 : 3, run.Requests.Count);
+
+        AssertSequenceMetrics(run, repeat ? "0 2 0 2 0 2 0 0 0 0 0 0 1" : "0 2 0 2 1 1 1 1 0 0 0 0 1");
 
         Assert.Contains("invalid read sequence", run.Requests[1].Body);
 
@@ -1664,6 +1692,35 @@ public sealed class MetamagicQualificationEndpointTests
 
             Assert.Equal(324, run.Usage!.TotalTokens);
         }
+    }
+
+    [Theory]
+    [InlineData("Only if that succeeds", true)]
+    [InlineData("If it succeeds", true)]
+    [InlineData("If it contains READY", false)]
+    [InlineData("If it fails", false)]
+    public async Task Sequence_can_prepare_a_pair_only_for_explicit_success_order(string condition, bool expected)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        var run = await RunAsync("search-v2", true, Guid.NewGuid().ToString("N"), scenario: "explicitPair",
+            manifest: MetamagicChainTests.SequenceManifest,
+            task: $"Read lines 1 through 120 of docs/ready.txt. {condition}, read lines 1 through 200 of docs/result.txt. Return the last line.");
+
+        var instructions = JsonNode.Parse(run.Requests[0].Body)!["messages"]!.AsArray()
+            .First(message => message!["role"]!.ToString() == "system")!["content"]!.ToString();
+
+        const string pair = """
+            {"relativePath":"docs/ready.txt","startLine":1,"endLine":120,"metamagic":{"version":3,"reads":[{"relativePath":"docs/result.txt","startLine":1,"endLine":200}]}}
+            """;
+
+        Assert.Equal(expected, instructions.Contains(pair, StringComparison.Ordinal));
+
+        Assert.Single(run.Requests);
+
+        Assert.DoesNotContain(run.Entries, EntryIsTool);
+
+        Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains(pair, StringComparison.Ordinal));
     }
 
     private static async Task<RunObservation> RunAsync(string? mode, bool streaming, string marker,
@@ -2022,7 +2079,7 @@ public sealed class MetamagicQualificationEndpointTests
                         "shortMiddle" or "noProgress" or "manual" => 2,
                         "replan" => 4,
                         "repeat" => 3,
-                        "restart" => 0,
+                        "restart" or "explicitPair" => 0,
                         "judgment" or "revoked" => 1,
                         _ => writeReady && predecessorEndLine == 1 ? 2 : 1,
                     };
@@ -2141,7 +2198,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         if (mode is null) Assert.Empty(callbacks);
 
-        if (selection is not null && selection != "single")
+        if (selection is not null and not ("single" or "named"))
         {
             var decisions = observer.Entries.Select(e => e.Message)
                 .Where(line => line.StartsWith("Metamagic selection ", StringComparison.Ordinal));
@@ -2211,11 +2268,23 @@ public sealed class MetamagicQualificationEndpointTests
             .Where(message => message.StartsWith("Metamagic decision ", StringComparison.Ordinal))
             .Select(message => message.Split(' ')[^1]).ToArray();
 
-        return new(answer, entries.Data!, provider.Requests.ToArray(), provider.AdvertisedProposal, error, continuations, usage, finishReason, outcomes);
+        var metrics = observer.Entries.Select(e => e.Message)
+            .Where(message => message.StartsWith("Metamagic metrics ", StringComparison.Ordinal)).ToArray();
+
+        return new(answer, entries.Data!, provider.Requests.ToArray(), provider.AdvertisedProposal, error, continuations, usage, finishReason, outcomes, metrics);
+    }
+
+    private static void AssertSequenceMetrics(RunObservation run, string expected)
+    {
+        var fields = Assert.Single(run.Metrics).Split(' ');
+
+        Assert.True(Guid.TryParse(fields[2], out _));
+
+        Assert.Equal(expected, string.Join(' ', fields[3..]));
     }
 
     private sealed record RunObservation(string Answer, EntryDto[] Entries, IReadOnlyList<RequestObservation> Requests,
-        bool AdvertisedProposal, string? Error, int Continuations, ChatCompletionUsage? Usage, string? FinishReason, string[] Decisions);
+        bool AdvertisedProposal, string? Error, int Continuations, ChatCompletionUsage? Usage, string? FinishReason, string[] Decisions, string[] Metrics);
 
     private sealed record RequestObservation(string Body, string[] ReadPaths, string[] ToolResults);
 
@@ -2357,6 +2426,12 @@ public sealed class MetamagicQualificationEndpointTests
                 && content.GetRawText().Contains(Correction, StringComparison.Ordinal)))
             {
                 output["content"] = "STEERED";
+                finishReason = "stop";
+            }
+            else if (scenario == "explicitPair")
+            {
+                output["content"] = "STOP";
+
                 finishReason = "stop";
             }
             else if (scenario == "correctSequence" && results.Length == 0)

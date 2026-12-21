@@ -69,11 +69,12 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         // policy keeps the earlier precise declaration. Historical scopes are unchanged.
         string domain = Scope == "reads" ? "arcanum.metamagic.revision.v2.exact-ranges\0" : "arcanum.metamagic.revision.v2\0";
 
-        if (UsesSequence) domain += "ordered-reads.v3.discovery.v3.terminal-eof.v1\0" + CandidateInstruction + "\0"
+        if (UsesSequence) domain += "ordered-reads.v3.discovery.v4.terminal-eof.v1\0" + CandidateInstruction + "\0"
+            + RequestedInstruction + "\0"
             + SequenceInstruction + "\0" + SequenceHint + "\0"
             + DiscoveryInstruction + "\0" + ReadDiscoveryInstruction + "\0" + CorrectionInstruction + "\0";
 
-        if (RanksDiscovery) domain += "rank-discovery.v1\0" + RankingInstruction + "\0";
+        if (RanksDiscovery) domain += "rank-discovery.v2\0" + RankingInstruction + "\0";
 
         return MetamagicVerifier.Hash(domain + JsonSerializer.Serialize(revision, MetamagicJson.Default.MetamagicRevision));
     }
@@ -139,6 +140,10 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
     internal const string RankingInstruction = """
         Choose one optional two-region suggestion for the primary model. Prefer concentrated evidence with less unrelated context. Abstain if the counts alone cannot distinguish the choices. Return only JSON {"id":"a"}, {"id":"b"} or {"id":"abstain"}.
         """;
+
+    internal const string RequestedInstruction =
+        "The user requested two ranges in success order. If this matches the task, send one read_file call "
+        + "with these exact arguments. The host waits for success before reading the second range.";
 
     internal const string CandidateInstruction =
         "Candidate read_file arguments from visible search locations. Use only if you need both ranges, in this order, "

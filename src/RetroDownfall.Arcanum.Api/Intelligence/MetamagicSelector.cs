@@ -29,7 +29,7 @@ internal static class MetamagicSelector
     internal static async Task<MetamagicSelectorResult> SelectAsync(IModelCallExecutor executor,
         IChatClientFactory factory, ArcanumSettings settings, ChatClientLease actor,
         int firstLines, int secondLines, int? displacedTokens, int? fallbackTokens, CancellationToken ct,
-        bool discovery = false)
+        (int First, int Second)? discoveryHits = null)
     {
         long start = Stopwatch.GetTimestamp();
 
@@ -90,8 +90,8 @@ internal static class MetamagicSelector
 
             identity.DispatchPolicy.Selector = admission;
 
-            string prompt = discovery
-                ? MetamagicManifest.RankingInstruction + FormattableString.Invariant($" a: {firstLines} lines. b: {secondLines} lines.")
+            string prompt = discoveryHits is { } hits
+                ? MetamagicManifest.RankingInstruction + FormattableString.Invariant($" a: {firstLines} lines, {hits.First} hits. b: {secondLines} lines, {hits.Second} hits.")
                 : FormattableString.Invariant(
                 $$"""Metamagic selector. Two independent reads are eligible. Choose the shorter read first. a: {{firstLines}} lines. b: {{secondLines}} lines. Return only JSON {"id":"a"}, {"id":"b"} or {"id":"abstain"}.""");
 

@@ -39,6 +39,28 @@ internal sealed partial class MetamagicHarness
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SuccessPair();
 
+    private const string SequenceTarget = @"(?:read|inspect|open) " + LineRange
+        + @"(?:" + FileName + @"|(?<path>[a-z0-9_./-]{1,256}))";
+
+    // This grammar supplies an optional argument example only. It never authorizes a call.
+    [GeneratedRegex(@"\A" + SequenceTarget + @"\. (?:only )?if (?:it|that|the (?:first )?read) succeeds,? "
+        + SequenceTarget + @"(?:\. If the file is shorter, (?:use|accept) (?:the )?(?:lines returned|available lines))?"
+        + @"(?:\. (?:return|report|answer) [a-z0-9 -]{1,128})?(?:\. Do not modify files)?\.?\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex OrderedRequest();
+
+    internal MetamagicReadPair? RequestedSequence(string prompt)
+    {
+        if (Manifest?.UsesSequence != true || prompt is not { Length: > 0 and <= 4096 } || !Ascii.IsValid(prompt)) return null;
+
+        string text = prompt.Trim().Replace(" through ", "-", StringComparison.OrdinalIgnoreCase);
+
+        var reads = Extract(OrderedRequest().Match(text));
+
+        return reads is [var first, var second] && MetamagicPlan.ValidLiteral(first) && MetamagicPlan.ValidLiteral(second)
+            ? new(first, second) : null;
+    }
+
     private const string JoinPattern = @"(?:commas?|spaces?|hyphens?|slashes?|newlines?)";
 
     private const string FormatPattern = @"(?: in that order)?(?:, separated by " + JoinPattern + @"(?: with no spaces)?)?"

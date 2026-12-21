@@ -210,7 +210,10 @@ internal sealed partial class MetamagicAttempt
         }
     }
 
-    internal static string Suggest(MetamagicReadPair pair)
+    internal static string Suggest(MetamagicReadPair pair) =>
+        MetamagicManifest.CandidateInstruction + "\n" + ArgumentsJson(pair);
+
+    internal static string ArgumentsJson(MetamagicReadPair pair)
     {
         static JsonObject Arguments(MetamagicLiteral read) => new()
         {
@@ -223,7 +226,7 @@ internal sealed partial class MetamagicAttempt
 
         root[Control] = new JsonObject { ["version"] = 3, ["reads"] = new JsonArray(Arguments(pair.Second)) };
 
-        return MetamagicManifest.CandidateInstruction + "\n" + root.ToJsonString();
+        return root.ToJsonString();
     }
 
     internal bool IsSequenceDiscovery(ChatOptions native, List<FunctionCallContent> calls) =>

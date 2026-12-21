@@ -880,6 +880,8 @@ Control version 3 applies only to this declaration. Use the existing version 2 s
 
 The provider sees a hint on the read declaration and one example in `ChatOptions.Instructions`. The Wizard clones the options and preserves the caller's instructions. A structured-output repair uses the native options because it cannot interpret new proposals. Other prompt families keep their existing revision identity.
 
+**Explicit order.** For two distinct literal files and an explicit success condition, Core can prepare an optional first-request example that preserves both ranges. The bounded English matcher accepts `Read lines 3 through 8 of a.txt. If it succeeds, read lines 12-20 of b.txt.` It declines unknown instructions, content-dependent choices and failure branches. This extra example disappears after the initial response. Only the actor can submit a call.
+
 Discovery can happen inside a file. For example, an index can identify two distant definitions, or a source file can identify its helpers. The next provider request can include a short planning hint after either of these observations.
 
 - A successful round consisting entirely of native `list_directory` or `search_workspace` calls.
@@ -889,7 +891,7 @@ The Wizard offers the read hint at most once during a run of consecutive unplann
 
 The Wizard checks the original message identity and result ID. A duplicate-history reference, repetition, recovery advice, steering or loss of eligibility suppresses the hint. Only a fresh, successful native search may supply a concrete candidate. The actor still decides which literal arguments to submit. The hint preserves message order, contributes to the measured request and yields to context pressure before semantic material or tool evidence is dropped. It disappears on scope exit, including cancellation and fallback. The original result remains in history. The sequence revision binds the trigger policy and the system instruction, tool description hint and both discovery hints.
 
-**Search candidates.** The Wizard uses the last visible native search result on an eligible round. Core ignores previews and cursors, validates the paths and line numbers, coalesces nearby hits within a bounded page and identifies matching source and test names. It offers up to two pairs in search order. It skips malformed, protected or truncated pages. Each suggested range starts up to 16 lines before its first hit and ends at its last known hit, so discovery does not guess the length of a file.
+**Search candidates.** The Wizard uses the last visible native search result on an eligible round. Core ignores previews and cursors, validates the paths and line numbers, coalesces nearby hits within a bounded page and identifies matching source and test names. It takes up to two pairs from the page and orders them by ordinal path. It skips malformed, protected or truncated pages. Each suggested range starts up to 16 lines before its first hit without overlapping the preceding range and ends at its last known hit, so discovery does not guess the length of a file.
 
 For hits at 428, 495, 779 and 785 in one file, the Wizard can prepare one complete version 3 call for 412–495 and 763–785. The candidate appears only on the next provider pass. The model can accept the arguments, change them or ignore them. The host validates the submitted proposal and captures the actual inputs through the ordinary compiler and tool pipeline. A hit gives no authority to read a file. Explicit user ranges and content-dependent choices take precedence.
 
@@ -903,9 +905,9 @@ To audit a trace, group tool results by physical provider request and distinguis
 
 When a result determines the next target, the model should omit the control and inspect that result. The host never infers authority or dependencies from adjacent calls. An incomplete range, stale file identity or unavailable receipt cannot release the next read. A submitted sequence has one successor and never needs a model to decide whether a guard passed.
 
-**Optional fast ranking.** Use the alternate `prompt:sequence-fast` operation with the same `plan:chain`, `scope:always` and `selection:none`. Selection of executable forks remains a separate contract. With one candidate the Wizard projects it directly. With two candidates of different lengths the Wizard can ask the configured fast role which pair to suggest. At most one ranking attempt is available per interpreter. The model receives line counts and opaque options. It cannot see the search text, name files, add arguments or directly release a read.
+**Optional fast ranking.** Use the alternate `prompt:sequence-fast` operation with the same `plan:chain`, `scope:always` and `selection:none`. Selection of executable forks remains a separate contract. With one candidate the Wizard projects it directly. When the task explicitly names a path unique to one pair, that pair takes priority without an inference. For two remaining candidates of different lengths the Wizard can ask the configured fast role which pair to suggest. At most one ranking attempt is available per interpreter. The model receives line counts, distinct matching line counts and opaque options. It cannot see the search text, name files, add arguments or directly release a read.
 
-The existing isolated evaluation budgets `ARCANUM_METAMAGIC_TRAINING_DISPLACED_TOKENS` and `ARCANUM_METAMAGIC_TRAINING_FALLBACK_TOKENS` must both be positive. The final serialized selector request, framing, answer allowance and fallback must together cost less than the expected displaced tokens and fit the context. The fast role uses a separate Microsoft.Extensions.AI lease on the same local Ollama route. No estimate, an exact tie, insufficient budget, refusal, timeout, invalid selection or lost eligibility leaves the actor with ordinary discovery guidance. Cancellation stops the turn. Input identities and the active owner are checked across the await. Every physical selection is charged, even a failed one. This is an opt-in experiment. Paying for a selection can consume the entire inference-call saving from a single callback.
+The existing isolated evaluation budgets `ARCANUM_METAMAGIC_TRAINING_DISPLACED_TOKENS` and `ARCANUM_METAMAGIC_TRAINING_FALLBACK_TOKENS` must both be positive. The final serialized selector request, framing, answer allowance and fallback must together cost less than the expected displaced tokens and fit the context. The fast role uses a separate Microsoft.Extensions.AI lease on the same local Ollama route. No estimate, an exact tie, insufficient budget, refusal, timeout, invalid selection or lost eligibility leaves the actor with ordinary discovery guidance. Cancellation stops the turn. Input identities and the active owner are checked across the await. Every physical selection enters accounting, including failures. Missing usage after dispatch makes the cost uncertain. This is an opt-in experiment. Paying for a selection can consume the entire inference-call saving from a single callback.
 
 Ollama can reuse a stable prefix on this path through its own cache. The sequence declaration changes the native schema, so it has no proof for the explicit V2 cache layout. The Wizard uses its ordinary layout and preserves tool history when it fits. A provider's cached input count measures reuse. On requests eligible for V2, changing from a cold estimate to a verified tokenizer changes the scope marker. Compare consecutive warm sends to evaluate reuse after that transition.
 
@@ -921,6 +923,24 @@ For a paired check on macOS, run the Native AOT [qualification tool](#native-aot
 The two arms receive the same three ordered reads. Each intermediate assistant message must contain only a tool call. Narration would change the persisted answer. The prompt contains no control syntax or expected answer. The observer checks the actor's exact literals, the normalized plan, both receipt links, the selected revision, the hidden marker and the physical sends. A successful comparison requires four sends in the ordinary arm and two with the sequence. An absent proposal or failed grade cannot count as a skip. This probe supplies mechanism evidence only. Production activation still requires [independent qualification](#qualification-and-activation).
 
 In a macOS ARM64 check with Qwen4 35B MLX int8 and Ollama 0.40.25, the ordinary turn used 4 sends and 12,629 total tokens. The sequence used 2 sends and 7,114 tokens with the same answer and all three native results. Wall time was 7.83 and 7.63 seconds respectively. A single pair measures the mechanism on this fixture. Measure elapsed time, provider-reported cache reuse, confirmed callbacks and task score separately on open-ended work.
+
+### Reading the sequence counters
+
+The existing log API exposes one `Metamagic metrics` row when an eligible sequence interpreter exits. The first field is the attempt ID. All remaining fields are counts, in the order below. They carry no file paths, arguments, prompt fragments, answers or tool contents. Treat missing or ambiguous rows as unknown.
+
+| Field | Meaning |
+| --- | --- |
+| `Opportunities` | Pairs discovered from native search locations plus any explicit initial pair. Repeated discoveries count again. A candidate may still be suppressed or declined. |
+| `SingleReads` | Actor replies containing one read, including a rejected sequence. Host callbacks do not count. |
+| `NoPlan` | Sole valid literal reads with no control while the declaration was eligible. |
+| `Proposed`, `Accepted`, `Rejected` | Replies carrying control, bound plans and invalid proposals. An unavailable input or exhausted budget can leave a proposal unbound. |
+| `Dispatched` | Guarded reads that reached the native reader after the final authority and input checks. A reservation alone cannot increment it. |
+| `Exact`, `Eof` | Distinct settlements for full requested ranges and intact terminal suffixes. |
+| `GuardMisses` | Failed prerequisites or evidence checks. A miss can occur before dispatch. |
+| `Batches` | Admitted multi-tool actor rounds. |
+| `Selections`, `Corrections` | Fast ranking sends and claimed sequence repairs. Consult provider evidence for actual billed usage. |
+
+For a paired `chain --sequence` run, inspect `arms[].costs.sequenceMetrics` and `comparison.netSavings`. A positive difference means the sequence used fewer calls, tokens or milliseconds than the ordinary arm. Zero and negative differences are meaningful. An incomplete or unsuccessful comparison cannot establish net savings. Always check both task grades, the independent receipt checks, physical sends and provider totals. A confirmation alone cannot prove how many requests the actor would have made without Metamagic.
 
 ### Correcting a rejected sequence
 

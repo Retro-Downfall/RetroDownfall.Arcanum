@@ -7,6 +7,21 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
 public sealed partial class MetamagicChainTests
 {
+    [Fact]
+    public void Nonproposal_tool_rejection_does_not_inflate_the_rejected_plan_count()
+    {
+        var log = new RetroDownfall.Arcanum.Tests.Support.CapturedLogProvider();
+
+        using (var metrics = new MetamagicSequenceMetrics(log.CreateLogger("test"), Guid.NewGuid()))
+        {
+            metrics.ObserveActor([new("reserved", "read_file", null)]);
+
+            metrics.ObserveProposal("rejected");
+        }
+
+        Assert.EndsWith(" 0 1 0 0 0 0 0 0 0 0 0 0 0", Assert.Single(log.Entries).Message);
+    }
+
     internal const string SequenceManifest = """
         {"version":2,"compiler":"read-v2","plan":"chain","context":"history","selection":"none",
          "adapter":"native-read-v1","evidence":"receipts-v2","scope":"always","prompt":"sequence",

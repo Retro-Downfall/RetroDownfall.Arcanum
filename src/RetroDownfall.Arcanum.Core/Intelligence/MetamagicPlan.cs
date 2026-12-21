@@ -18,7 +18,42 @@ internal sealed record MetamagicLiteral(string RelativePath, int StartLine, int 
 /// <summary>Advisory candidates derived from visible hit positions. They carry no authority.</summary>
 internal sealed record MetamagicReadPair(MetamagicLiteral First, MetamagicLiteral Second)
 {
+    internal int Hits { get; init; }
+
     internal int Lines => First.EndLine - First.StartLine + Second.EndLine - Second.StartLine + 2;
+
+    internal static MetamagicReadPair? Named(MetamagicReadPair[] pairs, string prompt)
+    {
+        if (pairs is not [var first, var second] || prompt.Length > 65536) return null;
+
+        static bool Part(char c) => char.IsLetterOrDigit(c) || c is '_' or '-' or '/' or '\\' or '.';
+
+        bool Mentions(string path)
+        {
+            ReadOnlySpan<char> text = prompt;
+
+            while (text.IndexOf(path, StringComparison.Ordinal) is int index && index >= 0)
+            {
+                int end = index + path.Length;
+
+                if ((index == 0 || !Part(text[index - 1])) && (end == text.Length || !Part(text[end])
+                    || (text[end] == '.' && (end + 1 == text.Length || char.IsWhiteSpace(text[end + 1]))))) return true;
+
+                text = text[end..];
+            }
+
+            return false;
+        }
+
+        bool Found(MetamagicReadPair pair) => Mentions(pair.First.RelativePath) || Mentions(pair.Second.RelativePath);
+
+        return (Found(first), Found(second)) switch
+        {
+            (true, false) => first,
+            (false, true) => second,
+            _ => null,
+        };
+    }
 
     internal static MetamagicReadPair[] Discover(WorkspaceSearchToolResultEnvelope? page)
     {
@@ -43,7 +78,11 @@ internal sealed record MetamagicReadPair(MetamagicLiteral First, MetamagicLitera
                     && line - last.StartLine < 128)
                     regions[^1] = last with { EndLine = line };
                 else
-                    regions.Add(new(file.Key, Math.Max(1, line - 16), line));
+                {
+                    int floor = last?.RelativePath == file.Key ? last.EndLine + 1 : 1;
+
+                    regions.Add(new(file.Key, Math.Max(floor, line - 16), line));
+                }
             }
         }
 
@@ -59,7 +98,12 @@ internal sealed record MetamagicReadPair(MetamagicLiteral First, MetamagicLitera
                 pairs.Add(new(first, test));
         }
 
-        return [.. pairs.OrderBy(pair => pair.First.RelativePath, StringComparer.Ordinal)];
+        int CountHits(MetamagicLiteral range) => page.Matches
+            .Where(hit => hit.Path == range.RelativePath && hit.Line >= range.StartLine && hit.Line <= range.EndLine)
+            .Select(hit => hit.Line).Distinct().Count();
+
+        return [.. pairs.OrderBy(pair => pair.First.RelativePath, StringComparer.Ordinal)
+            .Select(pair => pair with { Hits = CountHits(pair.First) + CountHits(pair.Second) })];
     }
 
     private static bool IsTestOf(string source, string other)

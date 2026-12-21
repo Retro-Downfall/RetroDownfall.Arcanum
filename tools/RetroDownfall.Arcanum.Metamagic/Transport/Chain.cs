@@ -187,6 +187,8 @@ internal static partial class Chain
 
                     raw["callbackLogs"] = (await LogsAsync(host, token)).DeepClone();
 
+                    if (mode == "sequence") raw["metricLogs"] = await MetricLogsAsync(host, token);
+
                     if (probe is HistoryProbe measured) raw["embeddingRequests"] = measured.Embeddings.DeepClone();
 
                     if (probe is not null) probe.CaptureStages(raw, await LogsAsync(host, token, all: true));
@@ -248,6 +250,9 @@ internal static partial class Chain
         }
 
         report["costs"] ??= SummarizeSends(raw["physicalSends"]!.AsArray(), CompletedUsage(raw["hostEvents"]!.AsArray()));
+
+        if (mode == "sequence" && report["costs"] is JsonObject fallback && !fallback.ContainsKey("sequenceMetrics"))
+            fallback["sequenceMetrics"] = null;
 
         report["elapsedMilliseconds"] = clock.ElapsedMilliseconds;
 
@@ -381,22 +386,31 @@ internal static partial class Chain
             arms.Add((JsonNode)await RunArmAsync(args, marker, mode, probe, token));
         }
 
-        var ordinary = arms[0]!["costs"]!;
-
-        var candidate = arms[^1]!["costs"]!;
-
         report["comparison"] = selection ? SelectionProbe.Comparison(arms) : history ? HistoryProbe.Comparison(arms)
-            : new JsonObject
-            {
-                ["ordinaryPhysicalSends"] = ordinary["forwarded"]!.DeepClone(),
-                ["chainPhysicalSends"] = candidate["forwarded"]!.DeepClone(),
-                ["ordinaryTotalTokens"] = ordinary["totalTokens"]?.DeepClone(),
-                ["chainTotalTokens"] = candidate["totalTokens"]?.DeepClone(),
-                ["samePromptAndFreshMarker"] = !inspection
-            };
+            : Comparison(arms, inspection, sequence);
 
         if (arms.All(arm => arm!["disposition"].Text() == "passed")) report["disposition"] = "passed";
 
         return report;
+    }
+
+    internal static JsonObject Comparison(JsonArray arms, bool inspection, bool sequence)
+    {
+        var ordinary = arms.FirstOrDefault(arm => AsText(arm?["mode"]) == "ordinary")?["costs"];
+
+        var candidate = arms.LastOrDefault()?["costs"];
+
+        var comparison = new JsonObject
+        {
+            ["ordinaryPhysicalSends"] = ordinary?["forwarded"]?.DeepClone(),
+            ["chainPhysicalSends"] = candidate?["forwarded"]?.DeepClone(),
+            ["ordinaryTotalTokens"] = ordinary?["totalTokens"]?.DeepClone(),
+            ["chainTotalTokens"] = candidate?["totalTokens"]?.DeepClone(),
+            ["samePromptAndFreshMarker"] = !inspection
+        };
+
+        if (sequence) comparison["netSavings"] = inspection ? null : NetSavings(arms);
+
+        return comparison;
     }
 }

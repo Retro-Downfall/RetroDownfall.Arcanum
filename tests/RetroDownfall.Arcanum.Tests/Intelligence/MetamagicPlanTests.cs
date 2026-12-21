@@ -9,6 +9,19 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 public sealed class MetamagicPlanTests
 {
     [Fact]
+    public void Discovery_never_repeats_an_overlap_at_the_page_boundary()
+    {
+        var pair = Assert.Single(MetamagicReadPair.Discover(new()
+        {
+            Matches = [new("a.txt", 17, 1, ""), new("a.txt", 87, 1, ""), new("a.txt", 128, 1, ""), new("a.txt", 129, 1, "")],
+        }));
+
+        Assert.Equal(128, pair.First.EndLine);
+
+        Assert.Equal(129, pair.Second.StartLine);
+    }
+
+    [Fact]
     public void Discovery_coalesces_duplicate_positions_and_ignores_unrelated_paths_and_preview_text()
     {
         WorkspaceSearchToolResultEnvelope page = new()

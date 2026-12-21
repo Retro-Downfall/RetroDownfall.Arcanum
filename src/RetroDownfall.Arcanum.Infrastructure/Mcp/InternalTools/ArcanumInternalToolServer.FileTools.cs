@@ -176,6 +176,8 @@ internal sealed partial class ArcanumInternalToolServer
 
             try
             {
+                observation?.MarkDispatched();
+
                 // Strips a leading UTF-8 BOM the same way the whole-file path does
                 // (SecureFileReader.DecodeUtf8), so a file saved with one numbers its lines identically
                 // through both read paths. detectEncodingFromByteOrderMarks is left off below because

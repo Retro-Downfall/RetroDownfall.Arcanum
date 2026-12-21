@@ -135,6 +135,8 @@ public sealed partial class ArcanumInternalToolServerTests
 
         Assert.True(observation.InputRejected);
 
+        Assert.False(observation.Dispatched);
+
         Assert.Null(observation.Completed);
     }
 
@@ -173,6 +175,8 @@ public sealed partial class ArcanumInternalToolServerTests
         Assert.True(result.IsError);
 
         Assert.True(observation.InputRejected);
+
+        Assert.False(observation.Dispatched);
 
         Assert.Null(observation.Completed);
 
@@ -236,6 +240,8 @@ public sealed partial class ArcanumInternalToolServerTests
         Assert.DoesNotContain("marker", Assert.Single(result.Content).Text, StringComparison.Ordinal);
 
         Assert.True(observation.InputRejected);
+
+        Assert.False(observation.Dispatched);
 
         Assert.Null(observation.Completed);
     }

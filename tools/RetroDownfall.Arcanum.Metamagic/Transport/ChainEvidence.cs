@@ -154,6 +154,8 @@ internal static partial class Chain
 
         var costs = SummarizeSends(sends, completions);
 
+        if (mode == "sequence") costs["sequenceMetrics"] = SequenceMetrics(raw, sends);
+
         checks["usageDoesNotConflict"] = costs["sends"]!.AsArray().All(row =>
             row!["totalMatchesHost"] is null || IsTrue(row["totalMatchesHost"]));
 
