@@ -5296,16 +5296,22 @@ public sealed partial class WizardIntelligenceProvider(
                         bool mayReuse = !repeatedRound && !offeredGuidance && roundCompletedSuccessfully
                             && workAttempt is { WasSteered: false };
 
-                        // A full source page can reveal imports or distant definitions just as a search can.
-                        // Leave single-line values, partial reads, batches and callback results untouched.
-                        bool readDiscovery = !readHintOffered && unplannedSequenceRead && confirmedRead?.Evidence is { } page
-                            && page.EndLine > page.StartLine;
+                        bool unprotected = !streamTurnContext.ProtectedContent
+                            && covenantScope?.Protection is null && covenantScope?.DerivedSensitivity is null;
+
+                        var page = mayReuse && unprotected && unplannedSequenceRead ? confirmedRead?.Evidence : null;
+
+                        MetamagicReadPair? paging = metamagic.ObservePaging(unplannedSequenceRead, page);
+
+                        bool readDiscovery = paging is not null
+                            || (!readHintOffered && page is not null && page.EndLine > page.StartLine);
 
                         if (mayReuse && (readDiscovery || metamagic.IsSequenceDiscovery(streamChatOptions, toolCalls)))
                         {
-                            var pairs = toolCalls[^1].Name == "search_workspace" && !streamTurnContext.ProtectedContent
-                                && covenantScope?.Protection is null && covenantScope?.DerivedSensitivity is null
-                                ? MetamagicAttempt.SearchPairs(chatMessages[^1]) : [];
+                            MetamagicReadPair[] pairs = paging is not null ? [paging] : [];
+
+                            if (unprotected && toolCalls[^1].Name == "search_workspace")
+                                pairs = MetamagicAttempt.SearchPairs(chatMessages[^1]);
 
                             var named = MetamagicReadPair.Named(pairs, request.Prompt);
 
@@ -5341,7 +5347,7 @@ public sealed partial class WizardIntelligenceProvider(
                             discovery = (toolCalls[^1].CallId, chatMessages[^1], readDiscovery, candidate);
                         }
 
-                        // If the actor continues one read at a time, respect that choice for this run of reads.
+                        // The generic advice is shown once. A new paging pattern can yield one concrete pair.
                         readHintOffered = unplannedSequenceRead && (readHintOffered || discovery is { IsRead: true });
 
                         if (metamagic.SupportsSelection)

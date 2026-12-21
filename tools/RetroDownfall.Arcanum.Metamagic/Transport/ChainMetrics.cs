@@ -68,14 +68,17 @@ internal static partial class Chain
 
             int proposed = groups.Count(Proposed);
 
-            int searches = groups.Count(g => g is [JsonObject call] && AsText(call["name"]) == "search_workspace");
+            int searches = groups.Count(g => g is [.., JsonObject last] && AsText(last["name"]) == "search_workspace"
+                && g.All(call => AsText(call?["name"]) is "list_directory" or "search_workspace"));
+
+            int paging = Math.Min(Value("noPlan") / 2, PossiblePagingRuns(groups));
 
             int dispatched = raw["hostEvents"]!.AsArray().Count(e => AsText(e?["type"]) == "toolCall" &&
                 AsText(e?["toolCall"]?["callId"])?.StartsWith("metamagic_", StringComparison.Ordinal) == true);
 
             if (Value("singleReads") != reads.Length || Value("noPlan") > reads.Count(g => !Proposed(g)) ||
-                Value("proposed") != proposed || Value("opportunities") > 2L * searches + 1 ||
-                Value("selections") > 1 || Value("selections") * 2 > Value("opportunities") ||
+                Value("proposed") != proposed || Value("opportunities") > 2L * searches + paging + 1 ||
+                Value("selections") > Math.Min(searches, 1) || Value("selections") * 2 > Value("opportunities") ||
                 Value("accepted") + Value("rejected") > proposed || Value("dispatched") != dispatched ||
                 dispatched > (MetamagicPlan.MaxDepth - 1L) * Value("accepted") ||
                 Value("exact") + Value("eof") > dispatched || Value("batches") > groups.Count(g => g?.Count > 1) ||
@@ -87,6 +90,45 @@ internal static partial class Chain
         {
             return null;
         }
+    }
+
+    // The wire bounds possible suggestions. Only the host knows whether both
+    // native results were complete, current and eligible for projection.
+    private static int PossiblePagingRuns(JsonArray?[] groups)
+    {
+        int count = 0;
+
+        MetamagicLiteral? previous = null;
+
+        bool counted = false;
+
+        foreach (var group in groups)
+        {
+            if (group is not [JsonObject call] || AsText(call["name"]) != "read_file"
+                || call["arguments"] is not JsonObject { Count: 3 } args
+                || AsText(args["relativePath"]) is not { } path
+                || Integer(args["startLine"]) is not { } start || Integer(args["endLine"]) is not { } end)
+            {
+                previous = null;
+
+                counted = false;
+
+                continue;
+            }
+
+            var current = new MetamagicLiteral(path, checked((int)start), checked((int)end));
+
+            if (!counted && previous is not null && MetamagicReadPair.ContinuePaging(previous, current) is not null)
+            {
+                count++;
+
+                counted = true;
+            }
+
+            previous = current;
+        }
+
+        return count;
     }
 
     private static bool MatchesAttempt(JsonObject raw, string attempt, int dispatched, int confirmations, int corrections)

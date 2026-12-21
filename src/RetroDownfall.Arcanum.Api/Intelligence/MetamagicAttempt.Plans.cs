@@ -55,6 +55,9 @@ internal sealed partial class MetamagicAttempt
 
         if (graph is null)
         {
+            // A correction returns to the provider without settling a tool round.
+            _previousPage = null;
+
             // DecodeBatch already validated a single call, a fresh ID and the literal root.
             _invalidSequence = UsesSequence && MetamagicPlan.ValidLiteral(new(root.RelativePath, root.StartLine, root.EndLine));
 
@@ -210,8 +213,47 @@ internal sealed partial class MetamagicAttempt
         }
     }
 
-    internal static string Suggest(MetamagicReadPair pair) =>
-        MetamagicManifest.CandidateInstruction + "\n" + ArgumentsJson(pair);
+    private NativeReadFileEvidence? _previousPage;
+
+    private bool _offeredPaging;
+
+    internal MetamagicReadPair? ObservePaging(bool unplanned, NativeReadFileEvidence? page)
+    {
+        if (!UsesSequence) return null;
+
+        if (!unplanned)
+        {
+            _previousPage = null;
+
+            _offeredPaging = false;
+
+            return null;
+        }
+
+        if (_offeredPaging) return null;
+
+        var previous = _previousPage;
+
+        _previousPage = page;
+
+        if (page is not { VerifiedLastLine: null } || previous is not { VerifiedLastLine: null }
+            || previous.Input != page.Input || RetireDeclaration) return null;
+
+        var pair = MetamagicReadPair.ContinuePaging(
+            new(previous.Input.RelativePath, previous.StartLine, previous.EndLine),
+            new(page.Input.RelativePath, page.StartLine, page.EndLine));
+
+        if (pair is null || !page.Input.IsCurrent()) return null;
+
+        _offeredPaging = true;
+
+        _previousPage = null;
+
+        return pair;
+    }
+
+    internal static string Suggest(MetamagicReadPair pair, bool paging) =>
+        (paging ? MetamagicManifest.PagingInstruction : MetamagicManifest.CandidateInstruction) + "\n" + ArgumentsJson(pair);
 
     internal static string ArgumentsJson(MetamagicReadPair pair)
     {

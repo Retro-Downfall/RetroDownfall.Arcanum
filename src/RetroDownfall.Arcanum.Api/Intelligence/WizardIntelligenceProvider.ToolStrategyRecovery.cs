@@ -40,7 +40,7 @@ public sealed partial class WizardIntelligenceProvider
                 || result.CallId != target.CallId || string.IsNullOrWhiteSpace(output)) return null;
 
             result.Result = WithGuidance(EscapeGuidance(output), target.Pair is { } pair
-                ? MetamagicAttempt.Suggest(pair) : target.IsRead
+                ? MetamagicAttempt.Suggest(pair, target.IsRead) : target.IsRead
                 ? MetamagicManifest.ReadDiscoveryInstruction : MetamagicManifest.DiscoveryInstruction);
 
             return new(result, output);

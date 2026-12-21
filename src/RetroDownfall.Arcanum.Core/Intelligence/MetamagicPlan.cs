@@ -13,14 +13,42 @@ internal enum MetamagicReadOutcome
     Empty,
 }
 
-internal sealed record MetamagicLiteral(string RelativePath, int StartLine, int EndLine);
+internal sealed record MetamagicLiteral(string RelativePath, int StartLine, int EndLine)
+{
+    internal int Lines => EndLine - StartLine + 1;
+}
 
-/// <summary>Advisory candidates derived from visible hit positions. They carry no authority.</summary>
+/// <summary>Advisory ranges from native search hits or confirmed pages. They carry no authority.</summary>
 internal sealed record MetamagicReadPair(MetamagicLiteral First, MetamagicLiteral Second)
 {
+    private const int PageLines = 128;
+
+    private const int RegionGap = 80;
+
+    private const int LeadingLines = 16;
+
     internal int Hits { get; init; }
 
-    internal int Lines => First.EndLine - First.StartLine + Second.EndLine - Second.StartLine + 2;
+    internal int Lines => First.Lines + Second.Lines;
+
+    // A reader may repeat the preceding boundary line. Use only the new lines
+    // as the page size and never include an already delivered line in the pair.
+    internal static MetamagicReadPair? ContinuePaging(MetamagicLiteral previous, MetamagicLiteral current)
+    {
+        if (previous.RelativePath != current.RelativePath || current.RelativePath.Length > 256
+            || !MetamagicPlan.ValidLiteral(previous) || !MetamagicPlan.ValidLiteral(current)
+            || previous.StartLine == previous.EndLine || current.StartLine - previous.EndLine is < 0 or > 1)
+            return null;
+
+        int step = current.EndLine - previous.EndLine;
+
+        if (step is < 2 or > PageLines || current.EndLine + step + 1 > MetamagicPlan.MaxStartLine) return null;
+
+        int middle = current.EndLine + step;
+
+        return new(new(current.RelativePath, current.EndLine + 1, middle),
+            new(current.RelativePath, middle + 1, middle + step));
+    }
 
     internal static MetamagicReadPair? Named(MetamagicReadPair[] pairs, string prompt)
     {
@@ -70,18 +98,29 @@ internal sealed record MetamagicReadPair(MetamagicLiteral First, MetamagicLitera
         // Never include a preview or infer a line past the last observed hit.
         foreach (var file in page.Matches.GroupBy(hit => hit.Path, StringComparer.Ordinal))
         {
-            foreach (int line in file.Select(hit => hit.Line).Distinct().Order())
+            int[] lines = [.. file.Select(hit => hit.Line).Distinct().Order()];
+
+            if (CoverBothRegions(file.Key, lines) is { } complete)
+            {
+                regions.Add(complete.First);
+
+                regions.Add(complete.Second);
+
+                continue;
+            }
+
+            foreach (int line in lines)
             {
                 var last = regions.LastOrDefault();
 
-                if (last is not null && last.RelativePath == file.Key && line - last.EndLine <= 80
-                    && line - last.StartLine < 128)
+                if (last is not null && last.RelativePath == file.Key && line - last.EndLine <= RegionGap
+                    && line - last.StartLine < PageLines)
                     regions[^1] = last with { EndLine = line };
                 else
                 {
                     int floor = last?.RelativePath == file.Key ? last.EndLine + 1 : 1;
 
-                    regions.Add(new(file.Key, Math.Max(floor, line - 16), line));
+                    regions.Add(new(file.Key, Math.Max(floor, line - LeadingLines), line));
                 }
             }
         }
@@ -94,7 +133,8 @@ internal sealed record MetamagicReadPair(MetamagicLiteral First, MetamagicLitera
 
             if (i + 1 < regions.Count && first.RelativePath == regions[i + 1].RelativePath)
                 pairs.Add(new(first, regions[++i]));
-            else if (regions.Find(candidate => IsTestOf(first.RelativePath, candidate.RelativePath)) is { } test)
+            else if (regions.Find(candidate => first.Lines + candidate.Lines <= 2 * PageLines
+                && IsTestOf(first.RelativePath, candidate.RelativePath)) is { } test)
                 pairs.Add(new(first, test));
         }
 
@@ -104,6 +144,33 @@ internal sealed record MetamagicReadPair(MetamagicLiteral First, MetamagicLitera
 
         return [.. pairs.OrderBy(pair => pair.First.RelativePath, StringComparer.Ordinal)
             .Select(pair => pair with { Hits = CountHits(pair.First) + CountHits(pair.Second) })];
+    }
+
+    // Share the two-page allowance across two separated clusters. A fixed split
+    // can otherwise leave the last hit stranded on a third, unpaired page.
+    private static MetamagicReadPair? CoverBothRegions(string path, ReadOnlySpan<int> lines)
+    {
+        int split = 0;
+
+        for (int i = 1; i < lines.Length; i++)
+        {
+            if (lines[i] - lines[i - 1] <= RegionGap) continue;
+
+            if (split != 0) return null;
+
+            split = i;
+        }
+
+        if (split == 0) return null;
+
+        MetamagicLiteral earlier = new(path, Math.Max(1, lines[0] - LeadingLines), lines[split - 1]);
+
+        MetamagicLiteral later = new(path, lines[split] - LeadingLines, lines[^1]);
+
+        // Lead with the region containing more distinct matches. Preserve file order on a tie.
+        MetamagicReadPair pair = split < lines.Length - split ? new(later, earlier) : new(earlier, later);
+
+        return pair.Lines <= 2 * PageLines ? pair : null;
     }
 
     private static bool IsTestOf(string source, string other)

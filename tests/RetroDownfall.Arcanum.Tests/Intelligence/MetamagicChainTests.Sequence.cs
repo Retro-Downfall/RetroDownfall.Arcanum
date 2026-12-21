@@ -34,13 +34,13 @@ public sealed partial class MetamagicChainTests
             {"relativePath":"c.txt","startLine":1,"endLine":1}]}
         """;
 
-    private MetamagicAttempt SequenceAttempt()
+    private MetamagicAttempt SequenceAttempt(Func<bool>? bindingCurrent = null)
     {
         _config[Mode] = "search-v2";
 
         _config["ARCANUM_METAMAGIC_MANIFEST"] = SequenceManifest;
 
-        return CreateAttempt();
+        return CreateAttempt(bindingCurrent: bindingCurrent);
     }
 
     private static FunctionCallContent SequenceCall(string control = Sequence, string id = "sequence")
@@ -53,6 +53,54 @@ public sealed partial class MetamagicChainTests
         {
             RawRepresentation = OpenAI.Chat.ChatToolCall.CreateFunctionToolCall(id, "read_file", BinaryData.FromString(arguments)),
         };
+    }
+
+    [Fact]
+    public void Paging_cannot_bridge_a_malformed_proposal_repair()
+    {
+        var attempt = SequenceAttempt(bindingCurrent: () => true);
+
+        var page = Receipt("a.txt").Evidence with { EndLine = 20 };
+
+        Assert.Null(attempt.ObservePaging(true, page));
+
+        attempt.Prepare(_ledger, 0);
+
+        var invalid = attempt.Decode([SequenceCall("""{"version":3,"reads":[]}""")], [], 0);
+
+        Assert.True(invalid.IsFailure);
+
+        Assert.True(attempt.TryCorrectSequence(invalid.Error));
+
+        Assert.Null(attempt.ObservePaging(true, page with { StartLine = 21, EndLine = 40 }));
+    }
+
+    [Fact]
+    public void Paging_requires_consecutive_full_receipts_on_the_same_current_input()
+    {
+        var attempt = SequenceAttempt();
+
+        var page = Receipt("a.txt").Evidence with { EndLine = 20 };
+
+        var next = page with { StartLine = 21, EndLine = 40 };
+
+        Assert.Null(attempt.ObservePaging(true, page));
+
+        Assert.Null(attempt.ObservePaging(true, null));
+
+        Assert.Null(attempt.ObservePaging(true, next));
+
+        Assert.Null(attempt.ObservePaging(true, page));
+
+        Assert.Null(attempt.ObservePaging(true, next with { VerifiedLastLine = 25 }));
+
+        Assert.Null(attempt.ObservePaging(true, page));
+
+        _workspace.WriteFile("a.txt", "different version");
+
+        Assert.Null(attempt.ObservePaging(true, next));
+
+        Assert.Null(attempt.ObservePaging(true, Receipt("a.txt").Evidence with { StartLine = 41, EndLine = 60 }));
     }
 
     [Fact]

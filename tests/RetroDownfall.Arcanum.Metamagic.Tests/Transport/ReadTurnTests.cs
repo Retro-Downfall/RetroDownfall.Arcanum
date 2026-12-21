@@ -189,6 +189,74 @@ public sealed class ReadTurnTests
     }
 
     [Theory]
+    [InlineData(2, true, true)]
+    [InlineData(3, true, false)]
+    [InlineData(2, false, false)]
+    public void Sequence_metrics_allow_one_paging_candidate_per_contiguous_read_run(
+        int opportunities, bool contiguous, bool valid)
+    {
+        var raw = Evidence("ordinary", Receipts());
+
+        for (int i = 0; i < 3; i++)
+        {
+            var call = raw["physicalSends"]![i]!["reply"]!["toolCalls"]![0]!;
+
+            call["arguments"] = new JsonObject
+            {
+                ["relativePath"] = contiguous ? "docs/log.txt" : $"docs/log-{i}.txt",
+                ["startLine"] = i * 100 + 1,
+                ["endLine"] = i * 100 + 100,
+            };
+
+            raw["callbackLogs"]!.AsArray().Insert(0, new JsonObject
+            {
+                ["message"] = $"Metamagic callback {Id(i + 20)} fallback {Id(1)}|{Id(2)}|revision|{Id(3)}|{i + 1} noPlan"
+            });
+        }
+
+        // One initial request example is possible independently of tool results.
+        raw["metricLogs"] = new JsonArray(new JsonObject
+        {
+            ["message"] = $"Metamagic metrics {Id(2)} {opportunities} 3 3 0 0 0 0 0 0 0 0 0 0"
+        });
+
+        var (_, costs) = Chain.InspectArm(raw, "sequence", Marker, Key, _ => throw new InvalidDataException());
+
+        Assert.Equal(valid, costs["sequenceMetrics"] is JsonObject);
+    }
+
+    [Theory]
+    [InlineData("list_directory", "search_workspace", true)]
+    [InlineData("search_workspace", "list_directory", false)]
+    [InlineData("write_file", "search_workspace", false)]
+    public void Sequence_metrics_count_only_eligible_discovery_batches(string first, string last, bool valid)
+    {
+        var raw = Evidence("batch", Receipts());
+
+        var calls = raw["physicalSends"]![0]!["reply"]!["toolCalls"]!.AsArray();
+
+        calls.RemoveAt(2);
+
+        calls[0]!["name"] = first;
+
+        calls[1]!["name"] = last;
+
+        raw["callbackLogs"] = new JsonArray(new JsonObject
+        {
+            ["message"] = $"Metamagic callback {Id(20)} fallback {Id(1)}|{Id(2)}|revision|{Id(3)}|1 noPlan"
+        });
+
+        raw["metricLogs"] = new JsonArray(new JsonObject
+        {
+            ["message"] = $"Metamagic metrics {Id(2)} 2 0 0 0 0 0 0 0 0 0 1 0 0"
+        });
+
+        var (_, costs) = Chain.InspectArm(raw, "sequence", Marker, Key, _ => throw new InvalidDataException());
+
+        Assert.Equal(valid, costs["sequenceMetrics"] is JsonObject);
+    }
+
+    [Theory]
     [InlineData(false, 3, 0)]
     [InlineData(true, 2, 1)]
     public void Sequence_diagnostics_distinguish_unbound_proposals_from_absent_plans(bool unbound, int missing, int proposed)

@@ -9,6 +9,91 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 public sealed class MetamagicPlanTests
 {
     [Fact]
+    public void Discovery_keeps_the_dense_cluster_intact_when_both_regions_fit_the_pair_budget()
+    {
+        WorkspaceSearchToolResultEnvelope page = new()
+        {
+            Matches = [.. new[] { 584, 491, 245, 468, 554, 508, 245 }.Select(line =>
+                new WorkspaceSearchToolResultItem("helpers.cs", line, 1, "untrusted preview"))],
+        };
+
+        var pair = Assert.Single(MetamagicReadPair.Discover(page));
+
+        Assert.Equal(new MetamagicLiteral("helpers.cs", 452, 584), pair.First);
+
+        Assert.Equal(new MetamagicLiteral("helpers.cs", 229, 245), pair.Second);
+
+        Assert.Equal(6, pair.Hits);
+    }
+
+    [Fact]
+    public void Paging_uses_only_new_lines_and_keeps_both_pages_within_the_literal_bounds()
+    {
+        var pair = MetamagicReadPair.ContinuePaging(new("app.cs", 900, 980), new("app.cs", 980, 1100));
+
+        Assert.Equal(new MetamagicLiteral("app.cs", 1101, 1220), pair!.First);
+
+        Assert.Equal(new MetamagicLiteral("app.cs", 1221, 1340), pair.Second);
+
+        Assert.Equal(pair, MetamagicReadPair.ContinuePaging(new("app.cs", 900, 980), new("app.cs", 981, 1100)));
+    }
+
+    [Theory]
+    [InlineData("other.cs", 101, 200)]
+    [InlineData("app.cs", 99, 200)]
+    [InlineData("app.cs", 102, 200)]
+    [InlineData("app.cs", 101, 101)]
+    [InlineData("app.cs", 1, 100)]
+    [InlineData("app.cs", 101, 229)]
+    public void Paging_declines_unrelated_or_unbounded_reads(string path, int start, int end)
+    {
+        Assert.Null(MetamagicReadPair.ContinuePaging(new("app.cs", 1, 100), new(path, start, end)));
+    }
+
+    [Fact]
+    public void Paging_never_suggests_a_start_beyond_the_tool_limit()
+    {
+        Assert.Null(MetamagicReadPair.ContinuePaging(new("app.cs", 999701, 999800), new("app.cs", 999801, 999900)));
+
+        Assert.Null(MetamagicReadPair.ContinuePaging(new("../app.cs", 1, 100), new("../app.cs", 101, 200)));
+    }
+
+    [Fact]
+    public void A_large_cluster_cannot_borrow_more_than_the_remaining_pair_budget()
+    {
+        var pairs = MetamagicReadPair.Discover(new()
+        {
+            Matches = [.. new[] { 20, 300, 370, 440, 510, 580 }.Select(line =>
+                new WorkspaceSearchToolResultItem("app.cs", line, 1, ""))],
+        });
+
+        Assert.NotEmpty(pairs);
+
+        Assert.All(pairs, p => Assert.InRange(p.Lines, 2, 256));
+    }
+
+    [Fact]
+    public void Discovery_cannot_spend_a_second_pair_budget_when_matching_source_to_test()
+    {
+        var pairs = MetamagicReadPair.Discover(new()
+        {
+            Matches = [
+                new("Check.cs", 16, 1, ""), new("Check.cs", 80, 1, ""), new("Check.cs", 128, 1, ""),
+                new("CheckTests.cs", 10, 1, ""), new("CheckTests.cs", 200, 1, ""),
+                new("CheckTests.cs", 270, 1, ""), new("CheckTests.cs", 340, 1, ""), new("CheckTests.cs", 409, 1, ""),
+            ],
+        });
+
+        Assert.Equal(2, pairs.Length);
+
+        Assert.Equal(new MetamagicLiteral("CheckTests.cs", 1, 10), pairs[0].Second);
+
+        Assert.Equal(new MetamagicLiteral("CheckTests.cs", 184, 409), pairs[1].First);
+
+        Assert.All(pairs, pair => Assert.InRange(pair.Lines, 2, 256));
+    }
+
+    [Fact]
     public void Discovery_never_repeats_an_overlap_at_the_page_boundary()
     {
         var pair = Assert.Single(MetamagicReadPair.Discover(new()

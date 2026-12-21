@@ -69,7 +69,8 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         // policy keeps the earlier precise declaration. Historical scopes are unchanged.
         string domain = Scope == "reads" ? "arcanum.metamagic.revision.v2.exact-ranges\0" : "arcanum.metamagic.revision.v2\0";
 
-        if (UsesSequence) domain += "ordered-reads.v3.discovery.v4.terminal-eof.v1\0" + CandidateInstruction + "\0"
+        if (UsesSequence) domain += "ordered-reads.v3.discovery.v5.terminal-eof.v1\0" + CandidateInstruction + "\0"
+            + PagingInstruction + "\0"
             + RequestedInstruction + "\0"
             + SequenceInstruction + "\0" + SequenceHint + "\0"
             + DiscoveryInstruction + "\0" + ReadDiscoveryInstruction + "\0" + CorrectionInstruction + "\0";
@@ -148,6 +149,11 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
     internal const string CandidateInstruction =
         "Candidate read_file arguments from visible search locations. Use only if you need both ranges, in this order, "
         + "and success alone permits the second read. Preserve any requested ranges. Otherwise choose your own action.";
+
+    internal const string PagingInstruction =
+        "Candidate read_file arguments for continued paging. If you need both pages in sequence, send one read_file call "
+        + "including metamagic as shown. The host reads the second page only after the first page is complete. "
+        + "If its contents determine what comes next, read it alone. These ranges are estimates. Preserve requested ranges.";
 
     internal const string SequenceHint = " Include the remaining known ranges in metamagic.reads when the next read depends only on success.";
 

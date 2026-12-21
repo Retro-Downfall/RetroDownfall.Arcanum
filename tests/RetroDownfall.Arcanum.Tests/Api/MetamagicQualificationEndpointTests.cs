@@ -193,6 +193,59 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.Equal([IndexText, "ready\nvalue\n" + marker], run.Requests[2].ToolResults);
     }
 
+    private const string PagingPlan = """
+        {"relativePath":"docs/result.txt","startLine":201,"endLine":320,"metamagic":{"version":3,"reads":[{"relativePath":"docs/result.txt","startLine":321,"endLine":440}]}}
+        """;
+
+    [SkippableTheory]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, false)]
+    public async Task Consecutive_full_pages_offer_one_optional_pair_for_the_next_provider_pass(
+        bool streaming, bool enabled, bool accept)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync(enabled ? "search-v2" : null, streaming, marker,
+            scenario: accept ? "paging" : "manualPaging",
+            manifest: enabled ? MetamagicChainTests.SequenceManifest : null,
+            task: "Inspect the log and report its last value.");
+
+        Assert.Equal(marker, run.Answer);
+
+        Assert.Equal(enabled, run.Requests[2].ToolResults[^1].Contains(PagingPlan, StringComparison.Ordinal));
+
+        // Sequential access is compatible with a single call only because the host enforces the prerequisite.
+        if (enabled)
+        {
+            string guidance = run.Requests[2].ToolResults[^1];
+
+            Assert.Contains("one read_file call", guidance);
+
+            Assert.Contains("only after the first page is complete", guidance);
+
+            Assert.Contains("contents", guidance);
+        }
+
+        Assert.Equal(accept ? 4 : 5, run.Requests.Count);
+
+        Assert.Equal(accept, run.Decisions.Contains("ExecutedCallback"));
+
+        Assert.Equal(4, run.Requests[^1].ToolResults.Length);
+
+        Assert.DoesNotContain(run.Requests[^1].ToolResults, r => r.Contains("<arcanum_recovery_guidance>", StringComparison.Ordinal));
+
+        Assert.DoesNotContain(run.Entries, e => e.Content.Contains(PagingPlan, StringComparison.Ordinal));
+
+        if (enabled)
+            AssertSequenceMetrics(run, accept ? "1 3 2 1 1 0 1 0 1 0 0 0 0" : "1 4 4 0 0 0 0 0 0 0 0 0 0");
+        else
+            Assert.Empty(run.Metrics);
+    }
+
     [SkippableFact]
     public async Task Sequence_instructions_and_control_are_absent_from_structured_output_repairs()
     {
@@ -1897,6 +1950,7 @@ public sealed class MetamagicQualificationEndpointTests
                 "discover" when terminalSuffix is not null => string.Concat(Enumerable.Repeat("ready\n", 96)) + marker + terminalSuffix,
                 "discover" => "ready\n" + marker,
                 "index" or "manual" => "ready\nvalue\n" + marker,
+                "paging" or "manualPaging" => string.Join('\n', Enumerable.Range(1, 384)) + "\n" + marker,
                 _ => marker,
             };
 
@@ -2077,7 +2131,7 @@ public sealed class MetamagicQualificationEndpointTests
                         "chain" or "pair" or "index" or "regions" => 3,
                         "discover" => predecessorEndLine == 1 ? 3 : 2,
                         "shortMiddle" or "noProgress" or "manual" => 2,
-                        "replan" => 4,
+                        "replan" or "paging" or "manualPaging" => 4,
                         "repeat" => 3,
                         "restart" or "explicitPair" => 0,
                         "judgment" or "revoked" => 1,
@@ -2449,6 +2503,29 @@ public sealed class MetamagicQualificationEndpointTests
 
                 finishReason = "tool_calls";
             }
+            else if (scenario is "paging" or "manualPaging" && results.Length < 4)
+            {
+                var call = ReadCall(ResultPath, "page-" + results.Length, false);
+
+                call["function"]!["arguments"] = results.Length switch
+                {
+                    0 => """{"relativePath":"docs/result.txt","startLine":1,"endLine":80}""",
+                    1 => """{"relativePath":"docs/result.txt","startLine":80,"endLine":200}""",
+                    2 when scenario == "paging" && results[1].Contains(PagingPlan, StringComparison.Ordinal) => PagingPlan,
+                    2 => """{"relativePath":"docs/result.txt","startLine":201,"endLine":320}""",
+                    _ => """{"relativePath":"docs/result.txt","startLine":321,"endLine":440}""",
+                };
+
+                output["tool_calls"] = new JsonArray(call);
+
+                finishReason = "tool_calls";
+            }
+            else if (scenario is "paging" or "manualPaging")
+            {
+                output["content"] = results[^1].Trim().Split('\n')[^1];
+
+                finishReason = "stop";
+            }
             else if (scenario == "regions" && results.Length < 3)
             {
                 bool search = results.Length == 0;
@@ -2787,7 +2864,7 @@ public sealed class MetamagicQualificationEndpointTests
 
             Assert.False(arguments.RootElement.TryGetProperty("metamagic", out _));
 
-            if (scenario == "regions") return arguments.RootElement.GetProperty("relativePath").GetString()!;
+            if (scenario is "regions" or "paging" or "manualPaging") return arguments.RootElement.GetProperty("relativePath").GetString()!;
 
             if (scenario == "discover" || scenario is "index" or "manual" && call.GetProperty("id").GetString() != "index")
             {
