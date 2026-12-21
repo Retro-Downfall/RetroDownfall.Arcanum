@@ -1,3 +1,4 @@
+using System.Text;
 using System.Threading.Channels;
 using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Cli.Infrastructure;
@@ -50,6 +51,29 @@ internal sealed partial class CommandCenterInlineChat(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        // Legacy Windows code pages silently map the role chevron to '>' and lose the
+        // success mark. Keep the switch scoped to interactive output, even on detach.
+        Encoding previous = terminal.OutputEncoding;
+
+        if (previous.CodePage == Encoding.UTF8.CodePage)
+        {
+            return await RunLoopAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        terminal.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+        try
+        {
+            return await RunLoopAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            terminal.OutputEncoding = previous;
+        }
+    }
+
+    private async Task<int> RunLoopAsync(CancellationToken cancellationToken)
+    {
         foreach (string row in CommandCenterBrandBanner.Lines)
         {
             WriteLine(Paint(row, _colors.Text));

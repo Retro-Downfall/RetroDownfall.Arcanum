@@ -342,6 +342,8 @@ public sealed class CliOperatorSurfaceTests
 
         private readonly StringBuilder _output = new();
 
+        public Encoding OutputEncoding { get; set; } = Encoding.UTF8;
+
         public int Width { get; } = width;
 
         public int CursorLeft => 0;

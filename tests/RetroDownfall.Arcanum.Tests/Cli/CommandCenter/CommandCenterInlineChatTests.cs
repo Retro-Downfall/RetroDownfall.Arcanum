@@ -501,6 +501,41 @@ public sealed class CommandCenterInlineChatTests
         Assert.Contains("arcanum --resume", BlueText(terminal.Output.ToString()));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_legacy_console_preserves_the_chat_glyphs_and_recovers_its_encoding_even_on_failure(bool detach)
+    {
+        IntelligenceToolCallEvent call = new("read", "read_file", """{"path":"guide.md"}""");
+
+        using HostApi api = new()
+        {
+            Frames = _ =>
+            [
+                new(IntelligenceEventType.ToolCall, "read_file", ToolCall: call),
+                new(IntelligenceEventType.ToolResult, "read_file", "ok", ToolCall: call),
+                Token("café 界"),
+            ],
+        };
+
+        Terminal terminal = new(12, "help\n/quit\n")
+        {
+            OutputEncoding = Encoding.ASCII,
+            OnPoll = detach ? () => throw new IOException("Input detached.") : null,
+        };
+
+        Assert.Equal(detach ? 1 : 0, await LaunchAsync(api, terminal));
+
+        Assert.Same(Encoding.ASCII, terminal.OutputEncoding);
+
+        Assert.Contains(Logo, terminal.Transcript);
+
+        if (!detach)
+        {
+            Assert.Contains("You › help\n  ✓ Read guide.md\nArcanum › café 界", terminal.Transcript);
+        }
+    }
+
     [Fact]
     public async Task Input_ready_at_the_first_prompt_is_echoed_only_once()
     {
@@ -671,6 +706,8 @@ public sealed class CommandCenterInlineChatTests
 
         public ConsoleColor? BackgroundColor { get; init; } = ConsoleColor.Black;
 
+        public Encoding OutputEncoding { get; set; } = Encoding.UTF8;
+
         public int Width { get; set; } = 80;
 
         public Action<string>? OnWrite { get; init; }
@@ -725,6 +762,8 @@ public sealed class CommandCenterInlineChatTests
             {
                 text += keys.Split('\n')[0];
             }
+
+            text = OutputEncoding.GetString(OutputEncoding.GetBytes(text));
 
             Output.Append(text);
 

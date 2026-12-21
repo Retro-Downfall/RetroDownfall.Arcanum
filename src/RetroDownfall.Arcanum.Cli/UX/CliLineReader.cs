@@ -41,6 +41,9 @@ internal readonly record struct CliLineReadResult(
 /// </summary>
 internal interface ICliLineTerminal
 {
+    /// <summary>The active console encoding. Only interactive chat temporarily changes it.</summary>
+    Encoding OutputEncoding { get; set; }
+
     /// <summary>Reported terminal background, or null when the terminal owns the palette.</summary>
     ConsoleColor? BackgroundColor => null;
 
@@ -74,6 +77,13 @@ internal sealed class SystemCliLineTerminal : ICliLineTerminal
 
     private SystemCliLineTerminal()
     {
+    }
+
+    public Encoding OutputEncoding
+    {
+        get => Console.OutputEncoding;
+
+        set => Console.OutputEncoding = value;
     }
 
     public ConsoleColor? BackgroundColor => TryRead<ConsoleColor?>(static () =>
