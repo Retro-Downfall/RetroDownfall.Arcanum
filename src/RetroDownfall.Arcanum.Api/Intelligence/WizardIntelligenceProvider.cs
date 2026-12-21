@@ -9766,7 +9766,12 @@ public sealed partial class WizardIntelligenceProvider(
         logger.LogInformation("Metamagic charge {Attempt} {Round} {Call}",
             attemptId, round, result.ModelCallId ?? "unknown");
 
-        if (result.Model is not { } model || MapUsageDetails(result.Usage) is not { } usage) return null;
+        if (result.Model is not { } model || MapUsageDetails(result.Usage) is not { } usage)
+        {
+            accounting.RecordUncertainProviderEffect();
+
+            return null;
+        }
 
         await RecordProviderCallUsageAsync(accounting, usage, provider, model, ModelCallPurpose.MetamagicSelection,
             CancellationToken.None).ConfigureAwait(false);
