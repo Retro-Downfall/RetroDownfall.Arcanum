@@ -40,7 +40,7 @@ internal sealed partial class MetamagicAttempt
         ReadArguments root, JsonElement control)
     {
         var graph = MetamagicPlan.Compile(control, new(root.RelativePath, root.StartLine, root.EndLine), SupportsSelection,
-            sequence: _harness.Manifest?.UsesSequence == true);
+            sequence: UsesSequence);
 
         if (graph is null) return Invalid(index);
 
@@ -165,8 +165,10 @@ internal sealed partial class MetamagicAttempt
         return callback;
     }
 
+    internal bool UsesSequence => _harness.Manifest?.UsesSequence == true;
+
     internal bool IsSequenceDiscovery(ChatOptions native, List<FunctionCallContent> calls) =>
-        _harness.Manifest?.UsesSequence == true && !RetireDeclaration && calls.Count > 0
+        UsesSequence && !RetireDeclaration && calls.Count > 0
         && calls.TrueForAll(call => call.Name is "list_directory" or "search_workspace"
             && ToolExecutionPipeline.ResolveRegisteredFunction(native, call.Name) is { } tool
             && ReadOnlyToolProvenance.IsCurrent(tool));

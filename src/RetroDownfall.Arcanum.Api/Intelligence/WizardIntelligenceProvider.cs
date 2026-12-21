@@ -3708,7 +3708,9 @@ public sealed partial class WizardIntelligenceProvider(
 
                 string? metamagicMiss = null;
 
-                string? discoveryCall = null;
+                (string CallId, MeAiChatMessage Message, bool IsRead)? discovery = null;
+
+                bool readHintOffered = false;
 
                 inferenceError = null;
 
@@ -3731,6 +3733,8 @@ public sealed partial class WizardIntelligenceProvider(
                     scheduledAction = null;
 
                     MetamagicAttempt.Proposal? deferredAction = null;
+
+                    bool unplannedSequenceRead = false;
 
                     string? roundText = null;
 
@@ -3817,9 +3821,9 @@ public sealed partial class WizardIntelligenceProvider(
                             metamagic.CanProjectHistory, inferenceToken);
 
                         using var discoveryHint = metamagic is { RetireDeclaration: false }
-                            ? ToolStrategyRecovery.ProjectDiscovery(chatMessages, discoveryCall) : null;
+                            ? ToolStrategyRecovery.ProjectDiscovery(chatMessages, discovery) : null;
 
-                        discoveryCall = null;
+                        discovery = null;
 
                         await RefreshCacheLayoutAsync(providerChatOptions, inferenceToken).ConfigureAwait(false);
 
@@ -4512,7 +4516,11 @@ public sealed partial class WizardIntelligenceProvider(
                                 workAttempt!.Id, streamToolRoundCount, metamagic.ProposalOutcome);
 
                         if (metamagic?.IsUnplannedCall(toolCalls, roundUpdates) == true)
+                        {
+                            unplannedSequenceRead = metamagic.UsesSequence;
+
                             RecordDecision(MetamagicDisposition.NoAuthoredPlan);
+                        }
 
                         if (metamagic?.IsSearch == true && toolCalls.Count != 0)
                             logger.LogInformation("Metamagic input {Attempt} {Round} {Outcome}",
@@ -4805,7 +4813,8 @@ public sealed partial class WizardIntelligenceProvider(
                                         }
                                         : deferredAction is MetamagicAttempt.ReadDecision or MetamagicAttempt.AuthoredPlan
                                             || (invokeFcc.Name == "read_file"
-                                                && (metamagic?.History is not null || (streamToolRoundCount == 1 && metamagic?.RequiresPrerequisite == true)))
+                                                && (unplannedSequenceRead || metamagic?.History is not null
+                                                    || (streamToolRoundCount == 1 && metamagic?.RequiresPrerequisite == true)))
                                             ? new NativeReadFileObservation() : null;
 
                                     streamTurnContext.CheckObservation = metamagic?.Observe(invokeFcc, deferredAction, hostAction);
@@ -5213,8 +5222,16 @@ public sealed partial class WizardIntelligenceProvider(
                         bool mayReuse = !repeatedRound && !offeredGuidance && roundCompletedSuccessfully
                             && workAttempt is { WasSteered: false };
 
-                        discoveryCall = mayReuse && metamagic.IsSequenceDiscovery(streamChatOptions, toolCalls)
-                            ? toolCalls[^1].CallId : null;
+                        // A full source page can reveal imports or distant definitions just as a search can.
+                        // Leave single-line values, partial reads, batches and callback results untouched.
+                        bool readDiscovery = !readHintOffered && unplannedSequenceRead && confirmedRead?.Evidence is { } page
+                            && page.EndLine > page.StartLine;
+
+                        discovery = mayReuse && (readDiscovery || metamagic.IsSequenceDiscovery(streamChatOptions, toolCalls))
+                            ? (toolCalls[^1].CallId, chatMessages[^1], readDiscovery) : null;
+
+                        // If the actor continues one read at a time, respect that choice for this run of reads.
+                        readHintOffered = unplannedSequenceRead && (readHintOffered || discovery is { IsRead: true });
 
                         if (metamagic.SupportsSelection)
                         {

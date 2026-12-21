@@ -30,13 +30,17 @@ public sealed partial class WizardIntelligenceProvider
             public void Dispose() => result.Result = original;
         }
 
-        internal static DiscoveryHint? ProjectDiscovery(List<MeAiChatMessage> messages, string? callId)
+        internal static DiscoveryHint? ProjectDiscovery(List<MeAiChatMessage> messages,
+            (string CallId, MeAiChatMessage Message, bool IsRead)? discovery)
         {
-            if (callId is null || messages is not [.., { Role: var role,
+            // A duplicate-history reference can retain the call ID but no longer contains the discovery.
+            if (discovery is not { } target || messages is not [.., { Role: var role,
                 Contents: [FunctionResultContent { Result: string output } result] }]
-                || role != ChatRole.Tool || result.CallId != callId || string.IsNullOrWhiteSpace(output)) return null;
+                || !ReferenceEquals(messages[^1], target.Message) || role != ChatRole.Tool
+                || result.CallId != target.CallId || string.IsNullOrWhiteSpace(output)) return null;
 
-            result.Result = WithGuidance(EscapeGuidance(output), MetamagicManifest.DiscoveryInstruction);
+            result.Result = WithGuidance(EscapeGuidance(output), target.IsRead
+                ? MetamagicManifest.ReadDiscoveryInstruction : MetamagicManifest.DiscoveryInstruction);
 
             return new(result, output);
         }

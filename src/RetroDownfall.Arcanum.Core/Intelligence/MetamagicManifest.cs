@@ -69,7 +69,8 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         // policy keeps the earlier precise declaration. Historical scopes are unchanged.
         string domain = Scope == "reads" ? "arcanum.metamagic.revision.v2.exact-ranges\0" : "arcanum.metamagic.revision.v2\0";
 
-        if (UsesSequence) domain += "ordered-reads.v3.discovery.v1\0" + SequenceInstruction + "\0" + SequenceHint + "\0" + DiscoveryInstruction + "\0";
+        if (UsesSequence) domain += "ordered-reads.v3.discovery.v2\0" + SequenceInstruction + "\0" + SequenceHint + "\0"
+            + DiscoveryInstruction + "\0" + ReadDiscoveryInstruction + "\0";
 
         return MetamagicVerifier.Hash(domain + JsonSerializer.Serialize(revision, MetamagicJson.Default.MetamagicRevision));
     }
@@ -134,6 +135,10 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
 
     internal const string DiscoveryInstruction = """
         For a source and its test, use read_file ONCE including metamagic with version 3 and reads. This safely implements a requirement that each read must succeed before the next. Use small ranges. If the content determines the next read, omit metamagic.
+        """;
+
+    internal const string ReadDiscoveryInstruction = """
+        Do you need two more reads? If both are known, use one read_file call with metamagic version 3. The reads array contains the second range. The first read MUST succeed before the host reads the second. Use exact requested ranges. Wait when the next choice depends on unread content.
         """;
 
     internal const string SequenceInstruction = """
