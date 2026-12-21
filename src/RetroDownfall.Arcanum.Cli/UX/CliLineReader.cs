@@ -12,6 +12,8 @@ internal enum CliLineReadOutcome
     /// <summary>The operator submitted a line with Enter.</summary>
     Submitted,
 
+    OlderPage,
+
     /// <summary>The operator pressed Ctrl+C.</summary>
     Interrupted,
 
@@ -210,9 +212,13 @@ internal static class CliLineReader
         ICliLineTerminal terminal,
         bool allowEmpty,
         int originColumn,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool allowOlderPage = false,
+        Action? beforeWrap = null)
     {
         StringBuilder sb = new();
+
+        int checkAt = beforeWrap is null ? int.MaxValue : Math.Max(1, (terminal.Width - originColumn) / 2);
 
         while (true)
         {
@@ -224,6 +230,13 @@ internal static class CliLineReader
             }
 
             ConsoleKeyInfo key = terminal.ReadKey();
+
+            if (allowOlderPage && sb.Length == 0 && key.Key == ConsoleKey.PageUp && key.Modifiers == ConsoleModifiers.Control)
+            {
+                terminal.WriteLine();
+
+                return new CliLineReadResult(CliLineReadOutcome.OlderPage, null, false);
+            }
 
             if (key.Key == ConsoleKey.C && (key.Modifiers & ConsoleModifiers.Control) != 0)
             {
@@ -291,6 +304,24 @@ internal static class CliLineReader
             }
 
             _ = sb.Append(key.KeyChar);
+
+            // Each subsequent character takes at most two cells. Recheck only when a wrap
+            // is possible, while the first row of the live prompt is still addressable.
+            if (beforeWrap is not null && sb.Length >= checkAt)
+            {
+                int remaining = terminal.Width - originColumn - TerminalCellMetrics.MeasureWidth(sb.ToString());
+
+                if (remaining <= 2)
+                {
+                    beforeWrap();
+
+                    beforeWrap = null;
+                }
+                else
+                {
+                    checkAt = sb.Length + remaining / 2;
+                }
+            }
 
             terminal.Write(key.KeyChar.ToString());
         }

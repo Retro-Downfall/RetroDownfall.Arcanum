@@ -29,6 +29,43 @@ internal static class TerminalTextSanitizer
     private const int MaxStringSequenceChars = 4096;
 
     /// <summary>
+    /// Hold back the portion a future truncation marker can replace, and a possible unfinished
+    /// OSC/DCS string. Its payload must not reach scrollback while we wait for the terminator.
+    /// </summary>
+    internal static string StreamingPrefix(string text, int limit)
+    {
+        int end = Math.Min(text.Length, limit);
+
+        if (end > 0 && char.IsHighSurrogate(text[end - 1]))
+        {
+            end--;
+        }
+
+        int start = Math.Max(0, end - MaxStringSequenceChars - 2);
+
+        int escape = text.AsSpan(start, end - start).LastIndexOf(Escape);
+
+        if (escape >= 0 && start + escape == end - 1)
+        {
+            escape = text.AsSpan(start, escape).LastIndexOf(Escape);
+        }
+
+        if (escape >= 0 && text[start + escape + 1] is ']' or 'P' or 'X' or '^' or '_')
+        {
+            int payload = start + escape + 2;
+
+            ReadOnlySpan<char> tail = text.AsSpan(payload, end - payload);
+
+            if (tail.IndexOfAny(Bell, '\n') < 0 && !tail.Contains("\e\\", StringComparison.Ordinal))
+            {
+                end = start + escape;
+            }
+        }
+
+        return text[..end];
+    }
+
+    /// <summary>
     /// Sanitizes multi-line text for a transcript or panel: newlines are kept, tabs expand to the next
     /// tab stop, and every other control character (and every complete escape sequence) is dropped.
     /// </summary>

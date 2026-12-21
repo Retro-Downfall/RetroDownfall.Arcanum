@@ -1,14 +1,14 @@
 using System.Globalization;
 using System.Text;
 using RetroDownfall.Arcanum.Core.Primitives;
-using Terminal.Gui.Text;
+using Spectre.Console;
 
 namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 
 /// <summary>
 /// Terminal display-cell measurement shared by every Command Center pane.
 /// A .NET string is UTF-16, so <see cref="string.Length"/> counts code units, not the columns a
-/// terminal paints. Match the pinned Terminal.Gui renderer's rune widths and cap each grapheme at
+/// terminal paints. Use Spectre.Console rune widths and cap each grapheme at
 /// two cells; combining marks occupy none, while tabs use explicit column-dependent stops.
 /// Wrapping and truncation walk whole graphemes rather than splitting UTF-16 surrogate pairs.
 /// This compatibility policy does not guarantee every terminal/font renders the same way.
@@ -35,13 +35,10 @@ internal static class TerminalCellMetrics
     }
 
     /// <summary>Total display cells occupied by <paramref name="text"/> starting at column 0.</summary>
-    public static int MeasureWidth(string? text)
-    {
-        if (string.IsNullOrEmpty(text))
-        {
-            return 0;
-        }
+    public static int MeasureWidth(string? text) => MeasureWidth(text.AsSpan());
 
+    public static int MeasureWidth(ReadOnlySpan<char> text)
+    {
         if (IsSimpleNarrow(text))
         {
             return text.Length;
@@ -51,7 +48,7 @@ internal static class TerminalCellMetrics
         int index = 0;
         while (index < text.Length)
         {
-            ReadOnlySpan<char> remaining = text.AsSpan(index);
+            ReadOnlySpan<char> remaining = text[index..];
             int clusterLength = Math.Max(1, StringInfo.GetNextTextElementLength(remaining));
             column += GraphemeWidth(remaining[..clusterLength], column);
             index += clusterLength;
@@ -64,7 +61,7 @@ internal static class TerminalCellMetrics
     public static int MeasureGraphemeWidth(string? grapheme, int column) =>
         string.IsNullOrEmpty(grapheme) ? 0 : GraphemeWidth(grapheme.AsSpan(), column);
 
-    /// <summary>Allocation-free display-cell measurement of one already-segmented grapheme.</summary>
+    /// <summary>Display-cell measurement of one already-segmented grapheme.</summary>
     public static int MeasureGraphemeWidth(ReadOnlySpan<char> grapheme, int column) =>
         GraphemeWidth(grapheme, column);
 
@@ -144,12 +141,14 @@ internal static class TerminalCellMetrics
             return stop <= 0 ? TabStop : stop;
         }
 
-        // Match the pinned renderer's GetColumns policy: sum nonnegative rune widths, capped per
-        // complete grapheme. This is Terminal.Gui compatibility, not a universal terminal/font claim.
+        // Preserve the existing per-rune policy for variation selectors and joined emoji.
+        // Spectre treats some complete clusters (for example a heart with VS16) differently.
         int width = 0;
         foreach (Rune rune in grapheme.EnumerateRunes())
         {
-            width += Math.Max(0, rune.GetColumns());
+            int cells = rune.IsBmp ? ((char)rune.Value).GetCellWidth() : rune.ToString().GetCellWidth();
+
+            width += Math.Max(0, cells);
 
             if (width >= 2)
             {

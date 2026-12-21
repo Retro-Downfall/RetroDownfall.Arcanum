@@ -41,7 +41,8 @@ internal sealed class CommandCenterChatRunner(
         string prompt,
         CommandCenterState state,
         ChannelWriter<CommandCenterUiUpdate> uiUpdates,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ICommandCenterTurnOutput? output = null)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(uiUpdates);
@@ -75,12 +76,28 @@ internal sealed class CommandCenterChatRunner(
         Guid? continuationAttempt = null;
         long lastConsumedOrder = 0;
 
+        void Notice(SessionLogEntryKind kind, string text)
+        {
+            SessionLogEntry entry = state.Log.Append(kind, text);
+
+            output?.WriteNotice(entry);
+        }
+
         void SnapshotStreamingText()
         {
             state.StreamingAssistantText = assistant.Snapshot();
             if (assistantEntry is not null)
             {
-                state.Log.UpdateStreaming(assistantEntry, state.StreamingAssistantText);
+                string snapshot = state.StreamingAssistantText;
+
+                if (output is not null)
+                {
+                    snapshot = TerminalTextSanitizer.StreamingPrefix(snapshot, state.Log.MaxAssistantChars - SessionLogBuffer.TruncationMarker.Length);
+                }
+
+                state.Log.UpdateStreaming(assistantEntry, snapshot);
+
+                output?.WriteAssistant(assistantEntry.Text, complete: false);
             }
 
             if (reasoningEntry is not null)
@@ -121,7 +138,7 @@ internal sealed class CommandCenterChatRunner(
 
             foreach (string line in attachments.StatusLines)
             {
-                state.Log.Append(SessionLogEntryKind.Status, line);
+                Notice(SessionLogEntryKind.Status, line);
             }
 
             List<Guid>? attachmentReferences = staged.References.Length == 0
@@ -223,6 +240,8 @@ internal sealed class CommandCenterChatRunner(
                     case IntelligenceEventType.ProviderCall when evt.ProviderCall is { } progress:
                         state.ProviderProgress = progress.Phase == ProviderCallPhase.Completed ? null : progress;
 
+                        output?.ShowProgress(state.ProviderActivityDisplay);
+
                         await uiUpdates.WriteAsync(
                                 new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshHeader),
                                 cancellationToken)
@@ -244,6 +263,8 @@ internal sealed class CommandCenterChatRunner(
                     case IntelligenceEventType.Status:
                         if (SessionLogBuffer.IsEphemeralGeneratingStatus(evt.Message))
                         {
+                            output?.ShowProgress("Generating…");
+
                             await uiUpdates.WriteAsync(
                                     new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshHeader),
                                     cancellationToken)
@@ -252,7 +273,7 @@ internal sealed class CommandCenterChatRunner(
                         }
 
                         await coalescer.FlushBeforeBlockAsync(cancellationToken).ConfigureAwait(false);
-                        state.Log.Append(SessionLogEntryKind.Status, evt.Message);
+                        Notice(SessionLogEntryKind.Status, evt.Message);
                         await uiUpdates.WriteAsync(
                                 new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshLog),
                                 cancellationToken)
@@ -286,6 +307,8 @@ internal sealed class CommandCenterChatRunner(
                             state.Log.CompleteStreaming(assistantLine,
                                 partial.Length == 0 ? "(interrupted by steering)" : partial + "\n… [interrupted by steering]");
 
+                            output?.WriteAssistant(assistantLine.Text, complete: true);
+
                             if (reasoningEntry is not null)
                             {
                                 state.Log.CompleteStreaming(reasoningEntry, reasoning.Drain());
@@ -311,6 +334,8 @@ internal sealed class CommandCenterChatRunner(
 
                         provisionalEntryIds.Add(correctionEntry.Id);
 
+                        output?.WriteNotice(correctionEntry);
+
                         await uiUpdates.WriteAsync(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshAll),
                             cancellationToken).ConfigureAwait(false);
 
@@ -318,19 +343,23 @@ internal sealed class CommandCenterChatRunner(
 
                     case IntelligenceEventType.ToolCall:
                         await coalescer.FlushBeforeBlockAsync(cancellationToken).ConfigureAwait(false);
-                        IngestToolCall(state, evt);
+                        IncantationRecord toolCall = IngestToolCall(state, evt);
+
+                        output?.WriteTool(toolCall);
                         _ = await StopThinkingAsync(state, uiUpdates, cancellationToken).ConfigureAwait(false);
                         await uiUpdates.WriteAsync(
                                 new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshIncantations),
                                 cancellationToken)
                             .ConfigureAwait(false);
-                        TryBeginHumanPrompt(evt, state);
+                        TryBeginHumanPrompt(evt, state, output);
                         break;
 
                     case IntelligenceEventType.ToolResult:
                         await coalescer.FlushBeforeBlockAsync(cancellationToken).ConfigureAwait(false);
                         _ = await StopThinkingAsync(state, uiUpdates, cancellationToken).ConfigureAwait(false);
-                        IngestToolResult(state, evt);
+                        IncantationRecord toolResult = IngestToolResult(state, evt);
+
+                        output?.WriteTool(toolResult);
                         TryCloseHumanPromptOnToolOutcome(evt, isError: evt.ToolOutcome is { Message.Length: > 0 });
                         await uiUpdates.WriteAsync(
                                 new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshIncantations),
@@ -341,7 +370,9 @@ internal sealed class CommandCenterChatRunner(
                     case IntelligenceEventType.ToolError:
                         await coalescer.FlushBeforeBlockAsync(cancellationToken).ConfigureAwait(false);
                         _ = await StopThinkingAsync(state, uiUpdates, cancellationToken).ConfigureAwait(false);
-                        IngestToolError(state, evt);
+                        IncantationRecord toolError = IngestToolError(state, evt);
+
+                        output?.WriteTool(toolError);
                         TryCloseHumanPromptOnToolOutcome(evt, isError: true);
                         // Tolerated tool failures stay in Incantations — not Transcript Error.
                         await uiUpdates.WriteAsync(
@@ -352,15 +383,19 @@ internal sealed class CommandCenterChatRunner(
 
                     case IntelligenceEventType.Warded:
                         await coalescer.FlushBeforeBlockAsync(cancellationToken).ConfigureAwait(false);
-                        await HandleWardedAsync(evt, state, uiUpdates, cancellationToken).ConfigureAwait(false);
+                        await HandleWardedAsync(evt, state, uiUpdates, cancellationToken, output).ConfigureAwait(false);
                         break;
 
                     case IntelligenceEventType.WardResolved:
                         await coalescer.FlushBeforeBlockAsync(cancellationToken).ConfigureAwait(false);
+                        string resolution = ResolvedWardNote(evt);
+
                         _ = state.Incantations.AppendWardNote(
                             NormalizeToolName(evt.ToolName ?? evt.Message),
-                            ResolvedWardNote(evt),
+                            resolution,
                             evt.WardId);
+
+                        output?.WriteWard(resolution);
                         await uiUpdates.WriteAsync(
                                 new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshIncantations),
                                 cancellationToken)
@@ -373,7 +408,7 @@ internal sealed class CommandCenterChatRunner(
 
                         await coalescer.FlushBeforeBlockAsync(cancellationToken).ConfigureAwait(false);
 
-                        state.Log.Append(
+                        Notice(
                             SessionLogEntryKind.Status,
 
                             $"[Live] Refreshed {refresh.LogicalKey} v{refresh.Version} "
@@ -454,7 +489,7 @@ internal sealed class CommandCenterChatRunner(
                         _ = humanPromptCoordinator.TryCloseActive(
                             stoppedByOperator ? HumanPromptCloseReason.Cancelled : HumanPromptCloseReason.Expired,
                             stoppedByOperator ? null : "Turn ended with an error — human prompt closed.");
-                        state.Log.Append(
+                        Notice(
                             stoppedByOperator ? SessionLogEntryKind.Status : SessionLogEntryKind.Error,
                             TurnFailureDisplay.Append(evt.Message, evt.FailureEvidence));
                         await uiUpdates.WriteAsync(
@@ -479,7 +514,7 @@ internal sealed class CommandCenterChatRunner(
 
             if (streamingRequestStarted)
             {
-                state.Log.Append(SessionLogEntryKind.Status, TurnFailureDisplay.InterruptedRequest);
+                Notice(SessionLogEntryKind.Status, TurnFailureDisplay.InterruptedRequest);
             }
 
             _ = humanPromptCoordinator.TryCloseActive(HumanPromptCloseReason.Cancelled);
@@ -495,7 +530,7 @@ internal sealed class CommandCenterChatRunner(
                 HumanPromptCloseReason.Expired,
                 "Turn timed out — human prompt closed.");
             await coalescer.FlushBeforeBlockAsync(CancellationToken.None).ConfigureAwait(false);
-            state.Log.Append(
+            Notice(
                 SessionLogEntryKind.Error,
                 $"{ArcanumApiClient.StreamTimeoutMessage} {ArcanumApiClient.StreamDoctorHint}");
         }
@@ -507,7 +542,7 @@ internal sealed class CommandCenterChatRunner(
                 HumanPromptCloseReason.Expired,
                 "Turn failed — human prompt closed.");
             await coalescer.FlushBeforeBlockAsync(CancellationToken.None).ConfigureAwait(false);
-            state.Log.Append(SessionLogEntryKind.Error, ex.Message);
+            Notice(SessionLogEntryKind.Error, ex.Message);
         }
         finally
         {
@@ -529,12 +564,14 @@ internal sealed class CommandCenterChatRunner(
             if (assistantEntry is not null)
             {
                 state.Log.CompleteStreaming(assistantEntry, finalText);
+
+                output?.WriteAssistant(assistantEntry.Text, complete: true);
             }
             else if (cancelled)
             {
                 // Cancelled while the attachments were still being built: nothing was sent, and the
                 // composer was already cleared, so say what happened rather than leave a blank turn.
-                state.Log.Append(SessionLogEntryKind.Status, "Cancelled before the message was sent.");
+                Notice(SessionLogEntryKind.Status, "Cancelled before the message was sent.");
             }
 
             if (reasoningEntry is not null)
@@ -569,7 +606,7 @@ internal sealed class CommandCenterChatRunner(
         bool durable = sawResult && !cancelled && !sawError && bindingAccepted;
         if (!durable)
         {
-            state.Log.Append(SessionLogEntryKind.Status, SessionWorkspaceService.TranscriptRecoveryMessage);
+            Notice(SessionLogEntryKind.Status, SessionWorkspaceService.TranscriptRecoveryMessage);
         }
 
         return new TurnTranscriptReceipt(durable, binding, provisionalEntryIds);
@@ -579,7 +616,8 @@ internal sealed class CommandCenterChatRunner(
         IntelligenceEvent evt,
         CommandCenterState state,
         ChannelWriter<CommandCenterUiUpdate> uiUpdates,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ICommandCenterTurnOutput? output)
     {
         string wardId = evt.WardId ?? string.Empty;
         string toolName = NormalizeToolName(evt.ToolName ?? evt.Message);
@@ -590,13 +628,15 @@ internal sealed class CommandCenterChatRunner(
             InformationalWardNote(evt.Origin, toolName, argsPreview),
             wardId);
 
+        output?.WriteWard(InformationalWardNote(evt.Origin, toolName, string.Empty));
+
         await uiUpdates.WriteAsync(
                 new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshIncantations),
                 cancellationToken)
             .ConfigureAwait(false);
     }
 
-    private void TryBeginHumanPrompt(IntelligenceEvent evt, CommandCenterState state)
+    private void TryBeginHumanPrompt(IntelligenceEvent evt, CommandCenterState state, ICommandCenterTurnOutput? output)
     {
         string toolName = NormalizeToolName(evt.ToolCall?.Name ?? evt.Message);
         // Do not route request_intervention / send_notification (or aliases) through ask_human.
@@ -617,7 +657,9 @@ internal sealed class CommandCenterChatRunner(
             return;
         }
 
-        state.Log.Append(SessionLogEntryKind.Status, $"Mage asks: {args.Question.Trim()}");
+        SessionLogEntry question = state.Log.Append(SessionLogEntryKind.Status, $"Mage asks: {args.Question.Trim()}");
+
+        output?.WriteNotice(question);
 
         humanPromptCoordinator.BeginPrompt(
             new HumanPromptRequest(callId, args.PromptId.Trim(), args.Question.Trim()));
@@ -673,40 +715,43 @@ internal sealed class CommandCenterChatRunner(
         return hash.Length <= 8 ? hash : hash[..8];
     }
 
-    private static void IngestToolCall(CommandCenterState state, IntelligenceEvent evt)
+    private static IncantationRecord IngestToolCall(CommandCenterState state, IntelligenceEvent evt)
     {
         string? callId = evt.ToolCall?.CallId;
         string name = NormalizeToolName(evt.ToolCall?.Name ?? evt.Message);
         string? args = evt.ToolCall?.ArgumentsJson
             ?? (LooksLikeJsonObject(evt.Data) ? evt.Data : null);
-        _ = state.Incantations.UpsertCall(callId, name, args);
+        return state.Incantations.UpsertCall(callId, name, args);
     }
 
-    private static void IngestToolResult(CommandCenterState state, IntelligenceEvent evt)
+    private static IncantationRecord IngestToolResult(CommandCenterState state, IntelligenceEvent evt)
     {
         string? callId = evt.ToolCall?.CallId;
         string? name = NormalizeToolName(evt.ToolCall?.Name ?? evt.Message);
         string? result = evt.Data ?? evt.ToolCall?.ArgumentsJson;
-        _ = state.Incantations.UpsertResult(callId, name, result);
+        IncantationRecord record = state.Incantations.UpsertResult(callId, name, result);
 
         if (evt.FailureEvidence is { } evidence)
         {
-            _ = state.Incantations.UpsertError(callId, name, TurnFailureDisplay.Describe(evidence));
+            return state.Incantations.UpsertError(record.CallId, name, TurnFailureDisplay.Describe(evidence));
         }
-        else if (evt.ToolOutcome is { Message.Length: > 0 } outcome)
+
+        if (evt.ToolOutcome is { Message.Length: > 0 } outcome)
         {
-            _ = state.Incantations.UpsertError(callId, name, outcome.Message);
+            return state.Incantations.UpsertError(record.CallId, name, outcome.Message);
         }
+
+        return record;
     }
 
-    private static void IngestToolError(CommandCenterState state, IntelligenceEvent evt)
+    private static IncantationRecord IngestToolError(CommandCenterState state, IntelligenceEvent evt)
     {
         string? callId = evt.ToolCall?.CallId;
         string? name = NormalizeToolName(evt.ToolCall?.Name ?? evt.Message);
         // toolCall.argumentsJson is the serialized call arguments, never failure text — the human
         // readable reason rides on Data, with Message (the tool name) as the last resort.
         string error = TurnFailureDisplay.Append(evt.Data ?? evt.Message, evt.FailureEvidence);
-        _ = state.Incantations.UpsertError(callId, name, error);
+        return state.Incantations.UpsertError(callId, name, error);
     }
 
     private static string NormalizeToolName(string? name) =>

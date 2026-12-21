@@ -11,25 +11,26 @@ namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 /// Owns only the current prompt. Previously emitted lines belong to the terminal.
 /// The host owns startup, Session restore and shutdown for both presentation paths.
 /// </summary>
-internal sealed class CommandCenterInlineChat(
+internal sealed partial class CommandCenterInlineChat(
     ICliLineTerminal terminal,
     CommandCenterChatRunner runner,
     ShellCommandDispatcher commands,
     IOptionsMonitor<ArcanumSettings> settings,
-    CommandCenterState state)
+    CommandCenterState state,
+    SessionWorkspaceService sessionWorkspace) : ICommandCenterTurnOutput
 {
     // SGR 39 follows the terminal's configured foreground when it cannot report a
     // reliable background. Do not send a color query that could race the first keystroke.
-    private sealed record Palette(string Text, string Muted, string Accent, string Rule)
+    private sealed record Palette(string Text, string Muted, string Accent, string Rule, string Success)
     {
         public static Palette For(ConsoleColor? background) => background switch
         {
             ConsoleColor.White or ConsoleColor.Gray or ConsoleColor.Yellow or ConsoleColor.Cyan or ConsoleColor.Green =>
-                new("38;2;31;41;55", "38;2;71;85;105", "38;2;30;64;175", "38;2;148;163;184"),
+                new("38;2;31;41;55", "38;2;71;85;105", "38;2;30;64;175", "38;2;148;163;184", "38;2;12;105;70"),
             ConsoleColor.Black or ConsoleColor.DarkBlue or ConsoleColor.DarkGreen or ConsoleColor.DarkRed
                 or ConsoleColor.DarkMagenta or ConsoleColor.Blue =>
-                new("38;2;220;220;225", "38;2;173;177;189", "38;2;96;165;250", "38;2;72;74;83"),
-            _ => new("39", "39", "38;2;53;118;201", "38;2;120;120;125"),
+                new("38;2;220;220;225", "38;2;173;177;189", "38;2;96;165;250", "38;2;72;74;83", "38;2;126;220;182"),
+            _ => new("39", "39", "38;2;53;118;201", "38;2;120;120;125", "38;2;28;145;100"),
         };
     }
 
@@ -37,8 +38,8 @@ internal sealed class CommandCenterInlineChat(
 
     private const string Prompt = "You › ";
 
-    // This reader publishes completed turns. Intermediate refresh notifications must
-    // never block the producer or accumulate over the lifetime of the conversation.
+    // Only the full-screen UI needs refresh notifications. Inline writes happen on the
+    // runner's serialized event path, independent of this bounded compatibility channel.
     private readonly ChannelWriter<CommandCenterUiUpdate> _updates =
         Channel.CreateBounded<CommandCenterUiUpdate>(new BoundedChannelOptions(1)
         {
@@ -86,6 +87,20 @@ internal sealed class CommandCenterInlineChat(
                 return (int)CliExitCode.Cancelled;
             }
 
+            if (input.Outcome == CliLineReadOutcome.OlderPage)
+            {
+                if (await sessionWorkspace.LoadOlderTranscriptPageAsync(state, cancellationToken).ConfigureAwait(false))
+                {
+                    WriteEntries();
+                }
+                else if (state.LastError is { } error)
+                {
+                    WriteLine("Error › " + TerminalTextSanitizer.SanitizeLine(error));
+                }
+
+                continue;
+            }
+
             if (!CommandCenterSubmitText.TryPrepare(input.Line, out string payload, out bool slash))
             {
                 continue;
@@ -94,13 +109,13 @@ internal sealed class CommandCenterInlineChat(
             if (slash)
             {
                 await commands.DispatchAsync(payload, state, cancellationToken).ConfigureAwait(false);
+
+                WriteEntries();
             }
             else
             {
                 await RunTurnAsync(payload, cancellationToken).ConfigureAwait(false);
             }
-
-            WriteEntries(skipEcho: !slash);
         }
 
         return state.ExitCode;
@@ -121,41 +136,54 @@ internal sealed class CommandCenterInlineChat(
 
             state.TurnCts = turn;
 
-            await runner.RunTurnAsync(prompt, state, _updates, turn.Token).ConfigureAwait(false);
+            TurnTranscriptReceipt receipt = await runner.RunTurnAsync(prompt, state, _updates, turn.Token, this).ConfigureAwait(false);
 
             await state.FinishTurnResponse(turn).WaitAsync(turn.Token).ConfigureAwait(false);
+
+            // The stream is committed. Refresh the bounded saved page for its durable IDs and
+            // older-page cursor, without replaying the server's copy of the conversation.
+            state.Log.Clear();
+
+            await sessionWorkspace.ReconcileCompletedTurnAsync(state, receipt, static () => false, turn.Token).ConfigureAwait(false);
+
+            foreach (SessionLogEntry entry in state.Log.Snapshot())
+            {
+                if (entry.SourceEntryId is null && entry.Text == SessionWorkspaceService.TranscriptRecoveryMessage)
+                {
+                    WriteLine(Paint(entry.Text, _colors.Muted));
+                }
+            }
+
+            state.Log.Clear();
         }
         finally
         {
+            EndBlock();
+
+            _outcomes.Clear();
+
             state.EndTurn(turn);
         }
     }
 
-    private void WriteEntries(bool skipEcho = false)
+    private void WriteEntries()
     {
         foreach (SessionLogEntry entry in state.Log.Snapshot())
         {
-            if (entry.Kind == SessionLogEntryKind.User && skipEcho)
-            {
-                // The terminal has already committed the line the operator typed.
-                skipEcho = false;
-
-                continue;
-            }
-
             if (entry.Kind == SessionLogEntryKind.Reasoning || string.IsNullOrEmpty(entry.Text)
                 || (entry.Kind == SessionLogEntryKind.Status && entry.Text == string.Join('\n', CommandCenterWelcome.Lines)))
             {
                 continue;
             }
 
-            WriteLine(entry.Kind switch
+            if (entry.Kind == SessionLogEntryKind.Assistant)
             {
-                SessionLogEntryKind.User => Paint(Prompt, _colors.Accent) + entry.Text,
-                SessionLogEntryKind.Assistant => Paint("Arcanum › " + entry.Text, _colors.Text),
-                SessionLogEntryKind.Error => "Error › " + entry.Text,
-                _ => Paint(entry.Text, _colors.Muted),
-            });
+                WriteAssistant(entry.Text, complete: true);
+            }
+            else
+            {
+                WriteNotice(entry);
+            }
         }
 
         state.Log.Clear();
@@ -184,11 +212,27 @@ internal sealed class CommandCenterInlineChat(
 
         terminal.Write(Paint(Prompt, _colors.Accent));
 
+        void RemoveRulesBeforeWrap()
+        {
+            if (width == terminal.Width)
+            {
+                terminal.Write("\e[1B\e[2K\e[0J\e[2A\e[2K\e[1B");
+
+                ansi = false;
+            }
+        }
+
         CliLineReadResult? result = null;
 
         try
         {
-            result = CliLineReader.ReadInteractive(terminal, allowEmpty: true, Prompt.Length, cancellationToken);
+            result = CliLineReader.ReadInteractive(
+                terminal,
+                allowEmpty: true,
+                Prompt.Length,
+                cancellationToken,
+                allowOlderPage: state.HasOlderTranscriptEntries,
+                beforeWrap: ansi ? RemoveRulesBeforeWrap : null);
 
             return result.Value;
         }

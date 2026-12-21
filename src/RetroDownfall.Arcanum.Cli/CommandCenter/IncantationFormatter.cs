@@ -92,6 +92,34 @@ internal static partial class IncantationFormatter
         "workingDirectory",
     };
 
+    /// <summary>Only an allowlisted basename can accompany a read. Never render the result payload.</summary>
+    internal static string InlineLabel(IncantationRecord record)
+    {
+        string name = Sanitize(record.ToolName);
+
+        if (name != "read_file" || !TryParseObject(record.ArgumentsJson, out JsonElement args)
+            || args.ValueKind != JsonValueKind.Object || ContainsSensitiveKeys(args))
+        {
+            return name;
+        }
+
+        foreach (JsonProperty property in args.EnumerateObject())
+        {
+            if (property.Name is "path" or "file" or "file_path" or "filePath" or "filename"
+                && property.Value.ValueKind == JsonValueKind.String)
+            {
+                string file = Sanitize(Path.GetFileName(property.Value.GetString()!.Replace('\\', '/')));
+
+                if (!string.IsNullOrWhiteSpace(file))
+                {
+                    return "Read " + file;
+                }
+            }
+        }
+
+        return name;
+    }
+
     public static string SeparatorLine(int contentWidth)
     {
         int w = Math.Max(1, contentWidth);

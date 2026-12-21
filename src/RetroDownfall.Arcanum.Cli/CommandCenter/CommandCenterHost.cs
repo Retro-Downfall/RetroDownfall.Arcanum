@@ -183,7 +183,7 @@ internal sealed class CommandCenterHost(
 
             if (inlineTerminal is not null)
             {
-                CommandCenterInlineChat chat = new(inlineTerminal, chatRunner, dispatcher, settingsMonitor, state);
+                CommandCenterInlineChat chat = new(inlineTerminal, chatRunner, dispatcher, settingsMonitor, state, sessionWorkspace);
 
                 CommandCenterStartUpInterrupt interrupt = new(runCancellation.Cancel);
 

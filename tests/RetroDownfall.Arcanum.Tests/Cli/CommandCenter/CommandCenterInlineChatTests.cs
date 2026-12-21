@@ -106,6 +106,401 @@ public sealed class CommandCenterInlineChatTests
         Assert.DoesNotContain("\e]", output);
     }
 
+    private static IntelligenceEvent Token(string text) => new(IntelligenceEventType.Token, "", text);
+
+    private static string Frame(IntelligenceEvent value) =>
+        JsonSerializer.Serialize(value, ArcanumJsonContext.Default.IntelligenceEvent) + "\n";
+
+    [Fact]
+    public async Task First_fragment_is_visible_while_the_provider_is_still_waiting()
+    {
+        Terminal terminal = await AcrossFlushesAsync("partial answer", "partial", " continues");
+
+        Assert.Equal(1, terminal.Transcript.Split("Arcanum › partial answer continues").Length - 1);
+    }
+
+    [Theory]
+    [InlineData("👩", "\u200d💻")]
+    [InlineData("界", "\u0301")]
+    public async Task Extending_a_wide_glyph_at_the_right_margin_does_not_split_it(string first, string rest)
+    {
+        Terminal terminal = await AcrossFlushesAsync("12345678901" + first, "123", rest + "x", width: 24);
+
+        Assert.Contains("Arcanum › 12345678901" + first + rest + "\n          x", terminal.Transcript);
+    }
+
+    private static async Task<Terminal> AcrossFlushesAsync(string first, string visibleText, string second, int width = 80, bool color = false)
+    {
+        System.IO.Pipelines.Pipe pipe = new();
+
+        using HostApi api = new() { Stream = _ => new StreamContent(pipe.Reader.AsStream()) };
+
+        TaskCompletionSource visible = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Terminal terminal = new(12, "question\n/quit\n")
+        {
+            Width = width,
+            OnWrite = text =>
+            {
+                if (text.Contains(visibleText, StringComparison.Ordinal))
+                {
+                    visible.TrySetResult();
+                }
+            },
+        };
+
+        Task<int> chat = LaunchAsync(api, terminal, color);
+
+        await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(Frame(Token(first))));
+
+        try
+        {
+            await visible.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.False(chat.IsCompleted);
+        }
+        finally
+        {
+            await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(Frame(Token(second)) + Frame(new(IntelligenceEventType.Result, "done"))));
+
+            await pipe.Writer.CompleteAsync();
+
+            Assert.Equal(0, await chat);
+        }
+
+        return terminal;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Approved_two_exchanges_stream_one_confirmed_read_and_hanging_answers(bool color)
+    {
+        const string first = "How do I get back to this chat tomorrow?";
+
+        const string second = "What if I’ve started another chat since then?";
+
+        IntelligenceToolCallEvent read = new("r1", "read_file", """{"path":"docs/Arcanum.Command.Reference.md"}""");
+
+        using HostApi api = new()
+        {
+            Frames = prompt => prompt == first
+                ? [
+                    new(IntelligenceEventType.ToolCall, "read_file", ToolCall: read),
+                    new(IntelligenceEventType.ToolResult, "read_file", "private file body", ToolCall: read),
+                    Token("Run `arca"),
+                    Token("num --continue` in your terminal. It reopens your most recent Session."),
+                ]
+                : [
+                    Token("Run arcanum --resume and pick this Session from the list. "),
+                    Token("If you’re already in Arcanum, press Ctrl+O to open Sessions."),
+                ],
+        };
+
+        Terminal terminal = new(12, $"{first}\n{second}\n/quit\n");
+
+        Assert.Equal(0, await LaunchAsync(api, terminal, color));
+
+        string history = terminal.Transcript;
+
+        Assert.Contains($"You › {first}\n  ✓ Read Arcanum.Command.Reference.md\n" +
+            "Arcanum › Run arcanum --continue in your terminal. It reopens your most recent\n" +
+            "          Session.", history);
+
+        Assert.Contains($"You › {second}\nArcanum › Run arcanum --resume and pick this Session from the list. If you’re\n" +
+            "          already in Arcanum, press Ctrl+O to open Sessions.", history);
+
+        Assert.Equal(1, history.Split("✓").Length - 1);
+
+        Assert.Equal(2, history.Split("Arcanum ›").Length - 1);
+
+        Assert.Equal(1, history.Split(Logo).Length - 1);
+
+        Assert.DoesNotContain("private file body", history);
+
+        Assert.DoesNotContain("saved", history);
+
+        Assert.DoesNotContain("────", history);
+
+        Assert.DoesNotContain("Enter send", history);
+
+        Assert.Equal(2, api.EntryReads);
+
+        string raw = terminal.Output.ToString();
+
+        Assert.Equal(color, raw.Contains("\e[38;2;126;220;182m✓", StringComparison.Ordinal));
+
+        // A command may arrive in more than one flush. Check its painted characters,
+        // independent of resets between adjacent runs of the same color.
+        string blue = BlueText(raw);
+
+        foreach (string command in new[] { "arcanum --continue", "arcanum --resume", "Ctrl+O" })
+        {
+            Assert.Equal(color, blue.Contains(command, StringComparison.Ordinal));
+        }
+
+        Assert.Equal(color, raw.Contains("\e[38;2;", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Progress_is_replaced_and_tool_failure_stays_in_order_without_leaking_payloads()
+    {
+        IntelligenceToolCallEvent call = new("bad", "write_file", """{"content":"secret body","password":"do not print"}""");
+
+        using HostApi api = new()
+        {
+            Frames = _ =>
+            [
+                new(IntelligenceEventType.Status, "generating..."),
+                new(IntelligenceEventType.Status, "generating..."),
+                Token("before"),
+                new(IntelligenceEventType.ToolCall, "write_file", ToolCall: call),
+                new(IntelligenceEventType.ToolError, "write_file", "sensitive error", ToolCall: call),
+                new(IntelligenceEventType.ToolResult, "write_file", "sensitive result", ToolCall: call),
+                new(IntelligenceEventType.Status, "Retrying safely"),
+                Token("after"),
+                new(IntelligenceEventType.Error, "upstream failed"),
+            ],
+        };
+
+        Terminal terminal = new(12, "attempt\n/exit\n");
+
+        Assert.Equal(0, await LaunchAsync(api, terminal));
+
+        string raw = terminal.Output.ToString();
+
+        Assert.Equal(1, raw.Split("Generating…").Length - 1);
+
+        Assert.DoesNotContain("Generating", terminal.Transcript);
+
+        Assert.DoesNotContain("✓", raw);
+
+        Assert.DoesNotContain("secret body", raw);
+
+        Assert.DoesNotContain("sensitive", raw);
+
+        Assert.DoesNotContain("do not print", raw);
+
+        Assert.Contains("Arcanum › before\n  ✗ write_file failed\nRetrying safely\nArcanum › after\nError › upstream failed", terminal.Transcript);
+
+        Assert.Equal(1, terminal.Transcript.Split("write_file").Length - 1);
+    }
+
+    [Fact]
+    public async Task Multiple_screens_of_code_survive_a_resize_and_split_controls_without_repainting()
+    {
+        string block = string.Join('\n', Enumerable.Range(1, 40).Select(i => $"    line {i:D2} = 界e\u0301;"));
+
+        using HostApi api = new()
+        {
+            Frames = _ =>
+            [
+                Token("Here\e["),
+                Token("2J\e]0;untrusted"),
+                Token("\a\n```cs\n" + block[..17]),
+                Token(block[17..] + "\n```\n"),
+                new(IntelligenceEventType.Status, "Resized"),
+                Token("123456789012界"),
+                Token("e"),
+                Token("\u0301 end"),
+            ],
+        };
+
+        Terminal? terminal = null;
+
+        terminal = new(12, "code\n/quit\n")
+        {
+            OnWrite = text =>
+            {
+                if (text.Contains("Resized", StringComparison.Ordinal))
+                {
+                    terminal!.Width = 24;
+                }
+            },
+        };
+
+        Assert.Equal(0, await LaunchAsync(api, terminal));
+
+        string raw = terminal.Output.ToString();
+
+        Assert.DoesNotContain("\e[2J", raw);
+
+        Assert.DoesNotContain("untrusted", raw);
+
+        Assert.Equal(1, raw.Split("line 01").Length - 1);
+
+        Assert.Equal(1, terminal.Transcript.Split(Logo).Length - 1);
+
+        Assert.Contains("Arcanum › Here\n          ```cs\n          " + block.Replace("\n", "\n          ") +
+            "\n          ```\nResized\nArcanum › 123456789012\n          界e\u0301 end", terminal.Transcript);
+
+        Assert.DoesNotContain("saved", terminal.Transcript);
+
+        Assert.DoesNotContain("────", terminal.Transcript);
+    }
+
+    [Fact]
+    public async Task Older_entries_are_read_only_on_request_without_reprinting_the_latest_page()
+    {
+        using HostApi api = new() { Paged = true };
+
+        Terminal terminal = new(12, "\u0001/quit\n");
+
+        Assert.Equal(0, await LaunchAsync(api, terminal, resume: true));
+
+        Assert.Equal(2, api.EntryReads);
+
+        Assert.Equal(1, terminal.Transcript.Split("latest-0!").Length - 1);
+
+        Assert.Equal(1, terminal.Transcript.Split("oldest!").Length - 1);
+
+        Assert.Equal(1, terminal.Transcript.Split(Logo).Length - 1);
+
+        Assert.Empty(api.Requests);
+    }
+
+    [Fact]
+    public async Task Many_turns_emit_each_delta_once_with_one_prompt_pair_and_no_history_replay()
+    {
+        string[] prompts = Enumerable.Range(0, 40).Select(i => $"ask-{i:D2}").ToArray();
+
+        using HostApi api = new() { Frames = question => [Token("answer-"), Token(question[4..])] };
+
+        Terminal terminal = new(12, string.Join('\n', prompts) + "\n/exit\n");
+
+        Assert.Equal(0, await LaunchAsync(api, terminal));
+
+        string raw = terminal.Output.ToString();
+
+        Assert.Equal(40, raw.Split("Arcanum ›").Length - 1);
+
+        foreach (string prompt in prompts)
+        {
+            Assert.Equal(1, raw.Split("answer-" + prompt[4..]).Length - 1);
+
+            Assert.Equal(1, raw.Split(prompt).Length - 1);
+        }
+
+        Assert.Equal(40, api.EntryReads);
+
+        Assert.DoesNotContain("saved", raw);
+    }
+
+    [Fact]
+    public async Task Provider_progress_and_a_denied_read_never_leave_a_success_or_pending_row()
+    {
+        IntelligenceToolCallEvent call = new("read", "read_file", """{"path":"docs/secret.txt","token":"secret"}""");
+
+        IntelligenceEvent waiting = new(IntelligenceEventType.ProviderCall, "")
+        {
+            ProviderCall = new("provider", ProviderCallPhase.Started, 0),
+        };
+
+        using HostApi api = new()
+        {
+            Frames = _ =>
+            [
+                waiting,
+                waiting,
+                new(IntelligenceEventType.Warded, "read_file", ToolName: "read_file"),
+                new(IntelligenceEventType.WardResolved, "read_file", ToolName: "read_file", Allowed: false),
+                new(IntelligenceEventType.ToolCall, "read_file", ToolCall: call),
+                new(IntelligenceEventType.ToolResult, "read_file", "denied", ToolCall: call)
+                {
+                    FailureEvidence = new(TurnFailurePhase.ToolPrecondition, TurnEffectState.NotDispatched, TurnRecoveryAction.InspectWorkspace),
+                },
+                Token("I could not read it."),
+            ],
+        };
+
+        Terminal terminal = new(12, "read\n/quit\n");
+
+        Assert.Equal(0, await LaunchAsync(api, terminal));
+
+        Assert.Equal(1, terminal.Output.ToString().Split("Waiting for provider").Length - 1);
+
+        Assert.DoesNotContain("Waiting for provider", terminal.Transcript);
+
+        Assert.DoesNotContain("secret", terminal.Output.ToString());
+
+        Assert.DoesNotContain("✓", terminal.Transcript);
+
+        Assert.Contains("Ward recorded: read_file\n  Ward record resolved (denied): read_file\n  ✗ read_file failed\nArcanum › I could not read it.", terminal.Transcript);
+    }
+
+    [Fact]
+    public async Task Split_fence_and_unterminated_OSC_across_separate_flushes_preserve_only_visible_code()
+    {
+        Terminal terminal = await AcrossFlushesAsync("ready\n``\e]0;hidden", "ready", "\a`sh\n  echo `pwd`\n```\n");
+
+        Assert.DoesNotContain("hidden", terminal.Output.ToString());
+
+        Assert.Contains("Arcanum › ready\n          ```sh\n            echo `pwd`\n          ```\n", terminal.Transcript);
+    }
+
+    [Fact]
+    public async Task A_truncated_stream_does_not_commit_the_content_replaced_by_the_marker()
+    {
+        const int budget = SessionLogBuffer.DefaultMaxAssistantChars;
+
+        string prefix = new('a', budget - SessionLogBuffer.TruncationMarker.Length);
+
+        using HostApi api = new()
+        {
+            Frames = _ => [Token(prefix + "DROP"), Token("EXCESS-SHOULD-NEVER-APPEAR")],
+        };
+
+        Terminal terminal = new(12, "cap\n/exit\n");
+
+        Assert.Equal(0, await LaunchAsync(api, terminal));
+
+        string transcript = terminal.Transcript;
+
+        Assert.DoesNotContain("DROP", transcript);
+
+        Assert.DoesNotContain("EXCESS", transcript);
+
+        Assert.Equal(1, transcript.Split("… [truncated]").Length - 1);
+
+        Assert.Equal(prefix.Length, transcript.Split("Arcanum › ")[1].Split('…')[0].Count(c => c == 'a'));
+    }
+
+    private static string BlueText(string raw) =>
+        string.Concat(System.Text.RegularExpressions.Regex.Matches(raw, @"\x1b\[38;2;96;165;250m([^\x1b]*)")
+            .Select(match => match.Groups[1].Value));
+
+    [Fact]
+    public async Task A_wrapped_submission_leaves_neither_rule_in_history()
+    {
+        string question = new('q', 120);
+
+        using HostApi api = new();
+
+        Terminal terminal = new(12, question + "\n/quit\n");
+
+        Assert.Equal(0, await LaunchAsync(api, terminal));
+
+        Assert.Equal(question, Assert.Single(api.Requests).Prompt);
+
+        Assert.DoesNotContain("────", terminal.Transcript);
+
+        Assert.DoesNotContain("Enter send", terminal.Transcript);
+
+        Assert.Contains("You › " + question, terminal.Transcript);
+
+        Assert.Contains("Arcanum › three", terminal.Transcript);
+    }
+
+    [Fact]
+    public async Task Plain_commands_split_between_flushes_keep_their_accent()
+    {
+        Terminal terminal = await AcrossFlushesAsync("Run arcanum ", "Run", "--resume to pick.", color: true);
+
+        Assert.Contains("Arcanum › Run arcanum --resume to pick.", terminal.Transcript);
+
+        Assert.Contains("arcanum --resume", BlueText(terminal.Output.ToString()));
+    }
+
     [Fact]
     public async Task Input_ready_at_the_first_prompt_is_echoed_only_once()
     {
@@ -276,7 +671,9 @@ public sealed class CommandCenterInlineChatTests
 
         public ConsoleColor? BackgroundColor { get; init; } = ConsoleColor.Black;
 
-        public int Width => 80;
+        public int Width { get; set; } = 80;
+
+        public Action<string>? OnWrite { get; init; }
 
         public int CursorLeft => 0;
 
@@ -310,6 +707,11 @@ public sealed class CommandCenterInlineChatTests
 
             char c = keys[_position++];
 
+            if (c == '\u0001')
+            {
+                return new ConsoleKeyInfo('\0', ConsoleKey.PageUp, false, false, true);
+            }
+
             return new ConsoleKeyInfo(c, c == '\n' ? ConsoleKey.Enter : ConsoleKey.A, false, false, false);
         }
 
@@ -326,13 +728,23 @@ public sealed class CommandCenterInlineChatTests
 
             Output.Append(text);
 
+            OnWrite?.Invoke(text);
+
             string[] parts = text.Split("\e[");
 
             _lines[_row] += TerminalTextSanitizer.SanitizeBlock(parts[0]);
 
             foreach (string part in parts.Skip(1))
             {
-                if (part.StartsWith("2A", StringComparison.Ordinal))
+                if (part.StartsWith("1A", StringComparison.Ordinal))
+                {
+                    _row--;
+                }
+                else if (part.StartsWith("1B", StringComparison.Ordinal))
+                {
+                    _row++;
+                }
+                else if (part.StartsWith("2A", StringComparison.Ordinal))
                 {
                     _row -= 2;
                 }
@@ -378,6 +790,14 @@ public sealed class CommandCenterInlineChatTests
 
         public int QuitCount { get; private set; }
 
+        public bool Paged { get; init; }
+
+        public int EntryReads { get; private set; }
+
+        public Func<string, IntelligenceEvent[]>? Frames { get; init; }
+
+        public Func<string, HttpContent>? Stream { get; init; }
+
         public int Peak { get; private set; }
 
         public Guid SessionId { get; } = Guid.NewGuid();
@@ -416,11 +836,20 @@ public sealed class CommandCenterInlineChatTests
 
             if (path.EndsWith("/entries", StringComparison.Ordinal))
             {
+                EntryReads++;
+
                 EntryDto[] entries =
                 [
                     new(Guid.NewGuid(), SessionId, "assistant", "saved", null, null, DateTimeOffset.UtcNow),
                     new(Guid.NewGuid(), SessionId, "user", "earlier", null, null, DateTimeOffset.UtcNow),
                 ];
+
+                if (Paged)
+                {
+                    entries = request.RequestUri.Query.Contains("beforeId=", StringComparison.OrdinalIgnoreCase)
+                        ? [entries[0] with { Content = "oldest!" }]
+                        : Enumerable.Range(0, 201).Select(i => entries[0] with { Id = Guid.NewGuid(), Content = $"latest-{i}!" }).ToArray();
+                }
 
                 return Json(JsonSerializer.Serialize(ApiResponse<EntryDto[]>.FromResult(Result<EntryDto[]>.Success(entries)),
                     ArcanumJsonContext.Default.ApiResponseEntryDtoArray));
@@ -442,6 +871,11 @@ public sealed class CommandCenterInlineChatTests
 
                 Requests.Add(ping);
 
+                if (Stream is not null)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = Stream(ping.Prompt) };
+                }
+
                 await Task.Yield();
 
                 string answer = ping.Prompt switch { "first" => "one", "second" => "two", _ => "three" };
@@ -459,7 +893,7 @@ public sealed class CommandCenterInlineChatTests
                         events.Add(new(IntelligenceEventType.SessionBound, "bound", SessionId.ToString("D")));
                     }
 
-                    events.Add(new(IntelligenceEventType.Token, "", answer));
+                    events.AddRange(Frames?.Invoke(ping.Prompt) ?? [Token(answer)]);
 
                     events.Add(new(IntelligenceEventType.Result, "done", answer));
                 }
