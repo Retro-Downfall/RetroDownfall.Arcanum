@@ -20,11 +20,14 @@ using RetroDownfall.Arcanum.Tests.LongRest;
 
 namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
+[Collection("ProcessEnvironment")]
 public sealed class PromptCacheDispatchValidatorTests
 {
     [Fact]
     public void Production_validator_can_resolve_from_root_with_scoped_campaign_readers()
     {
+        using ArcanumTestHomeScope home = new("prompt-cache-registration");
+
         using Fixture f = new();
 
         ServiceCollection production = [];
