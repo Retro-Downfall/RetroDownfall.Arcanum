@@ -39,6 +39,9 @@ internal readonly record struct CliLineReadResult(
 /// </summary>
 internal interface ICliLineTerminal
 {
+    /// <summary>Reported terminal background, or null when the terminal owns the palette.</summary>
+    ConsoleColor? BackgroundColor => null;
+
     /// <summary>Width in columns, or 0 when the console cannot report one.</summary>
     int Width { get; }
 
@@ -70,6 +73,13 @@ internal sealed class SystemCliLineTerminal : ICliLineTerminal
     private SystemCliLineTerminal()
     {
     }
+
+    public ConsoleColor? BackgroundColor => TryRead<ConsoleColor?>(static () =>
+    {
+        ConsoleColor color = Console.BackgroundColor;
+
+        return Enum.IsDefined(color) ? color : null;
+    }, null);
 
     public int Width => TryRead(static () => Console.WindowWidth, 0);
 

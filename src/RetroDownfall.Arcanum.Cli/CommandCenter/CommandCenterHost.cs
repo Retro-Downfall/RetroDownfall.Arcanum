@@ -152,8 +152,12 @@ internal sealed class CommandCenterHost(
     public Task<int> RunAsync(CancellationToken cancellationToken) =>
         RunAsync(startupSessionId: null, cancellationToken);
 
-    public async Task<int> RunAsync(
+    public Task<int> RunAsync(Guid? startupSessionId, CancellationToken cancellationToken) =>
+        RunCoreAsync(startupSessionId, null, cancellationToken);
+
+    internal async Task<int> RunCoreAsync(
         Guid? startupSessionId,
+        ICliLineTerminal? inlineTerminal,
         CancellationToken cancellationToken)
     {
         SessionLogBuffer log = new();
@@ -163,9 +167,6 @@ internal sealed class CommandCenterHost(
             WorkingDirectory = Environment.CurrentDirectory,
             Model = settingsMonitor.CurrentValue.DefaultModel,
         };
-
-        Channel<CommandCenterUiUpdate> uiChannel = Channel.CreateUnbounded<CommandCenterUiUpdate>(
-            new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
 
         // One token for the whole run. The caller's token (SIGTERM or SIGHUP through the launch, or an
         // `open` command) feeds it, and so does Ctrl+C while start-up is still running.
@@ -179,6 +180,29 @@ internal sealed class CommandCenterHost(
             {
                 return earlyExitCode;
             }
+
+            if (inlineTerminal is not null)
+            {
+                CommandCenterInlineChat chat = new(inlineTerminal, chatRunner, dispatcher, settingsMonitor, state);
+
+                CommandCenterStartUpInterrupt interrupt = new(runCancellation.Cancel);
+
+                void OnInterrupt(object? sender, ConsoleCancelEventArgs e) => e.Cancel = interrupt.Absorb();
+
+                Console.CancelKeyPress += OnInterrupt;
+
+                try
+                {
+                    return await chat.RunAsync(hostToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    Console.CancelKeyPress -= OnInterrupt;
+                }
+            }
+
+            Channel<CommandCenterUiUpdate> uiChannel = Channel.CreateUnbounded<CommandCenterUiUpdate>(
+                new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
 
             int tgCode = commandCenterApp.Run(
                 (app, window) =>
@@ -680,7 +704,7 @@ internal sealed class CommandCenterHost(
         {
             // Ctrl+C during startup (auto-serve readiness, MCP refresh, session restore) is a
             // cancellation, not a host failure: the CLI contract fixes it at 130 for every verb.
-            logger.LogDebug("Command Center start-up was cancelled.");
+            logger.LogDebug("Command Center was cancelled.");
             return (int)CliExitCode.Cancelled;
         }
         catch (Exception ex)
