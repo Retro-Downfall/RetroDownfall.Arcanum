@@ -55,6 +55,115 @@ public sealed class SessionLogBufferHistoryTests
 
 public sealed class SessionWorkspaceServiceTests
 {
+    [Theory]
+    [InlineData(false, "detail")]
+    [InlineData(false, "foreign")]
+    [InlineData(false, "empty")]
+    [InlineData(false, "duplicate")]
+    [InlineData(true, "detail")]
+    [InlineData(true, "foreign")]
+    [InlineData(true, "empty")]
+    [InlineData(true, "duplicate")]
+    public async Task Switch_rejects_mismatched_identity_before_persisting_or_replacing_the_source(bool fork, string fault)
+    {
+        Guid source = Guid.NewGuid();
+
+        Guid target = Guid.NewGuid();
+
+        DateTimeOffset now = DateTimeOffset.UnixEpoch;
+
+        SessionDetailDto destination = new(target, null, "Destination", "Active", 1, now, now, null, 0, source);
+
+        FakeSessionHttp handler = new(
+            detail: fault == "detail" ? destination with { Id = Guid.NewGuid() } : destination,
+            entries: PageWithFault(target, fault),
+            fork: fork ? destination : null);
+
+        SessionWorkspaceService workspace = CreateWorkspace(handler, out RecordingLastSessionStore store);
+
+        CommandCenterState state = new(new SessionLogBuffer());
+
+        state.ApplySessionMeta(source, "Source", "Active", 1);
+
+        state.Log.Append(SessionLogEntryKind.User, "original question");
+
+        if (fork)
+        {
+            SessionForkResult result = await workspace.ForkSessionAsync(state, new(), CancellationToken.None);
+
+            Assert.Equal(SessionForkOutcome.Failed, result.Outcome);
+
+            Assert.Contains($"/resume {target:D}", result.ErrorMessage, StringComparison.Ordinal);
+        }
+        else
+        {
+            SessionResumeResult result = await workspace.ResumeSessionAsync(state, target, CancellationToken.None);
+
+            Assert.Equal(SessionResumeOutcome.Failed, result.Outcome);
+
+            Assert.Contains("Error:", state.Log.RenderPlainText(), StringComparison.Ordinal);
+        }
+
+        Assert.Null(store.LastSaved);
+
+        Assert.Equal(source, state.SessionId);
+
+        Assert.Equal(source, state.SelectedSessionId);
+
+        Assert.Contains("original question", state.Log.RenderPlainText(), StringComparison.Ordinal);
+
+        Assert.DoesNotContain("untrusted answer", state.Log.RenderPlainText(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("foreign")]
+    [InlineData("empty")]
+    [InlineData("duplicate")]
+    public async Task Paging_rejects_mismatched_identity_and_preserves_the_selected_entry(string fault)
+    {
+        Guid id = Guid.NewGuid();
+
+        EntryDto selected = new(Guid.NewGuid(), id, "user", "selected prompt", null, null, DateTimeOffset.UtcNow);
+
+        CommandCenterState state = new(new SessionLogBuffer())
+        {
+            SessionId = id,
+            HasOlderTranscriptEntries = true,
+            LoadedTranscriptEntries = [selected],
+            SelectedTranscriptEntryId = selected.Id,
+        };
+
+        state.Log.Append(SessionLogEntryKind.User, selected.Content);
+
+        SessionWorkspaceService workspace = CreateWorkspace(new FakeSessionHttp(entries: PageWithFault(id, fault)), out _);
+
+        Assert.False(await workspace.LoadOlderTranscriptPageAsync(state, CancellationToken.None));
+
+        Assert.NotNull(state.LastError);
+
+        Assert.Equal(selected.Id, state.SelectedTranscriptEntryId);
+
+        Assert.Equal(selected, Assert.Single(state.LoadedTranscriptEntries));
+
+        Assert.True(state.HasOlderTranscriptEntries);
+
+        Assert.Contains("selected prompt", state.Log.RenderPlainText(), StringComparison.Ordinal);
+    }
+
+    private static EntryDto[] PageWithFault(Guid sessionId, string fault)
+    {
+        EntryDto entry = new(Guid.NewGuid(), sessionId, "assistant", "untrusted answer", null, null, DateTimeOffset.UnixEpoch);
+
+        return fault switch
+        {
+            "detail" => [entry],
+            "foreign" => [entry with { SessionId = Guid.NewGuid() }],
+            "empty" => [entry with { Id = Guid.Empty }],
+            "duplicate" => [entry, entry],
+            _ => throw new ArgumentOutOfRangeException(nameof(fault)),
+        };
+    }
+
     [Fact]
     public async Task Fork_success_opens_branch_and_preserves_source_history()
     {
@@ -393,7 +502,7 @@ public sealed class SessionWorkspaceServiceTests
         DateTimeOffset now = DateTimeOffset.Parse("2026-08-03T12:00:00Z");
 
         EntryDto Entry(int index) => new(
-            Guid.Parse($"{index:D8}-0000-0000-0000-000000000000"),
+            Guid.Parse($"{index:D8}-0000-0000-0000-000000000001"),
             id, "assistant", $"entry-{index}", null, null, now.AddMinutes(index / 3));
 
         List<EntryDto> persisted = Enumerable.Range(0, 450).Select(Entry).ToList();

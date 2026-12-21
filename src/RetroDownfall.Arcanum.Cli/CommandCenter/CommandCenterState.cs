@@ -99,6 +99,8 @@ internal sealed class CommandCenterState
 
     public string? Model { get; set; }
 
+    public string? ModelListing { get; set; }
+
     public bool ShowTelemetryPane { get; set; } = true;
 
     public Guid? CampaignId { get; set; }

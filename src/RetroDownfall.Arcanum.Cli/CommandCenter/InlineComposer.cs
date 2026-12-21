@@ -79,6 +79,14 @@ internal sealed class InlineComposer
                 '\b' or '\x7f' => Native(ConsoleKey.Backspace),
                 '\x03' => Native(ConsoleKey.C, control: true),
                 '\x04' => Native(ConsoleKey.D, control: true),
+                '\t' => Native(ConsoleKey.Tab),
+                '\x05' => Native(ConsoleKey.E, control: true),
+                '\x07' => Native(ConsoleKey.G, control: true),
+                '\x0b' => Native(ConsoleKey.K, control: true),
+                '\x0e' => Native(ConsoleKey.N, control: true),
+                '\x0f' => Native(ConsoleKey.O, control: true),
+                '\x12' => Native(ConsoleKey.R, control: true),
+                '\x14' => Native(ConsoleKey.T, control: true),
                 '\x11' => Native(ConsoleKey.Q, control: true),
                 '\x15' => Native(ConsoleKey.U, control: true),
                 '\x17' => Native(ConsoleKey.W, control: true),
@@ -234,12 +242,17 @@ internal sealed class InlineComposer
             "\e[H" or "\eOH" or "\e[1~" or "\e[1;5H" => ConsoleKey.Home,
             "\e[F" or "\eOF" or "\e[4~" or "\e[1;5F" => ConsoleKey.End,
             "\e[3~" or "\e[3;5~" => ConsoleKey.Delete,
-            "\e[5;5~" => ConsoleKey.PageUp,
+            "\e[Z" => ConsoleKey.Tab,
+            "\e[5~" or "\e[5;5~" => ConsoleKey.PageUp,
+            "\e[6~" or "\e[6;5~" => ConsoleKey.PageDown,
+            "\e[15~" => ConsoleKey.F5,
             "\eOP" or "\e[11~" => ConsoleKey.F1,
             _ => ConsoleKey.None,
         };
 
-        key = Native(decoded, control: sequence.Contains(";5", StringComparison.Ordinal));
+        key = decoded == ConsoleKey.Tab
+            ? new ConsoleKeyInfo('\0', decoded, shift: true, alt: false, control: false)
+            : Native(decoded, control: sequence.Contains(";5", StringComparison.Ordinal));
 
         return decoded == ConsoleKey.None;
     }

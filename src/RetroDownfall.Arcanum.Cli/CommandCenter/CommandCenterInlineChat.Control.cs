@@ -7,11 +7,11 @@ internal sealed partial class CommandCenterInlineChat
 {
     private enum Overlay { None, Help, Quit }
 
-    private readonly InlineComposer _draft = new();
+    private InlineComposer _draft = new();
 
     private InlineComposer? _answer;
 
-    private InlineComposer Editor => _answer ?? _draft;
+    private InlineComposer Editor => _answer ?? _filter ?? _draft;
 
     private HumanPromptRequest? _question;
 
@@ -70,7 +70,7 @@ internal sealed partial class CommandCenterInlineChat
     {
         Overlay.Quit => "Quit while work is active?",
         Overlay.Help when state.Generating => "Esc closes help first. Esc or Ctrl+C stops work. Ctrl+Q asks to quit.",
-        Overlay.Help => "Esc closes help. Ctrl+C clears the draft. Ctrl+Q quits.",
+        Overlay.Help => "Esc closes help. /keys lists shortcuts. Ctrl+K opens the palette.",
         _ when _question is not null => human.IsSubmitInFlight ? "Sending answer…" : human.StatusMessage,
         _ when state.StopStatus is { } stop => stop,
         _ when _sending is not null => "Sending message to the active turn…",
@@ -125,6 +125,13 @@ internal sealed partial class CommandCenterInlineChat
 
     private void HandleControl(ConsoleKey key, bool idle)
     {
+        if (_menu is not null)
+        {
+            DismissMenu();
+
+            return;
+        }
+
         if (_question is not null && key != ConsoleKey.C)
         {
             return;

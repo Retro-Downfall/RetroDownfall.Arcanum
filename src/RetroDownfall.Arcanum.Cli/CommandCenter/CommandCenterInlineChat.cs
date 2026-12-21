@@ -84,6 +84,11 @@ internal sealed partial class CommandCenterInlineChat(
 
         WriteLine(Paint(CommandCenterBrandBanner.RightsBlurb, _colors.Muted));
 
+        if (state.SessionId is not null)
+        {
+            WriteDestination();
+        }
+
         WriteEntries();
 
         if (state.FooterHint is { } hint)
@@ -140,14 +145,7 @@ internal sealed partial class CommandCenterInlineChat(
 
             if (input.Outcome == CliLineReadOutcome.OlderPage)
             {
-                if (await sessionWorkspace.LoadOlderTranscriptPageAsync(state, cancellationToken).ConfigureAwait(false))
-                {
-                    WriteEntries();
-                }
-                else if (state.LastError is { } error)
-                {
-                    WriteLine("Error › " + TerminalTextSanitizer.SanitizeLine(error));
-                }
+                await ShowPageAsync(older: true, cancellationToken).ConfigureAwait(false);
 
                 continue;
             }
@@ -159,16 +157,14 @@ internal sealed partial class CommandCenterInlineChat(
                 continue;
             }
 
-            WriteLine(Paint(Prompt, _colors.Accent) + TerminalTextSanitizer.SanitizeBlock(input.Line));
-
             if (slash)
             {
-                await commands.DispatchAsync(payload, state, cancellationToken).ConfigureAwait(false);
-
-                WriteEntries();
+                await DispatchInlineAsync(payload, cancellationToken).ConfigureAwait(false);
             }
             else
             {
+                WriteLine(Paint(Prompt, _colors.Accent) + TerminalTextSanitizer.SanitizeBlock(input.Line));
+
                 await RunTurnAsync(payload, cancellationToken).ConfigureAwait(false);
             }
         }
@@ -176,7 +172,7 @@ internal sealed partial class CommandCenterInlineChat(
         return state.ExitCode;
     }
 
-    private async Task RunTurnAsync(string prompt, CancellationToken cancellationToken)
+    private async Task RunTurnAsync(string prompt, CancellationToken cancellationToken, bool replay = false)
     {
         if (!state.TryBeginTurn())
         {
@@ -191,7 +187,7 @@ internal sealed partial class CommandCenterInlineChat(
 
             state.TurnCts = turn;
 
-            await StreamWithComposerAsync(prompt, turn).ConfigureAwait(false);
+            await StreamWithComposerAsync(prompt, turn, replay).ConfigureAwait(false);
         }
         finally
         {
@@ -240,7 +236,15 @@ internal sealed partial class CommandCenterInlineChat(
                 continue;
             }
 
-            if (entry.Kind == SessionLogEntryKind.Assistant)
+            if (entry.Kind == SessionLogEntryKind.Status && entry.Text == SessionLogBuffer.OlderMessagesMarker)
+            {
+                Notice("Ctrl+PgUp loads older entries. Ctrl+E selects a saved entry.");
+            }
+            else if (entry.Kind == SessionLogEntryKind.Status && entry.Text == SessionLogBuffer.NewerMessagesMarker)
+            {
+                Notice("Ctrl+PgDn returns to the newest entries. Ctrl+E selects a saved entry.");
+            }
+            else if (entry.Kind == SessionLogEntryKind.Assistant)
             {
                 WriteAssistant(entry.Text, complete: true);
             }

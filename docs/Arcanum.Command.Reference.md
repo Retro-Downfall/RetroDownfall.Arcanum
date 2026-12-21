@@ -170,6 +170,25 @@ Interactive auto-start uses short connection/readiness observation only: two sec
 
 On a fresh installation, the foreground command explains before the operating system may request access to its credential store. Arcanum reads or creates one private server-authentication key; the password dialog belongs to macOS Keychain, Windows Credential Manager, or the desktop secret store, and Arcanum never receives the login password. Before configuration, an ordinary command checks only public reset residue and credential-item existence metadata; it does not request reset secret bytes. Proven reset evidence enters authenticated recovery, while an indeterminate metadata answer fails closed without opening another password prompt. Presence polling opens secure storage only after the host proves it already knows the key and reads the OS store at most once, so a failed launch cannot open a series of password prompts. A successful host start records that the explanation was shown; a failed start does not. If existing encrypted attachment/upload/batch files need startup validation, Arcanum may also read their separate file-encryption key then. Otherwise that key remains lazy and is created only by the first encrypted-file write.
 
+### Inline command and Session controls
+
+The inline chat under development for #472 uses a single prompt. Public launch still opens the fixed viewport described under **Keys** until #478 switches the entry points. Both paths use the same saved Sessions and host commands.
+
+| At the idle prompt | Action |
+|---|---|
+| `/` | Open commands in an empty prompt. Type to filter, press Tab to complete, or use Space to add an argument. A pasted command stays editable until Enter. |
+| `Ctrl+K` | Open the command palette over the draft. |
+| `Shift+Tab` or `/model` | Choose a configured model. The provider and model appear on the status row. Use `/model <name>` to enter a name directly. |
+| `Ctrl+O` | Open Sessions. Filter by title, ID or status. Ctrl+PgDn goes to older Sessions and Ctrl+PgUp returns toward recent Sessions. Ctrl+R or F5 refreshes the list. |
+| `Ctrl+N` or `/clear` | Start a fresh conversation. Earlier text can remain in terminal scrollback. |
+| `Ctrl+E` | Inspect a saved entry and select its ID for `/fork at` or `/fork alternative`. On an empty chat prompt, Ctrl+PgUp loads older entries and Ctrl+PgDn returns to the newest page. |
+| `Ctrl+G` or `Ctrl+T` | Inspect tool details or show context telemetry. |
+| `/help` or `/keys` | Print commands or shortcuts in the chat. |
+
+Use the arrows to move the `>` marker and Enter to select. The dot marks the active model or Session. Esc dismisses a picker and returns to the draft and its insertion point. A Session refresh keeps the highlighted ID selected if it remains available. Choosing another Session or starting a new one from a picker asks before discarding unsent work. A failed switch keeps the current Session, draft and attachments. A successful switch identifies the destination in the transcript and resets local input history and staging.
+
+The terminal controls scrollback retention. Saved history comes from the host in pages of up to 200 entries. Selecting an older answer for `/fork alternative` regenerates its preceding prompt once on the new branch. Arcanum treats the saved text literally, including any slash command or local file path in it.
+
 ### Keys
 
 | Key | Action |
@@ -218,7 +237,7 @@ One registry defines every slash command, its help text, and the canonical repla
 | `/keys` | Show keyboard shortcuts. |
 | `/status` | Show current session and serve status. |
 | `/doctor` | Run a compact health check. |
-| `/clear` | Start a fresh session thread and clear the transcript view. |
+| `/clear` | Start a fresh Session. Earlier output can remain in terminal scrollback. |
 | `/compact` | Queue memory consolidation for the current session. |
 | `/context` | Show the effective turn context and token allocation. |
 | `/cost` | Show token and spend totals for the current session. |

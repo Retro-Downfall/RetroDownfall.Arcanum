@@ -126,7 +126,7 @@ internal static partial class IncantationFormatter
         return new string('─', w);
     }
 
-    public static IReadOnlyList<string> FormatBlock(IncantationRecord record, int contentWidth)
+    public static IReadOnlyList<string> FormatBlock(IncantationRecord record, int contentWidth, bool includeResult = true)
     {
         ArgumentNullException.ThrowIfNull(record);
         int width = Math.Max(1, contentWidth);
@@ -186,7 +186,7 @@ internal static partial class IncantationFormatter
         {
             // Guard on the raw text, exactly as the success branch does: sanitizing first both pays for
             // a payload the pane will not show and flattens the newlines LooksLikeHugeBlob fails on.
-            if (!heavy && !LooksLikeHugeBlob(record.ErrorText!))
+            if (includeResult && !heavy && !LooksLikeHugeBlob(record.ErrorText!))
             {
                 bodyParts.Add("error: " + TruncateCells(Sanitize(record.ErrorText!), Math.Max(8, width * 2)));
             }
@@ -196,7 +196,7 @@ internal static partial class IncantationFormatter
             }
         }
         else if (record.State == IncantationState.Succeeded
-                 && !heavy
+                 && includeResult && !heavy
                  && !string.IsNullOrWhiteSpace(record.ResultText)
                  && !LooksLikeHugeBlob(record.ResultText!))
         {

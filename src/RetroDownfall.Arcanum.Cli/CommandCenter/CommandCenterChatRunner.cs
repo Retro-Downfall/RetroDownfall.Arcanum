@@ -42,7 +42,8 @@ internal sealed class CommandCenterChatRunner(
         CommandCenterState state,
         ChannelWriter<CommandCenterUiUpdate> uiUpdates,
         CancellationToken cancellationToken,
-        ICommandCenterTurnOutput? output = null)
+        ICommandCenterTurnOutput? output = null,
+        bool replay = false)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(uiUpdates);
@@ -117,7 +118,10 @@ internal sealed class CommandCenterChatRunner(
         try
         {
             // Snapshot staging at turn start — clear only this snapshot after terminal Result.
-            staged = state.SnapshotStaged();
+            if (!replay)
+            {
+                staged = state.SnapshotStaged();
+            }
 
             // Off the caller's thread on purpose: submit reaches here straight from the Terminal.Gui key
             // handler with nothing awaited in between, and the build reads every staged text file and
@@ -129,16 +133,13 @@ internal sealed class CommandCenterChatRunner(
             ArcanumSettings settings = settingsMonitor.CurrentValue;
             string[] pathsToStage = staged.Paths;
             AttachmentBuildDelegate buildAttachments = BuildAttachmentsAsync;
-            TurnAttachmentBuildResult attachments = await AbandonableBlockingWork
-                .RunAsync(
-                    () => buildAttachments(
-                        prompt,
-                        workingDirectory,
-                        pathsToStage,
-                        settings,
-                        cancellationToken),
-                    cancellationToken)
-                .ConfigureAwait(false);
+
+            // A persisted prompt is already expanded. Never treat its contents as local file instructions.
+            TurnAttachmentBuildResult attachments = replay
+                ? new(prompt, null, null, [], false)
+                : await AbandonableBlockingWork.RunAsync(
+                    () => buildAttachments(prompt, workingDirectory, pathsToStage, settings, cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
 
             foreach (string line in attachments.StatusLines)
             {

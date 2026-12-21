@@ -28,7 +28,7 @@ internal static class SlashCommandRegistry
         new("keys", "/keys", "Show keyboard shortcuts.", []),
         new("status", "/status", "Show session and host status.", []),
         new("doctor", "/doctor", "Run a compact health check.", []),
-        new("clear", "/clear", "Start a fresh session thread and clear the transcript view.", []),
+        new("clear", "/clear", "Start a fresh Session. Earlier text may remain in scrollback.", []),
         new("compact", "/compact", "Queue memory consolidation for the current session.", []),
         new("context", "/context", "Show the effective turn context and token allocation.", []),
         new("cost", "/cost", "Show token and spend totals for the current session.", []),

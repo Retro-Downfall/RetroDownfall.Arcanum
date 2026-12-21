@@ -383,7 +383,9 @@ internal sealed class ShellCommandDispatcher(
         {
             Result<EntryDto[]> page = await apiClient.GetSessionEntriesAsync(sourceId, 0,
                 CommandCenterState.TranscriptPageSize, cancellationToken, before.CreatedAt, before.Id).ConfigureAwait(false);
-            if (page.IsFailure || page.Value.Length == 0)
+            if (page.IsFailure || page.Value.Length == 0
+                || !SessionWorkspaceService.IsTranscriptPageFor(sourceId, page.Value)
+                || page.Value.Any(entry => entry.Id == before.Id))
             {
                 return null;
             }
@@ -1243,6 +1245,8 @@ internal sealed class ShellCommandDispatcher(
         }
 
         state.Model = decision.Model;
+
+        state.ModelListing = decision.ProviderName;
 
         state.Log.Append(SessionLogEntryKind.Status, decision.Message);
 

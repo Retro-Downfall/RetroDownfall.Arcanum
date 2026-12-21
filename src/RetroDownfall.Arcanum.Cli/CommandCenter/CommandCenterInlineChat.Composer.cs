@@ -37,16 +37,36 @@ internal sealed partial class CommandCenterInlineChat
                     return result;
                 }
 
+                if (_idleAction is { } action)
+                {
+                    _idleAction = null;
+
+                    EraseComposer();
+
+                    await action(cancellationToken).ConfigureAwait(false);
+
+                    if (state.RequestExit)
+                    {
+                        return new(CliLineReadOutcome.EndOfInput, null, false);
+                    }
+
+                    DrawComposer(idle: true);
+
+                    continue;
+                }
+
                 await Task.Delay(16, cancellationToken).ConfigureAwait(false);
             }
         }
         finally
         {
+            CancelRefresh();
+
             EraseComposer();
         }
     }
 
-    private async Task StreamWithComposerAsync(string prompt, CancellationTokenSource turn)
+    private async Task StreamWithComposerAsync(string prompt, CancellationTokenSource turn, bool replay)
     {
         _settling = false;
 
@@ -54,7 +74,7 @@ internal sealed partial class CommandCenterInlineChat
 
         DrawComposer(idle: false);
 
-        Task<TurnTranscriptReceipt> running = runner.RunTurnAsync(prompt, state, _updates, turn.Token, this);
+        Task<TurnTranscriptReceipt> running = runner.RunTurnAsync(prompt, state, _updates, turn.Token, this, replay);
 
         Task? refresh = null;
 
@@ -220,6 +240,10 @@ internal sealed partial class CommandCenterInlineChat
     {
         (int width, int height) = Size;
 
+        MenuKind? previousMenu = _menu;
+
+        int selected = _selected;
+
         InlineComposer original = Editor;
 
         string before = original.Text;
@@ -279,12 +303,26 @@ internal sealed partial class CommandCenterInlineChat
 
             if (Editor.Decode(raw) is not { } key)
             {
+                if (_menu is not null && !ReferenceEquals(before, Editor.Text))
+                {
+                    // A bracketed paste changes the text inside Decode. Paint its
+                    // matches before consuming a queued Enter against a stale row.
+                    FilterEdited();
+
+                    break;
+                }
+
                 if (Editor.EscapePending)
                 {
                     _escapeAt = Environment.TickCount64;
                 }
 
                 continue;
+            }
+
+            if (idle && _sending is null && _overlay == Overlay.None && HandleMenuKey(key))
+            {
+                break;
             }
 
             if (key.Key == ConsoleKey.F1 || (key.Modifiers.HasFlag(ConsoleModifiers.Control)
@@ -338,7 +376,14 @@ internal sealed partial class CommandCenterInlineChat
             return new(CliLineReadOutcome.EndOfInput, null, false);
         }
 
-        if (!_visible || _size != (width, height) || caret != Editor.Caret || !ReferenceEquals(before, Editor.Text)
+        if (_idleAction is not null)
+        {
+            return null;
+        }
+
+        FinishRefresh();
+
+        if (!_visible || previousMenu != _menu || selected != _selected || _size != (width, height) || caret != Editor.Caret || !ReferenceEquals(before, Editor.Text)
             || !ReferenceEquals(original, Editor) || _lastStatus != Hint || _lastWork != state.GetSteeringWorkId())
         {
             EraseComposer();
@@ -473,6 +518,11 @@ internal sealed partial class CommandCenterInlineChat
 
     private List<string> Footer(int width, bool idle)
     {
+        if (_menu is { } kind)
+        {
+            return MenuRows(kind, width);
+        }
+
         List<string> rows = [];
 
         StagedAttachmentSnapshot staged = state.SnapshotStaged();
@@ -493,7 +543,7 @@ internal sealed partial class CommandCenterInlineChat
 
         string model = state.Model ?? "(default)";
 
-        string provider = "";
+        string provider = TerminalTextSanitizer.SanitizeLine(state.ModelListing);
 
         if (ProviderResolver.TryResolveProviderForModel(settings.CurrentValue, state.Model, out ProviderSettings? selected, out string resolved))
         {

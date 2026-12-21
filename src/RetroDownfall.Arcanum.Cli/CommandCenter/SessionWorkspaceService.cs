@@ -68,6 +68,23 @@ internal sealed class SessionWorkspaceService(
     ILastSessionStore lastSessionStore,
     ILogger<SessionWorkspaceService> logger)
 {
+    private const string InvalidTranscriptMessage = "The server returned inconsistent Session or entry IDs.";
+
+    internal static bool IsTranscriptPageFor(Guid sessionId, IReadOnlyList<EntryDto> entries)
+    {
+        HashSet<Guid> seen = [];
+
+        foreach (EntryDto entry in entries)
+        {
+            if (entry is null || entry.SessionId != sessionId || entry.Id == Guid.Empty || !seen.Add(entry.Id))
+            {
+                return false;
+            }
+        }
+
+        return sessionId != Guid.Empty;
+    }
+
     public async Task RefreshSessionsAsync(CommandCenterState state, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state);
@@ -303,6 +320,15 @@ internal sealed class SessionWorkspaceService(
 
             EntryDto[] descending = entriesResult.Value ?? [];
 
+            if (detail.Id != sessionId || !IsTranscriptPageFor(sessionId, descending))
+            {
+                state.LastError = InvalidTranscriptMessage;
+
+                state.Log.Append(SessionLogEntryKind.Error, InvalidTranscriptMessage);
+
+                return new SessionResumeResult(SessionResumeOutcome.Failed, InvalidTranscriptMessage);
+            }
+
             bool hadOlder = descending.Length > CommandCenterState.TranscriptPageSize;
 
             ArcanumClientMutationResult<CliContextDocument> persisted =
@@ -428,6 +454,13 @@ internal sealed class SessionWorkspaceService(
                 return false;
             }
 
+            if (!IsTranscriptPageFor(sessionId, descending))
+            {
+                state.LastError = InvalidTranscriptMessage;
+
+                return false;
+            }
+
             ApplyTranscriptPage(state, descending, hasNewer: before is not null);
 
             state.LastError = null;
@@ -537,6 +570,11 @@ internal sealed class SessionWorkspaceService(
             SessionDetailDto detail = detailResult.Value;
 
             EntryDto[] descending = entriesResult.Value ?? [];
+
+            if (detail.Id != forkId || !IsTranscriptPageFor(forkId, descending))
+            {
+                return CreatedFailure(InvalidTranscriptMessage);
+            }
 
             ArcanumClientMutationResult<CliContextDocument> persisted =
                 await lastSessionStore
@@ -770,8 +808,7 @@ internal sealed class SessionWorkspaceService(
                 sessionId, offset: 0, limit: CommandCenterState.TranscriptPageSize + 1,
                 cancellationToken).ConfigureAwait(false);
             if (!entriesResult.IsSuccess || entriesResult.Value is not { } descending
-                || descending.Any(entry => entry.SessionId != sessionId || entry.Id == Guid.Empty)
-                || descending.Select(entry => entry.Id).Distinct().Count() != descending.Length)
+                || !IsTranscriptPageFor(sessionId, descending))
             {
                 state.Log.Append(SessionLogEntryKind.Status, TranscriptRecoveryMessage);
                 return;
