@@ -93,10 +93,20 @@ internal sealed partial class MetamagicAttempt
     {
         PlanOutcome = "receiptMismatch";
 
-        if (receipt.ReceiptId == Guid.Empty || !expected.Matches(receipt.Evidence)
+        if (receipt.ReceiptId == Guid.Empty || !expected.MatchesRequest(receipt.Evidence)
             || receipt.Evidence.Input != plan.Inputs[expected.RelativePath]
-            || !plan.Receipts.Add(receipt.ReceiptId)
-            || !plan.Facts.TryAdd(nodeId, MetamagicReadOutcome.Completed)) return null;
+            || !plan.Receipts.Add(receipt.ReceiptId)) return null;
+
+        // EOF can settle the last callback but never becomes a completed-range fact.
+        if (receipt.Evidence.VerifiedLastLine is { } last)
+        {
+            if (UsesSequence && nodeId == plan.Graph.Nodes[^1].Id && last >= expected.StartLine && last < expected.EndLine)
+                PlanOutcome = "terminalEof";
+
+            return null;
+        }
+
+        if (!plan.Facts.TryAdd(nodeId, MetamagicReadOutcome.Completed)) return null;
 
         // The native reader only certifies completed ranges. Silence, errors and
         // short reads cannot satisfy an empty-range branch.
@@ -140,6 +150,7 @@ internal sealed partial class MetamagicAttempt
 
         var callback = new Callback(decision, receipt.ReceiptId, receipt.Evidence.Input)
         {
+            TerminalSequenceRead = UsesSequence && id == plan.Graph.Nodes[^1].Id,
             Ancestors = plan.Graph.Independent
                 ? plan.Inputs.Values.Where(candidate => candidate != input && candidate != receipt.Evidence.Input).ToArray()
                 : plan.ConfirmedInputs.ToArray(),

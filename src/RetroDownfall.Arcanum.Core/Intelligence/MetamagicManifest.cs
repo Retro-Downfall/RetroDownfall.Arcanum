@@ -69,7 +69,7 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         // policy keeps the earlier precise declaration. Historical scopes are unchanged.
         string domain = Scope == "reads" ? "arcanum.metamagic.revision.v2.exact-ranges\0" : "arcanum.metamagic.revision.v2\0";
 
-        if (UsesSequence) domain += "ordered-reads.v3.discovery.v2\0" + SequenceInstruction + "\0" + SequenceHint + "\0"
+        if (UsesSequence) domain += "ordered-reads.v3.discovery.v2.terminal-eof.v1\0" + SequenceInstruction + "\0" + SequenceHint + "\0"
             + DiscoveryInstruction + "\0" + ReadDiscoveryInstruction + "\0";
 
         return MetamagicVerifier.Hash(domain + JsonSerializer.Serialize(revision, MetamagicJson.Default.MetamagicRevision));

@@ -247,6 +247,8 @@ internal sealed partial class ArcanumInternalToolServer
                     return false;
                 }
 
+                bool reachedEnd = false;
+
                 while (true)
                 {
                     int read;
@@ -262,6 +264,8 @@ internal sealed partial class ArcanumInternalToolServer
 
                     if (read == 0)
                     {
+                        reachedEnd = true;
+
                         break;
                     }
 
@@ -282,7 +286,7 @@ internal sealed partial class ArcanumInternalToolServer
                     cancellationToken.ThrowIfCancellationRequested();
                 }
 
-                string slice = SliceLineRange(content.ToString(), startLine, endLine, cancellationToken, out bool complete);
+                string slice = SliceLineRange(content.ToString(), startLine, endLine, cancellationToken, out int lastLine);
 
                 bool inputIsCurrent = input is not null
                     && input.Equals(NativeReadFileInput.CaptureOpened(_workspaceRoot!, relativePath, absolutePath, stream));
@@ -292,7 +296,13 @@ internal sealed partial class ArcanumInternalToolServer
                     return (null, ToolError("The guarded read input changed during the read.", denied: true), null);
                 }
 
-                NativeReadFileEvidence? evidence = complete && inputIsCurrent ? new(input!, startLine, endLine) : null;
+                NativeReadFileEvidence? evidence = null;
+
+                if (inputIsCurrent && lastLine == endLine)
+                    evidence = new(input!, startLine, endLine);
+                else if (inputIsCurrent && reachedEnd && lastLine >= startLine && lastLine < endLine
+                    && observation is { AllowTerminalEof: true, ExpectedInput: not null, PrerequisiteInput: not null })
+                    evidence = new(input!, startLine, endLine) { VerifiedLastLine = lastLine };
 
                 return (slice, null, evidence);
             }
@@ -324,7 +334,7 @@ internal sealed partial class ArcanumInternalToolServer
         int startLine,
         int endLine,
         CancellationToken cancellationToken,
-        out bool complete)
+        out int lastLine)
     {
         int lineNumber = 1;
 
@@ -364,7 +374,7 @@ internal sealed partial class ArcanumInternalToolServer
 
             if (lineNumber == endLine)
             {
-                complete = sliceStart >= 0;
+                lastLine = sliceStart >= 0 ? lineNumber : 0;
 
                 return sliceStart < 0 ? string.Empty : content[sliceStart..sliceEnd];
             }
@@ -391,7 +401,7 @@ internal sealed partial class ArcanumInternalToolServer
             sliceEnd = content.Length;
         }
 
-        complete = lineNumber == endLine && lineStart < content.Length && sliceStart >= 0;
+        lastLine = sliceStart < 0 ? 0 : lineStart < content.Length ? lineNumber : lineNumber - 1;
 
         return sliceStart < 0 || sliceEnd < sliceStart ? string.Empty : content[sliceStart..sliceEnd];
     }

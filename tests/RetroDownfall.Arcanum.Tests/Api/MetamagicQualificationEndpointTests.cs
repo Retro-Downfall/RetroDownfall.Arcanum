@@ -1532,18 +1532,38 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains("\"metamagic\"", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(true, "")]
+    [InlineData(false, "\r\n")]
+    [InlineData(true, "\n")]
+    public async Task Sequence_confirms_a_terminal_read_through_verified_eof_once(bool streaming, string terminator)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("search-v2", streaming, marker, scenario: "discover",
+            manifest: MetamagicChainTests.SequenceManifest, terminalSuffix: terminator);
+
+        Assert.Equal(marker, run.Answer);
+
+        Assert.Equal(3, run.Requests.Count);
+
+        Assert.Single(run.Decisions, decision => decision == "ExecutedCallback");
+    }
+
     private static async Task<RunObservation> RunAsync(string? mode, bool streaming, string marker,
         bool writeReady = true, int predecessorEndLine = 1, string? proposalFault = null,
         ConfirmationBoundary? confirmation = null, bool capPredecessor = false, bool writeResult = true, string? scenario = null,
         string? selection = null, bool? scoped = null, bool conditional = false,
         string? manifest = null, string? task = null, bool? parallel = null,
-        bool guild = false, bool covenant = false, OptionalContext? optional = null)
+        bool guild = false, bool covenant = false, OptionalContext? optional = null, string? terminalSuffix = null)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(60));
 
         CancellationToken ct = deadline.Token;
 
-        using ScriptedTransport provider = new(mode is not null && scenario is null or "revoked" or "ranked" or "long", predecessorEndLine, proposalFault, scenario, selection);
+        using ScriptedTransport provider = new(mode is not null && scenario is null or "revoked" or "ranked" or "long", predecessorEndLine, proposalFault, scenario, selection, terminalSuffix is null ? 2 : 200);
 
         // A retired Guild fence can intentionally outlive its host. Keep it in this fixture's process history.
         using IDisposable? history = guild ? WorkspaceMutationFence.IsolateProcessHistoryForTests() : null;
@@ -1693,6 +1713,7 @@ public sealed class MetamagicQualificationEndpointTests
         {
             string content = scenario switch
             {
+                "discover" when terminalSuffix is not null => string.Concat(Enumerable.Repeat("ready\n", 96)) + marker + terminalSuffix,
                 "discover" => "ready\n" + marker,
                 "index" or "manual" => "ready\nvalue\n" + marker,
                 _ => marker,
@@ -2139,7 +2160,7 @@ public sealed class MetamagicQualificationEndpointTests
             store.ReadTurnProgressAsync(sessionId, assistantEntryId, ct);
     }
 
-    private sealed class ScriptedTransport(bool propose, int predecessorEndLine, string? proposalFault, string? scenario, string? selection = null) : HttpMessageHandler
+    private sealed class ScriptedTransport(bool propose, int predecessorEndLine, string? proposalFault, string? scenario, string? selection = null, int terminalEnd = 2) : HttpMessageHandler
     {
         public List<RequestObservation> Requests { get; } = [];
 
@@ -2254,7 +2275,7 @@ public sealed class MetamagicQualificationEndpointTests
 
                     int next = end + 1;
 
-                    int last = scenario == "index" ? 3 : next;
+                    int last = scenario == "index" ? 3 : Math.Max(next, terminalEnd);
 
                     call["function"]!["arguments"] = $$$"""
                         {"relativePath":"docs/result.txt","startLine":1,"endLine":{{{end}}},"metamagic":{"version":3,
@@ -2538,7 +2559,7 @@ public sealed class MetamagicQualificationEndpointTests
                     ("index", true) => 1,
                     ("index", false) => 3,
                     (_, true) => predecessorEndLine,
-                    _ => 2,
+                    _ => terminalEnd,
                 };
 
                 Assert.Equal(end, arguments.RootElement.GetProperty("endLine").GetInt32());

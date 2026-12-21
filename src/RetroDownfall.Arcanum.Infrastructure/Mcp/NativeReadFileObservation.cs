@@ -90,7 +90,11 @@ internal sealed record NativeReadFileInput(
     internal bool IsCurrent() => Equals(TryCapture(WorkspaceRoot, RelativePath));
 }
 
-internal sealed record NativeReadFileEvidence(NativeReadFileInput Input, int StartLine, int EndLine);
+internal sealed record NativeReadFileEvidence(NativeReadFileInput Input, int StartLine, int EndLine)
+{
+    // Only a terminal sequence callback may settle on a shorter, intact suffix.
+    internal int? VerifiedLastLine { get; init; }
+}
 
 /// <summary>
 /// Single-call evidence passed through the host's private invocation binding. It never appears in MCP
@@ -113,6 +117,8 @@ internal sealed class NativeReadFileObservation(
     internal Func<CancellationToken, Task<bool>>? CheckAuthority { get; init; }
 
     internal NativeReadFileInput? ExpectedInput { get; } = expectedInput;
+
+    internal bool AllowTerminalEof { get; init; }
 
     internal NativeReadFileInput? PrerequisiteInput { get; } = prerequisiteInput;
 

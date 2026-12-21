@@ -4808,6 +4808,7 @@ public sealed partial class WizardIntelligenceProvider(
                                     streamTurnContext.ReadObservation = hostAction?.Decision is MetamagicAttempt.ReadDecision read
                                         ? new NativeReadFileObservation(read.Input, hostAction.Prerequisite!)
                                         {
+                                            AllowTerminalEof = hostAction.TerminalSequenceRead,
                                             CheckAuthority = metamagic!.CheckAuthority,
                                             Ancestors = hostAction.Ancestors,
                                         }
@@ -4971,7 +4972,7 @@ public sealed partial class WizardIntelligenceProvider(
                                     toolCallIndex == 0 ? rawRoundReasoning : null,
                                     toolCallIndex == 0 ? roundText : null);
 
-                                if (confirmedRead is not null && roundCompletedSuccessfully)
+                                if (confirmedRead is { Evidence.VerifiedLastLine: null } && roundCompletedSuccessfully)
                                     metamagic?.History?.Observe(confirmedRead, chatMessages[^1]);
 
                                 if (CanDiscloseWorkspaceMutations())

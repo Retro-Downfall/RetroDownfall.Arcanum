@@ -346,6 +346,8 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
         NativeReadFileInput? Prerequisite = null, NativeCheckBinding? Build = null)
     {
         internal IReadOnlyList<NativeReadFileInput> Ancestors { get; init; } = [];
+
+        internal bool TerminalSequenceRead { get; init; }
     }
 
     internal bool TryConsume(Callback callback)
@@ -990,6 +992,9 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
             RelativePath == literal.RelativePath && StartLine == literal.StartLine && EndLine == literal.EndLine;
 
         internal bool Matches(NativeReadFileEvidence evidence) =>
+            evidence.VerifiedLastLine is null && MatchesRequest(evidence);
+
+        internal bool MatchesRequest(NativeReadFileEvidence evidence) =>
             evidence.Input.RelativePath == RelativePath && evidence.StartLine == StartLine && evidence.EndLine == EndLine;
 
         internal static bool TryRead(JsonElement args, out ReadArguments read)
