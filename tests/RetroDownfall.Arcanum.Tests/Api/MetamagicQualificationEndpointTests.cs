@@ -104,21 +104,33 @@ public sealed class MetamagicQualificationEndpointTests
 
         Assert.Contains("result.txt", original);
 
-        Assert.StartsWith(original, listing);
+        Assert.Equal(original, listing);
 
-        string guidance = listing[original.Length..];
-
-        Assert.Contains("metamagic", guidance);
-
-        Assert.DoesNotContain(ResultPath, guidance);
-
-        Assert.DoesNotContain("metamagic", original);
+        AssertStablePrefix(run.Requests[1], run.Requests[2]);
 
         Assert.DoesNotContain(run.Requests[2].ToolResults, result => result.Contains("metamagic", StringComparison.Ordinal));
 
-        Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains(guidance, StringComparison.Ordinal));
-
         Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains(MetamagicManifest.SequenceInstruction, StringComparison.Ordinal));
+    }
+
+    // A request with no concrete suggestion must be a byte-stable prefix of the next
+    // messages array. Qwen can otherwise have to prefill a whole tool result again.
+    private static void AssertStablePrefix(RequestObservation previous, RequestObservation next)
+    {
+        using var before = JsonDocument.Parse(previous.Body);
+
+        using var after = JsonDocument.Parse(next.Body);
+
+        var original = before.RootElement.GetProperty("messages");
+
+        var continued = after.RootElement.GetProperty("messages");
+
+        Assert.True(continued.GetArrayLength() > original.GetArrayLength());
+
+        Assert.Equal(before.RootElement.GetProperty("tools").GetRawText(), after.RootElement.GetProperty("tools").GetRawText());
+
+        for (int i = 0; i < original.GetArrayLength(); i++)
+            Assert.Equal(original[i].GetRawText(), continued[i].GetRawText());
     }
 
     [SkippableTheory]
@@ -153,12 +165,9 @@ public sealed class MetamagicQualificationEndpointTests
 
         string expected = endLine == 1 ? ResultPath : IndexText;
 
-        Assert.StartsWith(expected, index);
+        Assert.Equal(expected, index);
 
-        if (endLine == 2)
-            Assert.Contains(MetamagicManifest.ReadDiscoveryInstruction, index);
-        else
-            Assert.Equal(expected, index);
+        AssertStablePrefix(run.Requests[1], run.Requests[2]);
 
         Assert.DoesNotContain(marker, run.Requests[1].Body);
 
@@ -168,7 +177,7 @@ public sealed class MetamagicQualificationEndpointTests
     }
 
     [SkippableFact]
-    public async Task Sequence_does_not_repeat_a_planning_hint_when_the_actor_continues_reading_manually()
+    public async Task Sequence_preserves_the_entire_provider_prefix_when_the_actor_continues_reading_manually()
     {
         Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
 
@@ -188,7 +197,11 @@ public sealed class MetamagicQualificationEndpointTests
 
         Assert.DoesNotContain("ExecutedCallback", run.Decisions);
 
-        Assert.Contains(MetamagicManifest.ReadDiscoveryInstruction, Assert.Single(run.Requests[1].ToolResults));
+        Assert.Equal(IndexText, Assert.Single(run.Requests[1].ToolResults));
+
+        AssertStablePrefix(run.Requests[0], run.Requests[1]);
+
+        AssertStablePrefix(run.Requests[1], run.Requests[2]);
 
         Assert.Equal([IndexText, "ready\nvalue\n" + marker], run.Requests[2].ToolResults);
     }
@@ -221,13 +234,20 @@ public sealed class MetamagicQualificationEndpointTests
         // Sequential access is compatible with a single call only because the host enforces the prerequisite.
         if (enabled)
         {
+            AssertStablePrefix(run.Requests[0], run.Requests[1]);
+
+            AssertStablePrefix(run.Requests[1], run.Requests[2]);
+
             string guidance = run.Requests[2].ToolResults[^1];
 
-            Assert.Contains("one read_file call", guidance);
+            Assert.Contains("ONE tool call", run.Requests[0].Body);
 
             Assert.Contains("only after the first page is complete", guidance);
 
-            Assert.Contains("contents", guidance);
+            Assert.Contains("inspect a result first", run.Requests[0].Body);
+
+            Assert.All(run.Requests.Where((_, index) => index != 2), request =>
+                Assert.DoesNotContain(request.ToolResults, result => result.Contains(PagingPlan, StringComparison.Ordinal)));
         }
 
         Assert.Equal(accept ? 4 : 5, run.Requests.Count);
@@ -260,13 +280,15 @@ public sealed class MetamagicQualificationEndpointTests
 
         Assert.Contains("metamagic.reads", run.Requests[0].Body);
 
-        Assert.Contains("Always obey the following read_file tool schema", run.Requests[0].Body);
+        Assert.Contains(JsonNode.Parse(run.Requests[0].Body)!["messages"]!.AsArray(), message =>
+            message!["content"]?.ToString().Contains(MetamagicManifest.SequenceInstruction, StringComparison.Ordinal) == true);
 
         Assert.DoesNotContain("\"metamagic\"", run.Requests[1].Body);
 
         Assert.DoesNotContain("metamagic.reads", run.Requests[1].Body);
 
-        Assert.DoesNotContain("Always obey the following read_file tool schema", run.Requests[1].Body);
+        Assert.DoesNotContain(JsonNode.Parse(run.Requests[1].Body)!["messages"]!.AsArray(), message =>
+            message!["content"]?.ToString().Contains(MetamagicManifest.SequenceInstruction, StringComparison.Ordinal) == true);
     }
 
     [SkippableTheory]
@@ -1686,6 +1708,9 @@ public sealed class MetamagicQualificationEndpointTests
         });
 
         Assert.Equal(accepted, run.Requests[paid ? 2 : 1].Body.Contains("Candidate read_file", StringComparison.Ordinal));
+
+        if (!accepted)
+            AssertStablePrefix(run.Requests[paid ? 2 : 1], run.Requests[paid ? 3 : 2]);
 
         if (paid)
         {

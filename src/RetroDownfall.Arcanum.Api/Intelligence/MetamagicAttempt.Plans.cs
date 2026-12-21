@@ -272,7 +272,7 @@ internal sealed partial class MetamagicAttempt
     }
 
     internal bool IsSequenceDiscovery(ChatOptions native, List<FunctionCallContent> calls) =>
-        UsesSequence && !RetireDeclaration && calls.Count > 0
+        UsesSequence && !RetireDeclaration && calls.Count > 0 && calls[^1].Name == "search_workspace"
         && calls.TrueForAll(call => call.Name is "list_directory" or "search_workspace"
             && ToolExecutionPipeline.ResolveRegisteredFunction(native, call.Name) is { } tool
             && ReadOnlyToolProvenance.IsCurrent(tool));

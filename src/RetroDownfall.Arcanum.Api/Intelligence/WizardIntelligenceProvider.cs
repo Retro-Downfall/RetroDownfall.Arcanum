@@ -3719,9 +3719,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                 string? metamagicMiss = null;
 
-                (string CallId, MeAiChatMessage Message, bool IsRead, MetamagicReadPair? Pair)? discovery = null;
-
-                bool readHintOffered = false;
+                (string CallId, MeAiChatMessage Message, bool Paging, MetamagicReadPair Pair)? discovery = null;
 
                 bool correctingSequence = false;
 
@@ -5303,15 +5301,11 @@ public sealed partial class WizardIntelligenceProvider(
 
                         MetamagicReadPair? paging = metamagic.ObservePaging(unplannedSequenceRead, page);
 
-                        bool readDiscovery = paging is not null
-                            || (!readHintOffered && page is not null && page.EndLine > page.StartLine);
-
-                        if (mayReuse && (readDiscovery || metamagic.IsSequenceDiscovery(streamChatOptions, toolCalls)))
+                        // Keep ordinary tool results identical across sends. A transient rewrite can
+                        // invalidate the provider's cached prefix even after the hint has been removed.
+                        if (mayReuse && unprotected && (paging is not null || metamagic.IsSequenceDiscovery(streamChatOptions, toolCalls)))
                         {
-                            MetamagicReadPair[] pairs = paging is not null ? [paging] : [];
-
-                            if (unprotected && toolCalls[^1].Name == "search_workspace")
-                                pairs = MetamagicAttempt.SearchPairs(chatMessages[^1]);
+                            MetamagicReadPair[] pairs = paging is not null ? [paging] : MetamagicAttempt.SearchPairs(chatMessages[^1]);
 
                             var named = MetamagicReadPair.Named(pairs, request.Prompt);
 
@@ -5344,11 +5338,9 @@ public sealed partial class WizardIntelligenceProvider(
                                 }
                             }
 
-                            discovery = (toolCalls[^1].CallId, chatMessages[^1], readDiscovery, candidate);
+                            if (candidate is not null)
+                                discovery = (toolCalls[^1].CallId, chatMessages[^1], paging is not null, candidate);
                         }
-
-                        // The generic advice is shown once. A new paging pattern can yield one concrete pair.
-                        readHintOffered = unplannedSequenceRead && (readHintOffered || discovery is { IsRead: true });
 
                         if (metamagic.SupportsSelection)
                         {

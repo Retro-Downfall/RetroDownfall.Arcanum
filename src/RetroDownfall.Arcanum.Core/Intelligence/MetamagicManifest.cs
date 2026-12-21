@@ -69,11 +69,11 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         // policy keeps the earlier precise declaration. Historical scopes are unchanged.
         string domain = Scope == "reads" ? "arcanum.metamagic.revision.v2.exact-ranges\0" : "arcanum.metamagic.revision.v2\0";
 
-        if (UsesSequence) domain += "ordered-reads.v3.discovery.v5.terminal-eof.v1\0" + CandidateInstruction + "\0"
+        if (UsesSequence) domain += "ordered-reads.v3.discovery.v6.terminal-eof.v1\0" + CandidateInstruction + "\0"
             + PagingInstruction + "\0"
             + RequestedInstruction + "\0"
             + SequenceInstruction + "\0" + SequenceHint + "\0"
-            + DiscoveryInstruction + "\0" + ReadDiscoveryInstruction + "\0" + CorrectionInstruction + "\0";
+            + CorrectionInstruction + "\0";
 
         if (RanksDiscovery) domain += "rank-discovery.v2\0" + RankingInstruction + "\0";
 
@@ -151,9 +151,8 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         + "and success alone permits the second read. Preserve any requested ranges. Otherwise choose your own action.";
 
     internal const string PagingInstruction =
-        "Candidate read_file arguments for continued paging. If you need both pages in sequence, send one read_file call "
-        + "including metamagic as shown. The host reads the second page only after the first page is complete. "
-        + "If its contents determine what comes next, read it alone. These ranges are estimates. Preserve requested ranges.";
+        "Candidate read_file arguments for continued paging. If both ranges match, send these arguments directly. "
+        + "The host reads the second page only after the first page is complete.";
 
     internal const string SequenceHint = " Include the remaining known ranges in metamagic.reads when the next read depends only on success.";
 
@@ -161,18 +160,10 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         "The previous invalid read sequence was rejected before execution. Nothing ran. Send a fresh read_file call "
         + "with a new ID, using a valid version 3 sequence of distinct workspace ranges or omitting metamagic.";
 
-    internal const string DiscoveryInstruction = """
-        For a source and its test, use read_file ONCE including metamagic with version 3 and reads. This safely implements a requirement that each read must succeed before the next. Use small ranges. If the content determines the next read, omit metamagic.
-        """;
-
-    internal const string ReadDiscoveryInstruction = """
-        Do you need two more reads? If both are known, use one read_file call with metamagic version 3. The reads array contains the second range. The first read MUST succeed before the host reads the second. Use exact requested ranges. Wait when the next choice depends on unread content.
-        """;
-
     internal const string SequenceInstruction = """
         Always obey the following read_file tool schema. For 2 to 6 distinct known ranges where each follow-up depends only on the previous read succeeding, issue ONE tool call using the metamagic parameter. The host checks that each file read succeeds before it runs the next. Here is a three-range example.
         {"relativePath":"src/a.cs","startLine":1,"endLine":100,"metamagic":{"version":3,"reads":[{"relativePath":"src/a.cs","startLine":101,"endLine":200},{"relativePath":"tests/a.cs","startLine":1,"endLine":40}]}}
-        Use exact requested paths and ranges. During exploration, choose your own ranges on paths found by listing or search. Plan related reads together, including a source and its tests. If you need to inspect a result first to determine the next range, omit metamagic. Issue the tool call directly without commentary.
+        Use exact requested paths and ranges. During exploration, choose your own ranges on paths found by listing or search. Plan related reads together, including a source and its tests. If you need to inspect a result first to determine the next range, omit metamagic. Send only tool calls until you have the required results. No narration before, during or after the task. Give only the requested answer.
         """;
 
     internal const string PairedInstruction = """

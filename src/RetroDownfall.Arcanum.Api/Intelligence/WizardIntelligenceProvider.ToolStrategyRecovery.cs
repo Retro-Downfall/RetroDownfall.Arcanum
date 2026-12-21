@@ -23,7 +23,7 @@ public sealed partial class WizardIntelligenceProvider
         private static string WithGuidance(string output, string guidance) =>
             $"{output}\n\n{OpenGuidance}\n{guidance}\n{CloseGuidance}";
 
-        // Scope the static hint to one physical send. Keep the provider's role order
+        // Scope the concrete suggestion to one physical send. Keep the provider's role order
         // and restore the original observation even on cancellation or fallback.
         internal sealed class DiscoveryHint(FunctionResultContent result, string original) : IDisposable
         {
@@ -31,7 +31,7 @@ public sealed partial class WizardIntelligenceProvider
         }
 
         internal static DiscoveryHint? ProjectDiscovery(List<MeAiChatMessage> messages,
-            (string CallId, MeAiChatMessage Message, bool IsRead, MetamagicReadPair? Pair)? discovery)
+            (string CallId, MeAiChatMessage Message, bool Paging, MetamagicReadPair Pair)? discovery)
         {
             // A duplicate-history reference can retain the call ID but no longer contains the discovery.
             if (discovery is not { } target || messages is not [.., { Role: var role,
@@ -39,9 +39,7 @@ public sealed partial class WizardIntelligenceProvider
                 || !ReferenceEquals(messages[^1], target.Message) || role != ChatRole.Tool
                 || result.CallId != target.CallId || string.IsNullOrWhiteSpace(output)) return null;
 
-            result.Result = WithGuidance(EscapeGuidance(output), target.Pair is { } pair
-                ? MetamagicAttempt.Suggest(pair, target.IsRead) : target.IsRead
-                ? MetamagicManifest.ReadDiscoveryInstruction : MetamagicManifest.DiscoveryInstruction);
+            result.Result = WithGuidance(EscapeGuidance(output), MetamagicAttempt.Suggest(target.Pair, target.Paging));
 
             return new(result, output);
         }

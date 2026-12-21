@@ -126,7 +126,7 @@ public sealed partial class MetamagicChainTests
 
         Assert.Contains("metamagic", presented.Instructions, StringComparison.Ordinal);
 
-        Assert.Contains("2 to 6 distinct", presented.Instructions, StringComparison.Ordinal);
+        Assert.Contains("2 to 6 distinct known ranges", presented.Instructions, StringComparison.Ordinal);
 
         Assert.Contains("only on the previous read succeeding", presented.Instructions, StringComparison.Ordinal);
 
