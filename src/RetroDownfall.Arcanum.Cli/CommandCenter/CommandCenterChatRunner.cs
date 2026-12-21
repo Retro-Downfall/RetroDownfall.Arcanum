@@ -76,6 +76,10 @@ internal sealed class CommandCenterChatRunner(
         Guid? continuationAttempt = null;
         long lastConsumedOrder = 0;
 
+        bool IsCurrent(InferenceWorkMessageReceiptDto message) =>
+            message.WorkId == activeWorkId && message.MessageId != Guid.Empty
+            && (message.SessionId is null || state.SessionId is null || message.SessionId == state.SessionId);
+
         void Notice(SessionLogEntryKind kind, string text)
         {
             SessionLogEntry entry = state.Log.Append(kind, text);
@@ -281,7 +285,9 @@ internal sealed class CommandCenterChatRunner(
                         break;
 
                     case IntelligenceEventType.WorkMessage
-                        when evt.WorkMessage is { } message && message.WorkId == activeWorkId:
+                        when evt.WorkMessage is { } message && IsCurrent(message):
+                        output?.WriteDelivery(message);
+
                         state.FooterHint = CommandCenterWorkMessageDraft.DescribeState(message.State);
 
                         await uiUpdates.WriteAsync(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshFooter),
@@ -291,10 +297,12 @@ internal sealed class CommandCenterChatRunner(
 
                     case IntelligenceEventType.WorkContinuation
                         when evt.WorkMessage is { State: "consumed", AttemptId: { } attemptId } continued
-                            && continued.WorkId == activeWorkId
+                            && IsCurrent(continued)
                             && continued.Order > lastConsumedOrder
                             && evt.Data is { Length: > 0 } correction:
                         lastConsumedOrder = continued.Order;
+
+                        output?.WriteDelivery(continued);
 
                         await coalescer.FlushBeforeBlockAsync(cancellationToken).ConfigureAwait(false);
 
@@ -554,7 +562,7 @@ internal sealed class CommandCenterChatRunner(
             await coalescer.FlushFinalAsync(CancellationToken.None).ConfigureAwait(false);
 
             string finalText = assistant.Snapshot();
-            if (cancelled)
+            if (cancelled && output is null)
             {
                 finalText = string.IsNullOrEmpty(finalText)
                     ? "(cancelled)"
@@ -659,10 +667,10 @@ internal sealed class CommandCenterChatRunner(
 
         SessionLogEntry question = state.Log.Append(SessionLogEntryKind.Status, $"Mage asks: {args.Question.Trim()}");
 
-        output?.WriteNotice(question);
-
         humanPromptCoordinator.BeginPrompt(
             new HumanPromptRequest(callId, args.PromptId.Trim(), args.Question.Trim()));
+
+        output?.WriteNotice(question);
     }
 
     private void TryCloseHumanPromptOnToolOutcome(IntelligenceEvent evt, bool isError)

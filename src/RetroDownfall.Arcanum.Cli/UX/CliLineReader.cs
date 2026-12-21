@@ -120,8 +120,33 @@ internal sealed class SystemCliLineTerminal : ICliLineTerminal
     /// </summary>
     public bool KeyAvailable => TryRead(static () => Console.KeyAvailable, true);
 
-    public IDisposable? BeginVirtualTerminalInput() =>
-        OperatingSystem.IsWindows() && SupportsAnsi ? WindowsTerminalInput.Begin() : null;
+    public IDisposable BeginVirtualTerminalInput()
+    {
+        bool previous = Console.TreatControlCAsInput;
+
+        Console.TreatControlCAsInput = true;
+
+        try
+        {
+            return new ChatInput(previous, OperatingSystem.IsWindows() && SupportsAnsi ? WindowsTerminalInput.Begin() : null);
+        }
+        catch
+        {
+            Console.TreatControlCAsInput = previous;
+
+            throw;
+        }
+    }
+
+    private sealed class ChatInput(bool previous, IDisposable? windowsMode) : IDisposable
+    {
+        public void Dispose()
+        {
+            windowsMode?.Dispose();
+
+            Console.TreatControlCAsInput = previous;
+        }
+    }
 
     public ConsoleKeyInfo ReadKey() => Console.ReadKey(intercept: true);
 

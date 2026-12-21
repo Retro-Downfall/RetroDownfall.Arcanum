@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using RetroDownfall.Arcanum.Cli.UX;
+using RetroDownfall.Arcanum.Core.Intelligence.Models;
 
 namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 
@@ -16,6 +17,8 @@ internal interface ICommandCenterTurnOutput
     void WriteWard(string note);
 
     void ShowProgress(string? text);
+
+    void WriteDelivery(InferenceWorkMessageReceiptDto receipt);
 }
 
 internal sealed partial class CommandCenterInlineChat

@@ -21,11 +21,30 @@ internal sealed class InlineComposer
 
     private StringBuilder? _paste;
 
-    public string Text { get; private set; } = "";
+    public long Revision { get; private set; }
+
+    public string Text
+    {
+        get;
+        private set
+        {
+            field = value;
+
+            Revision++;
+        }
+    } = "";
 
     public int Caret { get; private set; }
 
-    public CliLineReadResult? Read(ConsoleKeyInfo key, int width, bool idle, bool hasOlder)
+    public bool Pasting => _paste is not null;
+
+    public bool EscapePending => _escape == "\e";
+
+    public void ClearEscape() => _escape = "";
+
+    public void Restore(string text) => (Text, Caret) = (text, text.Length);
+
+    public ConsoleKeyInfo? Decode(ConsoleKeyInfo key)
     {
         char c = key.KeyChar;
 
@@ -60,11 +79,19 @@ internal sealed class InlineComposer
                 '\b' or '\x7f' => Native(ConsoleKey.Backspace),
                 '\x03' => Native(ConsoleKey.C, control: true),
                 '\x04' => Native(ConsoleKey.D, control: true),
+                '\x11' => Native(ConsoleKey.Q, control: true),
                 '\x15' => Native(ConsoleKey.U, control: true),
                 '\x17' => Native(ConsoleKey.W, control: true),
                 _ => key,
             };
         }
+
+        return key;
+    }
+
+    public CliLineReadResult? Read(ConsoleKeyInfo key, int width, bool idle, bool hasOlder)
+    {
+        char c = key.KeyChar;
 
         bool control = key.Modifiers.HasFlag(ConsoleModifiers.Control);
 
@@ -73,25 +100,9 @@ internal sealed class InlineComposer
         {
             Insert("\n");
         }
-        else if (key.Key == ConsoleKey.Enter && idle)
+        else if (key.Key == ConsoleKey.Enter)
         {
             string line = Text;
-
-            if (!string.IsNullOrWhiteSpace(line) && (_history.Count == 0 || _history[^1] != line))
-            {
-                if (_history.Count == HistoryLimit)
-                {
-                    _history.RemoveAt(0);
-                }
-
-                _history.Add(line);
-            }
-
-            _historyIndex = _history.Count;
-
-            _scratch = ("", 0);
-
-            (Text, Caret) = ("", 0);
 
             return new(CliLineReadOutcome.Submitted, line, false);
         }
@@ -153,6 +164,27 @@ internal sealed class InlineComposer
         return null;
     }
 
+    public void Commit()
+    {
+        string line = Text;
+
+        if (!string.IsNullOrWhiteSpace(line) && (_history.Count == 0 || _history[^1] != line))
+        {
+            if (_history.Count == HistoryLimit)
+            {
+                _history.RemoveAt(0);
+            }
+
+            _history.Add(line);
+        }
+
+        _historyIndex = _history.Count;
+
+        _scratch = ("", 0);
+
+        (Text, Caret) = ("", 0);
+    }
+
     private static ConsoleKeyInfo Native(ConsoleKey key, bool control = false) =>
         new('\0', key, shift: false, alt: false, control);
 
@@ -203,6 +235,7 @@ internal sealed class InlineComposer
             "\e[F" or "\eOF" or "\e[4~" or "\e[1;5F" => ConsoleKey.End,
             "\e[3~" or "\e[3;5~" => ConsoleKey.Delete,
             "\e[5;5~" => ConsoleKey.PageUp,
+            "\eOP" or "\e[11~" => ConsoleKey.F1,
             _ => ConsoleKey.None,
         };
 

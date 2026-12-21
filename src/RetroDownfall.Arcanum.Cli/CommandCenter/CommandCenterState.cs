@@ -403,6 +403,14 @@ internal sealed class CommandCenterState
         }
     }
 
+    internal string? StopStatus
+    {
+        get
+        {
+            lock (_turnWorkGate) return _turnWork?.StopStatus;
+        }
+    }
+
     internal void ShowStopStatus(CancellationTokenSource owner, string status)
     {
         lock (_turnWorkGate)

@@ -2,6 +2,7 @@ using System.Text;
 using System.Threading.Channels;
 using Microsoft.Extensions.Options;
 using RetroDownfall.Arcanum.Cli.Infrastructure;
+using RetroDownfall.Arcanum.Cli.Services;
 using RetroDownfall.Arcanum.Cli.UX;
 using RetroDownfall.Arcanum.Core.Configuration;
 
@@ -17,7 +18,10 @@ internal sealed partial class CommandCenterInlineChat(
     ShellCommandDispatcher commands,
     IOptionsMonitor<ArcanumSettings> settings,
     CommandCenterState state,
-    SessionWorkspaceService sessionWorkspace) : ICommandCenterTurnOutput
+    SessionWorkspaceService sessionWorkspace,
+    CommandCenterWorkControl control,
+    CommandCenterHumanPromptCoordinator human,
+    ArcanumApiClient apiClient) : ICommandCenterTurnOutput
 {
     // SGR 39 follows the terminal's configured foreground when it cannot report a
     // reliable background. Do not send a color query that could race the first keystroke.
@@ -94,6 +98,8 @@ internal sealed partial class CommandCenterInlineChat(
 
         _ = terminal.KeyAvailable;
 
+        _shutdown = cancellationToken;
+
         if (terminal.SupportsAnsi)
         {
             terminal.Write("\e[?2004h");
@@ -146,6 +152,8 @@ internal sealed partial class CommandCenterInlineChat(
                 continue;
             }
 
+            _draft.Commit();
+
             if (!CommandCenterSubmitText.TryPrepare(input.Line, out string payload, out bool slash))
             {
                 continue;
@@ -183,25 +191,7 @@ internal sealed partial class CommandCenterInlineChat(
 
             state.TurnCts = turn;
 
-            TurnTranscriptReceipt receipt = await StreamWithComposerAsync(prompt, turn).ConfigureAwait(false);
-
-            await state.FinishTurnResponse(turn).WaitAsync(turn.Token).ConfigureAwait(false);
-
-            // The stream is committed. Refresh the bounded saved page for its durable IDs and
-            // older-page cursor, without replaying the server's copy of the conversation.
-            state.Log.Clear();
-
-            await sessionWorkspace.ReconcileCompletedTurnAsync(state, receipt, static () => false, turn.Token).ConfigureAwait(false);
-
-            foreach (SessionLogEntry entry in state.Log.Snapshot())
-            {
-                if (entry.SourceEntryId is null && entry.Text == SessionWorkspaceService.TranscriptRecoveryMessage)
-                {
-                    WriteLine(Paint(entry.Text, _colors.Muted));
-                }
-            }
-
-            state.Log.Clear();
+            await StreamWithComposerAsync(prompt, turn).ConfigureAwait(false);
         }
         finally
         {
@@ -210,7 +200,34 @@ internal sealed partial class CommandCenterInlineChat(
             _outcomes.Clear();
 
             state.EndTurn(turn);
+
+            _pending.Clear();
+
+            _overlay = Overlay.None;
         }
+    }
+
+    private async Task FinishTranscriptAsync(TurnTranscriptReceipt receipt, CancellationToken token)
+    {
+        await CheckPendingAsync(token).ConfigureAwait(false);
+
+        // Refresh saved IDs and paging without replaying committed entries.
+        state.Log.Clear();
+
+        await sessionWorkspace.ReconcileCompletedTurnAsync(state, receipt, static () => false, token).ConfigureAwait(false);
+
+        lock (_writer)
+        {
+            foreach (SessionLogEntry entry in state.Log.Snapshot())
+            {
+                if (entry.SourceEntryId is null && entry.Text == SessionWorkspaceService.TranscriptRecoveryMessage)
+                {
+                    Notice(entry.Text);
+                }
+            }
+        }
+
+        state.Log.Clear();
     }
 
     private void WriteEntries()

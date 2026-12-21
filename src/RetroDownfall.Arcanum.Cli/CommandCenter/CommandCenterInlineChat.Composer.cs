@@ -1,11 +1,12 @@
 using RetroDownfall.Arcanum.Cli.UX;
 using RetroDownfall.Arcanum.Core.Configuration;
+using RetroDownfall.Arcanum.Core.Intelligence.Models;
 
 namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 
 internal sealed partial class CommandCenterInlineChat
 {
-    private readonly InlineComposer _composer = new();
+    private Guid? _lastWork;
 
     private readonly Lock _writer = new();
 
@@ -45,45 +46,145 @@ internal sealed partial class CommandCenterInlineChat
         }
     }
 
-    private async Task<TurnTranscriptReceipt> StreamWithComposerAsync(string prompt, CancellationTokenSource turn)
+    private async Task StreamWithComposerAsync(string prompt, CancellationTokenSource turn)
     {
+        _settling = false;
+
+        _hint = null;
+
         DrawComposer(idle: false);
 
         Task<TurnTranscriptReceipt> running = runner.RunTurnAsync(prompt, state, _updates, turn.Token, this);
 
+        Task? refresh = null;
+
         try
         {
-            while (!running.IsCompleted)
+            while (!running.IsCompleted && !turn.IsCancellationRequested)
             {
-                turn.Token.ThrowIfCancellationRequested();
-
-                bool interrupted;
-
                 lock (_writer)
                 {
-                    interrupted = !running.IsCompleted && PollComposer(idle: false) is { Outcome: CliLineReadOutcome.Interrupted };
-                }
-
-                if (interrupted)
-                {
-                    await turn.CancelAsync().ConfigureAwait(false);
+                    PollComposer(idle: false);
                 }
 
                 await Task.WhenAny(running, Task.Delay(16, turn.Token)).ConfigureAwait(false);
             }
 
-            return await running.ConfigureAwait(false);
+            TurnTranscriptReceipt receipt = await running.ConfigureAwait(false);
+
+            _settling = true;
+
+            Task settlement = state.FinishTurnResponse(turn);
+
+            if (!turn.IsCancellationRequested && state.StopStatus is null && !receipt.DurableResult
+                && state.ReadStopTarget(turn).WorkId is { } workId)
+            {
+                settlement = ObserveDisconnectedAsync(turn, workId);
+            }
+
+            while (!turn.IsCancellationRequested)
+            {
+                lock (_writer)
+                {
+                    PollComposer(idle: false);
+                }
+
+                if (settlement.IsCompleted && _sending is null && _attachment is null && _answering is null)
+                {
+                    await settlement.ConfigureAwait(false);
+
+                    refresh ??= FinishTranscriptAsync(receipt, turn.Token);
+
+                    if (refresh.IsCompleted)
+                    {
+                        await refresh.ConfigureAwait(false);
+
+                        break;
+                    }
+                }
+
+                await Task.Delay(16).ConfigureAwait(false);
+            }
+
+            if (turn.IsCancellationRequested)
+            {
+                Notice("Client detached. Host settlement is unconfirmed.");
+            }
+            else if (state.StopStatus is { } outcome)
+            {
+                Notice(outcome);
+            }
+        }
+        catch (OperationCanceledException) when (turn.IsCancellationRequested && !_shutdown.IsCancellationRequested)
+        {
+            Notice("Client detached. Host settlement is unconfirmed.");
         }
         finally
         {
-            if (!running.IsCompleted)
+            if (!running.IsCompleted || refresh is { IsCompleted: false }
+                || _answering is not null || _attachment is not null || _sending is not null)
             {
                 await turn.CancelAsync().ConfigureAwait(false);
 
                 await ((Task)running).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+                foreach (Task? pending in new Task?[] { _sending, _answering, _attachment, refresh })
+                {
+                    if (pending is not null)
+                    {
+                        await pending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    }
+                }
             }
 
+            if (_sending is { IsCompletedSuccessfully: true } finished)
+            {
+                Apply(finished.Result);
+            }
+
+            _sending = null;
+
+            _answering = null;
+
+            _attachment = null;
+
+            _settling = false;
+
+            _earlyReceipts.Clear();
+
+            _hint = null;
+
+            SyncQuestion();
+
             EraseComposer();
+        }
+    }
+
+    private async Task ObserveDisconnectedAsync(CancellationTokenSource turn, Guid workId)
+    {
+        CancellationToken token = turn.Token;
+
+        while (!token.IsCancellationRequested)
+        {
+            var status = await apiClient.GetInferenceWorkAsync(workId, token).ConfigureAwait(false);
+
+            if (status.IsFailure || status.Value.WorkId != workId)
+            {
+                state.ShowStopStatus(turn, "Host settlement unconfirmed. Retrying…");
+
+                await Task.Delay(500, token).ConfigureAwait(false);
+
+                continue;
+            }
+
+            if (status.Value.State is not ("running" or "preparing" or "settling" or "stopRequested"))
+            {
+                state.ShowStopStatus(turn, CommandCenterWorkControl.DescribeSettlement(status.Value));
+
+                return;
+            }
+
+            await Task.Delay(250, token).ConfigureAwait(false);
         }
     }
 
@@ -110,28 +211,135 @@ internal sealed partial class CommandCenterInlineChat
 
     void ICommandCenterTurnOutput.WriteWard(string note) => Present(() => WriteWard(note));
 
+    void ICommandCenterTurnOutput.WriteDelivery(InferenceWorkMessageReceiptDto receipt) =>
+        Present(() => Delivery(receipt));
+
     void ICommandCenterTurnOutput.ShowProgress(string? text) => Present(() => ShowProgress(text));
 
     private CliLineReadResult? PollComposer(bool idle)
     {
         (int width, int height) = Size;
 
-        string original = _composer.Text;
+        InlineComposer original = Editor;
 
-        int caret = _composer.Caret;
+        string before = original.Text;
 
-        // Drain a bounded burst so a large paste cannot starve streamed output.
-        for (int i = 0; i < 512 && terminal.KeyAvailable; i++)
+        int caret = original.Caret;
+
+        SyncQuestion();
+
+        if (_sending is { IsCompleted: true } send)
         {
-            ConsoleKeyInfo key = terminal.ReadKey();
+            _sending = null;
 
-            if (_composer.Read(key, width - Prompt.Length, idle, state.HasOlderTranscriptEntries) is { } result)
+            Apply(send.GetAwaiter().GetResult());
+        }
+
+        if (_attachment is { IsCompleted: true } stage)
+        {
+            _attachment = null;
+
+            Notice(stage.GetAwaiter().GetResult());
+        }
+
+        if (_answering is { IsCompleted: true } answer)
+        {
+            _answering = null;
+
+            if (answer.GetAwaiter().GetResult() == HumanPromptSubmitOutcome.Accepted)
             {
-                return result;
+                Notice("Answer submitted.");
             }
         }
 
-        if (_size != (width, height) || caret != _composer.Caret || !ReferenceEquals(original, _composer.Text))
+        if (Interlocked.Exchange(ref _interrupt, 0) != 0)
+        {
+            HandleControl(ConsoleKey.C, idle);
+        }
+
+        // A lone Esc is an action. Allow the remainder of a split CSI sequence,
+        // bracketed paste or Option+Enter to arrive before treating it as Stop.
+        if (Editor.EscapePending && Environment.TickCount64 - _escapeAt >= 50)
+        {
+            Editor.ClearEscape();
+
+            HandleControl(ConsoleKey.Escape, idle);
+        }
+
+        for (int i = 0; i < 512 && !state.RequestExit && terminal.KeyAvailable; i++)
+        {
+            ConsoleKeyInfo raw = terminal.ReadKey();
+
+            if (Editor.EscapePending && raw.KeyChar is not ('[' or 'O' or '\r' or '\n'))
+            {
+                Editor.ClearEscape();
+
+                HandleControl(ConsoleKey.Escape, idle);
+            }
+
+            if (Editor.Decode(raw) is not { } key)
+            {
+                if (Editor.EscapePending)
+                {
+                    _escapeAt = Environment.TickCount64;
+                }
+
+                continue;
+            }
+
+            if (key.Key == ConsoleKey.F1 || (key.Modifiers.HasFlag(ConsoleModifiers.Control)
+                && key.Key is ConsoleKey.Q or ConsoleKey.C))
+            {
+                HandleControl(key.Key, idle);
+
+                break;
+            }
+
+            if (_overlay != Overlay.None)
+            {
+                if (_overlay == Overlay.Quit && key.Key == ConsoleKey.Enter && key.Modifiers == 0)
+                {
+                    state.RequestExit = true;
+
+                    state.TryCancelTurn();
+                }
+
+                break;
+            }
+
+            if (human.IsSubmitInFlight || !ReferenceEquals(_question, human.Pending))
+            {
+                break;
+            }
+
+            _hint = null;
+
+            if (Editor.Read(key, width - Prompt.Length, idle, state.HasOlderTranscriptEntries) is not { } result)
+            {
+                continue;
+            }
+
+            if (idle && _sending is null && (result.Outcome != CliLineReadOutcome.Submitted
+                || state.WorkMessageDraft is null || ShellCommandParser.IsSlash(result.Line ?? "")))
+            {
+                return result;
+            }
+
+            if (result.Outcome == CliLineReadOutcome.Submitted)
+            {
+                SubmitActive(result.Line!);
+            }
+
+            break;
+        }
+
+        if (state.RequestExit && idle)
+        {
+            return new(CliLineReadOutcome.EndOfInput, null, false);
+        }
+
+        if (!_visible || _size != (width, height) || caret != Editor.Caret || !ReferenceEquals(before, Editor.Text)
+            || !ReferenceEquals(original, Editor) || _lastStatus != Hint || _lastWork != state.GetSteeringWorkId())
         {
             EraseComposer();
 
@@ -190,13 +398,19 @@ internal sealed partial class CommandCenterInlineChat
 
     private void DrawComposer(bool idle)
     {
+        SyncQuestion();
+
+        _lastWork = state.GetSteeringWorkId();
+
+        _lastStatus = Hint;
+
         _size = Size;
 
         int width = _size.Width;
 
-        var (rows, caret, column) = _composer.Layout(width - Prompt.Length);
+        var (rows, caret, column) = Editor.Layout(width - Prompt.Length);
 
-        string Row(int i) => TerminalTextSanitizer.SanitizeBlock(_composer.Text.Substring(rows[i].Start, rows[i].Length));
+        string Row(int i) => TerminalTextSanitizer.SanitizeBlock(Editor.Text.Substring(rows[i].Start, rows[i].Length));
 
         if (!terminal.SupportsAnsi)
         {
@@ -265,7 +479,12 @@ internal sealed partial class CommandCenterInlineChat
 
         int count = staged.Paths.Length + staged.References.Length;
 
-        if (count > 0)
+        if (_lastStatus is { } message)
+        {
+            rows.Add(Paint(TerminalCellMetrics.TruncateToCells(TerminalTextSanitizer.SanitizeLine(message), width), _colors.Muted));
+        }
+
+        if (count > 0 && _question is null)
         {
             string name = staged.Paths.Length == 0 ? "" : " · " + Path.GetFileName(staged.Paths[0]);
 
@@ -285,7 +504,7 @@ internal sealed partial class CommandCenterInlineChat
 
         string suffix = (provider.Length > 0 ? " · " : "") + TerminalTextSanitizer.SanitizeLine(model);
 
-        string[] bindings = idle ? ["/ commands", "Ctrl+J newline", "Enter send"] : ["Working", "Ctrl+J newline"];
+        string[] bindings = Bindings(idle);
 
         string hints = string.Join("  ", bindings);
 

@@ -823,7 +823,7 @@ public sealed partial class CommandCenterInlineChatTests
             {
                 Busy = true;
             }
-            else if (text.Contains("Enter send", StringComparison.Ordinal))
+            else if (text.Contains("Enter send", StringComparison.Ordinal) || text.Contains("Enter retry  Ctrl+Q quit", StringComparison.Ordinal))
             {
                 Busy = false;
             }
@@ -894,6 +894,8 @@ public sealed partial class CommandCenterInlineChatTests
     {
         private int _active;
 
+        public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage?>>? Intercept { get; init; }
+
         public bool OwnsHost { get; init; }
 
         public bool FailLaunch { get; init; }
@@ -910,7 +912,7 @@ public sealed partial class CommandCenterInlineChatTests
 
         public int Peak { get; private set; }
 
-        public Guid SessionId { get; } = Guid.NewGuid();
+        public Guid SessionId { get; init; } = Guid.NewGuid();
 
         public List<PingRequest> Requests { get; } = [];
 
@@ -928,6 +930,11 @@ public sealed partial class CommandCenterInlineChatTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             string path = request.RequestUri!.AbsolutePath;
+
+            if (Intercept is not null && await Intercept(request, cancellationToken) is { } intercepted)
+            {
+                return intercepted;
+            }
 
             if (path == "/api/server/quit")
             {

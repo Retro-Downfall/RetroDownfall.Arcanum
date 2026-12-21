@@ -327,19 +327,14 @@ internal sealed class CommandCenterHumanPromptCoordinator(
 
     public async Task<HumanPromptSubmitOutcome> SubmitAnswerAsync(
         string answer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        HumanPromptRequest? expected = null)
     {
         string trimmed = answer?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(trimmed))
-        {
-            SetStatus("Answer cannot be empty.");
-            return HumanPromptSubmitOutcome.RejectedEmpty;
-        }
-
         HumanPromptRequest request;
         lock (_gate)
         {
-            if (_pending is null)
+            if (_pending is null || (expected is not null && !ReferenceEquals(expected, _pending)))
             {
                 return HumanPromptSubmitOutcome.NotActive;
             }
@@ -349,15 +344,22 @@ internal sealed class CommandCenterHumanPromptCoordinator(
                 return HumanPromptSubmitOutcome.AlreadyInFlight;
             }
 
-            _submitInFlight = true;
             request = _pending;
-            _statusMessage = null;
+            _submitInFlight = trimmed.Length > 0;
+            _statusMessage = _submitInFlight ? null : "Answer cannot be empty.";
         }
 
         Action<string?>? onStatus;
         lock (_gate)
         {
             onStatus = _onStatus;
+        }
+
+        if (trimmed.Length == 0)
+        {
+            onStatus?.Invoke("Answer cannot be empty.");
+
+            return HumanPromptSubmitOutcome.RejectedEmpty;
         }
 
         onStatus?.Invoke(null);
@@ -395,11 +397,12 @@ internal sealed class CommandCenterHumanPromptCoordinator(
             bool stillActive;
             lock (_gate)
             {
-                _submitInFlight = false;
-                stillActive = _pending is not null
-                    && string.Equals(_pending.PromptId, request.PromptId, StringComparison.Ordinal);
+                stillActive = ReferenceEquals(_pending, request);
+
                 if (stillActive)
                 {
+                    _submitInFlight = false;
+
                     _statusMessage = message;
                 }
             }
@@ -435,11 +438,12 @@ internal sealed class CommandCenterHumanPromptCoordinator(
             bool stillActive;
             lock (_gate)
             {
-                _submitInFlight = false;
-                stillActive = _pending is not null
-                    && string.Equals(_pending.PromptId, request.PromptId, StringComparison.Ordinal);
+                stillActive = ReferenceEquals(_pending, request);
+
                 if (stillActive)
                 {
+                    _submitInFlight = false;
+
                     _statusMessage = message;
                 }
             }

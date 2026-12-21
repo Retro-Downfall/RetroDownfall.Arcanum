@@ -6,7 +6,6 @@ using RetroDownfall.Arcanum.Cli.Infrastructure;
 using RetroDownfall.Arcanum.Cli.Services;
 using RetroDownfall.Arcanum.Cli.UX;
 using RetroDownfall.Arcanum.Core.Configuration;
-using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 using Terminal.Gui.App;
@@ -38,6 +37,8 @@ internal sealed class CommandCenterHost(
     ILogger<CommandCenterHost> logger) : ICommandCenterHost
 {
     private readonly TimeProvider _clock = timeProvider;
+
+    private readonly CommandCenterWorkControl _control = new(apiClient, settingsMonitor, timeProvider, logger);
 
     public const string NoCommandCenterEnvVar = "ARCANUM_NO_COMMAND_CENTER";
 
@@ -183,11 +184,16 @@ internal sealed class CommandCenterHost(
 
             if (inlineTerminal is not null)
             {
-                CommandCenterInlineChat chat = new(inlineTerminal, chatRunner, dispatcher, settingsMonitor, state, sessionWorkspace);
+                CommandCenterInlineChat chat = new(
+                    inlineTerminal, chatRunner, dispatcher, settingsMonitor, state, sessionWorkspace,
+                    _control, humanPromptCoordinator, apiClient);
 
-                CommandCenterStartUpInterrupt interrupt = new(runCancellation.Cancel);
+                void OnInterrupt(object? sender, ConsoleCancelEventArgs e)
+                {
+                    e.Cancel = true;
 
-                void OnInterrupt(object? sender, ConsoleCancelEventArgs e) => e.Cancel = interrupt.Absorb();
+                    chat.Interrupt();
+                }
 
                 Console.CancelKeyPress += OnInterrupt;
 
@@ -894,145 +900,6 @@ internal sealed class CommandCenterHost(
         }
     }
 
-    private static readonly TimeSpan StopStatusPollInterval = TimeSpan.FromMilliseconds(250);
-
-    private async Task StopTurnAsync(
-        CommandCenterState state,
-        CommandCenterState.TurnStopTarget stop,
-        ChannelWriter<CommandCenterUiUpdate> ui,
-        CancellationToken shutdown)
-    {
-        if (stop.SubmissionId is { } submissionId)
-        {
-            string? status = null;
-
-            _ = ui.TryWrite(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshHeader));
-
-            try
-            {
-                Guid? workId = stop.WorkId ?? await DiscoverStopWorkAsync(state, stop, submissionId).ConfigureAwait(false);
-
-                if (workId is { } exactId)
-                {
-                    // Detaching the original stream must not retract the exact host Stop request.
-                    Result<InferenceWorkStatusDto> stopped = await apiClient.StopInferenceWorkAsync(exactId, shutdown)
-                        .ConfigureAwait(false);
-
-                    if (stopped.IsSuccess && stopped.Value.WorkId == exactId)
-                    {
-                        status = await ObserveStopSettlementAsync(state, stop, ui, stopped.Value).ConfigureAwait(false);
-
-                        return;
-                    }
-                }
-
-                status = "Host Stop could not be confirmed.";
-            }
-            catch (OperationCanceledException) when (shutdown.IsCancellationRequested || stop.Token.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception exception)
-            {
-                logger.LogWarning("Could not confirm the inference Stop status ({ExceptionType}).",
-                    exception.GetType().Name);
-
-                status = "Host Stop could not be confirmed.";
-            }
-            finally
-            {
-                state.CompleteStopObservation(stop.Owner, status);
-
-                _ = ui.TryWrite(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshAll));
-            }
-        }
-
-        try
-        {
-            await stop.Owner.CancelAsync().ConfigureAwait(false);
-        }
-        catch (ObjectDisposedException)
-        {
-            // The submit path already settled and disposed this exact turn.
-        }
-        catch (Exception exception)
-        {
-            logger.LogWarning("A local turn cancellation callback failed ({ExceptionType}).",
-                exception.GetType().Name);
-        }
-    }
-
-    private async Task<Guid?> DiscoverStopWorkAsync(
-        CommandCenterState state, CommandCenterState.TurnStopTarget stop, Guid submissionId)
-    {
-        while (true)
-        {
-            stop.Token.ThrowIfCancellationRequested();
-
-            (Guid? workId, bool responseFinished) = state.ReadStopTarget(stop.Owner);
-
-            if (workId is not null || responseFinished) return workId;
-
-            Result<InferenceWorkStatusDto[]> work = await apiClient.ListInferenceWorkAsync(stop.Token).ConfigureAwait(false);
-
-            if (work.IsFailure) return null;
-
-            Guid[] matches = work.Value
-                .Where(item => item.SubmissionId == submissionId && item.WorkId != Guid.Empty)
-                .Select(item => item.WorkId)
-                .Take(2)
-                .ToArray();
-
-            if (matches is [Guid exactId]) return exactId;
-
-            if (matches.Length > 1) return null;
-
-            // Stop can race ahead of registration. Keep looking only while this request is live.
-            await Task.Delay(StopStatusPollInterval, _clock, stop.Token).ConfigureAwait(false);
-        }
-    }
-
-    private async Task<string> ObserveStopSettlementAsync(
-        CommandCenterState state, CommandCenterState.TurnStopTarget stop,
-        ChannelWriter<CommandCenterUiUpdate> ui, InferenceWorkStatusDto current)
-    {
-        Guid workId = current.WorkId;
-
-        while (true)
-        {
-            stop.Token.ThrowIfCancellationRequested();
-
-            if (current.State is not ("stopRequested" or "settling"))
-            {
-                return current.State switch
-                {
-                    "completed" => "Work already completed.",
-                    "failed" => "Work failed.",
-                    "stopped" when current.StopDetail is { Length: > 0 } detail => $"Work stopped. {detail}",
-                    "stopped" => "Work stopped locally.",
-                    "pending" => $"Stop pending. {current.StopDetail ?? "Remote termination is unconfirmed."}",
-                    "interrupted" when current.StopDetail is { Length: > 0 } detail => $"Work was interrupted. {detail}",
-                    "interrupted" => "Work was interrupted. Inspect the Session for its last saved state.",
-                    _ => "Stop settlement could not be confirmed.",
-                };
-            }
-
-            state.ShowStopStatus(stop.Owner, current.State == "stopRequested" ? "Stop requested…" : "Work settling…");
-
-            _ = ui.TryWrite(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshHeader));
-
-            Result<InferenceWorkStatusDto> status = await apiClient.GetInferenceWorkAsync(workId, stop.Token)
-                .ConfigureAwait(false);
-
-            if (status.IsFailure || status.Value.WorkId != workId) return "Stop settlement could not be confirmed.";
-
-            current = status.Value;
-
-            if (current.State is "stopRequested" or "settling")
-                await Task.Delay(StopStatusPollInterval, _clock, stop.Token).ConfigureAwait(false);
-        }
-    }
-
     private async Task DispatchActionAsync(
         CommandCenterAction action,
         CommandCenterState state,
@@ -1074,7 +941,7 @@ internal sealed class CommandCenterHost(
 
                 if (state.CaptureTurnStop() is { } stop)
                 {
-                    await StopTurnAsync(state, stop, ui, linked.Token).ConfigureAwait(false);
+                    await _control.StopTurnAsync(state, stop, ui, linked.Token).ConfigureAwait(false);
                 }
 
                 break;
@@ -2469,7 +2336,7 @@ internal sealed class CommandCenterHost(
         _ = Interlocked.Exchange(ref _thinkingCallbackQueued, 0);
     }
 
-    private async Task SubmitWorkMessageAsync(
+    private Task SubmitWorkMessageAsync(
         string composerText,
         string prompt,
         CommandCenterState state,
@@ -2478,10 +2345,7 @@ internal sealed class CommandCenterHost(
         CommandCenterWindow window,
         CancellationToken cancellationToken)
     {
-        if (!state.TryBeginWorkMessageSend())
-        {
-            return;
-        }
+        long composerRevision = window.ComposerRevision;
 
         void Show(string message)
         {
@@ -2490,125 +2354,15 @@ internal sealed class CommandCenterHost(
             _ = ui.TryWrite(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshFooter));
         }
 
-        try
+        void Acknowledge(CommandCenterWorkMessageDraft acknowledged, InferenceWorkMessageReceiptDto receipt)
         {
-            long composerRevision = window.ComposerRevision;
-
-            StagedAttachmentSnapshot staged = state.SnapshotStaged();
-
-            CommandCenterWorkMessageDraft? draft = state.WorkMessageDraft;
-
-            if (draft is { Acknowledged: true })
-            {
-                return;
-            }
-
-            if (draft is not null && !draft.Matches(composerText, staged))
-            {
-                Result<InferenceWorkMessageReceiptDto> lookup = await apiClient.GetInferenceWorkMessageAsync(
-                    draft.WorkId, draft.Request.MessageId, cancellationToken).ConfigureAwait(false);
-
-                if (lookup.IsSuccess && IsReceiptFor(lookup.Value, draft))
-                {
-                    _ = state.TryClearWorkMessageDraft(draft);
-
-                    Show($"{CommandCenterWorkMessageDraft.DescribeState(lookup.Value.State)} Your edited draft is ready to send.");
-                }
-                else
-                {
-                    Show("The earlier send is unconfirmed. Restore its draft and attachments to retry it.");
-                }
-
-                return;
-            }
-
-            if (draft is null)
-            {
-                if (state.GetSteeringWorkId() is not { } workId)
-                {
-                    Show("No active host turn is ready for another message. Your draft is still here.");
-
-                    return;
-                }
-
-                string workingDirectory = state.WorkingDirectory;
-
-                ArcanumSettings settings = settingsMonitor.CurrentValue;
-
-                TurnAttachmentBuildResult attachments = await AbandonableBlockingWork.RunAsync(
-                    () => CommandCenterTurnAttachmentBuilder.BuildAsync(
-                        prompt, workingDirectory, staged.Paths, settings, cancellationToken),
-                    cancellationToken).ConfigureAwait(false);
-
-                foreach (string line in attachments.StatusLines)
-                {
-                    state.Log.Append(SessionLogEntryKind.Status, line);
-                }
-
-                if (attachments.StatusLines.Count > 0)
-                {
-                    _ = ui.TryWrite(new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshLog));
-                }
-
-                PingRequest input = new(
-                    Prompt: attachments.Prompt,
-                    AttachedFiles: attachments.AttachedFiles?.ToList(),
-                    ScryingFoci: attachments.ScryingFoci?.ToList(),
-                    AttachmentReferences: staged.References.Length == 0 ? null : staged.References.ToList());
-
-                draft = new CommandCenterWorkMessageDraft(
-                    workId, composerText, staged, new InferenceWorkMessageRequest(Guid.NewGuid(), input));
-
-                state.WorkMessageDraft = draft;
-            }
-
-            Show("Sending message to the active turn…");
-
-            // Serializing retained attachment bytes on a retry must not block the terminal thread.
-            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-
-            Result<InferenceWorkMessageReceiptDto> result = await apiClient.SendInferenceWorkMessageAsync(
-                draft.WorkId, draft.Request, cancellationToken).ConfigureAwait(false);
-
-            if (result.IsFailure)
-            {
-                if (result.Error.Code.StartsWith("Connection.", StringComparison.Ordinal)
-                    || result.Error.Code.StartsWith("Api.", StringComparison.Ordinal))
-                {
-                    Show("Send is unconfirmed. Press Send again to retry the same message.");
-                }
-                else
-                {
-                    _ = state.TryClearWorkMessageDraft(draft);
-
-                    Show(result.Error.Message);
-                }
-
-                return;
-            }
-
-            InferenceWorkMessageReceiptDto receipt = result.Value;
-
-            if (!IsReceiptFor(receipt, draft))
-            {
-                Show("Send is unconfirmed. Press Send again to retry the same message.");
-
-                return;
-            }
-
-            CommandCenterWorkMessageDraft acknowledged = draft with { Acknowledged = true };
-
-            state.WorkMessageDraft = acknowledged;
-
-            Show(CommandCenterWorkMessageDraft.DescribeState(receipt.State));
-
             app.Invoke(() =>
             {
                 if (state.TryClearWorkMessageDraft(acknowledged)
                     && receipt.State is "pending" or "consumed"
                     && composerRevision == window.ComposerRevision
                     && string.Equals(composerText, window.GetComposerText(), StringComparison.Ordinal)
-                    && state.TryClearStagedIfUnchanged(staged))
+                    && state.TryClearStagedIfUnchanged(acknowledged.Staged))
                 {
                     window.ClearComposer();
                 }
@@ -2616,27 +2370,9 @@ internal sealed class CommandCenterHost(
                 window.ApplyState(state, kind: CommandCenterUiUpdateKind.RefreshAll);
             });
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception exception)
-        {
-            logger.LogWarning("Preparing or sending work input failed ({ExceptionType}).", exception.GetType().Name);
 
-            Show("The message could not be confirmed. Your draft and attachments are still here.");
-        }
-        finally
-        {
-            state.EndWorkMessageSend();
-        }
+        return _control.SubmitWorkMessageAsync(composerText, prompt, state, ui, Show, Acknowledge, cancellationToken);
     }
-
-    private static bool IsReceiptFor(InferenceWorkMessageReceiptDto? receipt, CommandCenterWorkMessageDraft draft) =>
-        receipt is not null
-        && receipt.WorkId == draft.WorkId
-        && receipt.MessageId == draft.Request.MessageId
-        && receipt.Order > 0
-        && receipt.State is "pending" or "consumed" or "held" or "failed" or "interrupted";
 
     private async Task HandleSubmitAsync(
         string text,
