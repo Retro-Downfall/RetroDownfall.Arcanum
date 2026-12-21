@@ -45,12 +45,13 @@ public sealed partial class HostedGrimoireProducerInventoryTests
 
         CompilationUnitSyntax original = CSharpSyntaxTree.ParseText(File.ReadAllText(Path.Combine(TestRepositoryPaths.RepositoryRoot(), leasePath))).GetCompilationUnitRoot();
 
-        ClassDeclarationSyntax lease = original.Members.OfType<FileScopedNamespaceDeclarationSyntax>().Single().Members
-            .OfType<ClassDeclarationSyntax>().Single(static type => type.Identifier.ValueText == "ChatClientLease");
-
         FileScopedNamespaceDeclarationSyntax owner = original.Members.OfType<FileScopedNamespaceDeclarationSyntax>().Single();
 
-        CompilationUnitSyntax selected = original.ReplaceNode(owner, owner.WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(lease)))
+        DelegateDeclarationSyntax observation = owner.Members.OfType<DelegateDeclarationSyntax>().Single(static type => type.Identifier.ValueText == "OllamaTokenizerObservation");
+
+        ClassDeclarationSyntax lease = owner.Members.OfType<ClassDeclarationSyntax>().Single(static type => type.Identifier.ValueText == "ChatClientLease");
+
+        CompilationUnitSyntax selected = original.ReplaceNode(owner, owner.WithMembers(SyntaxFactory.List<MemberDeclarationSyntax>([observation, lease])))
             .WithUsings(SyntaxFactory.List(original.Usings.Where(static directive => directive.Name?.ToString() is "Microsoft.Extensions.AI" or "RetroDownfall.Arcanum.Core.Configuration")));
 
         SyntaxTree actualLease = CSharpSyntaxTree.Create(selected, path: leasePath);
@@ -128,7 +129,11 @@ public sealed partial class HostedGrimoireProducerInventoryTests
             source = R2Source(R2Admission + "IActualLeaseFactory factory = new ActualLeaseFactory(); " + use, helper);
         }
 
-        CSharpCompilation compilation = CompileWithProductionReferencePack(source, "RetroDownfall.Arcanum.Api")
+        // Use the lease's production assembly identity for Core's internal ProviderSettings.LoadedOllamaModel setter.
+        const string apiAssembly = "RetroDownfall.Arcanum.Api";
+
+        CSharpCompilation compilation = CompileWithProductionReferencePack(source, apiAssembly)
+            .WithAssemblyName(apiAssembly)
             .AddReferences(MetadataReference.CreateFromFile(typeof(global::RetroDownfall.Arcanum.Api.Intelligence.ChatClientLease).Assembly.Location))
             .AddSyntaxTrees(actualLease, globals);
 
