@@ -63,6 +63,11 @@ internal sealed class CommandCenterInlineChat(
             WriteLine(TerminalTextSanitizer.SanitizeLine(hint));
         }
 
+        // On Unix the first Console.KeyAvailable poll puts the TTY into intercepted
+        // input mode. Do that before advertising readiness or an immediate paste can
+        // echo once in the line discipline and once in the editor. No key is consumed.
+        _ = terminal.KeyAvailable;
+
         while (!state.RequestExit)
         {
             cancellationToken.ThrowIfCancellationRequested();

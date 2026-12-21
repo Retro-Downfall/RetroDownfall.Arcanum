@@ -107,6 +107,20 @@ public sealed class CommandCenterInlineChatTests
     }
 
     [Fact]
+    public async Task Input_ready_at_the_first_prompt_is_echoed_only_once()
+    {
+        using HostApi api = new();
+
+        Terminal terminal = new(12, "first\n/quit\n") { ImmediateInput = true };
+
+        Assert.Equal(0, await LaunchAsync(api, terminal));
+
+        Assert.Equal(1, terminal.Transcript.Split("first").Length - 1);
+
+        Assert.Equal("first", Assert.Single(api.Requests).Prompt);
+    }
+
+    [Fact]
     public async Task Follow_ups_keep_the_first_binding_and_recover_from_a_rejected_prompt()
     {
         using HostApi api = new();
@@ -167,10 +181,17 @@ public sealed class CommandCenterInlineChatTests
 
         using CancellationTokenSource stop = new();
 
+        int polls = 0;
+
         Terminal terminal = new(12, "")
         {
             OnPoll = () =>
             {
+                if (++polls == 1)
+                {
+                    return false;
+                }
+
                 if (!cancel)
                 {
                     throw new IOException("Input detached.");
@@ -263,7 +284,19 @@ public sealed class CommandCenterInlineChatTests
 
         public Func<bool>? OnPoll { get; init; }
 
-        public bool KeyAvailable => OnPoll?.Invoke() ?? true;
+        public bool ImmediateInput { get; init; }
+
+        private bool _intercepting;
+
+        public bool KeyAvailable
+        {
+            get
+            {
+                _intercepting = true;
+
+                return OnPoll?.Invoke() ?? true;
+            }
+        }
 
         public string Transcript => string.Join('\n', _lines);
 
@@ -284,6 +317,13 @@ public sealed class CommandCenterInlineChatTests
         // A stale hint or a rule left in scrollback is visible even if the text was sent only once.
         public void Write(string text)
         {
+            // A terminal in canonical echo mode can receive the first line as soon as
+            // the prompt becomes visible. The first key poll switches to intercepted input.
+            if (ImmediateInput && !_intercepting && text.Contains("You ›", StringComparison.Ordinal))
+            {
+                text += keys.Split('\n')[0];
+            }
+
             Output.Append(text);
 
             string[] parts = text.Split("\e[");
