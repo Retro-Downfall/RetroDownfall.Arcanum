@@ -23,6 +23,10 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
 {
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
 
+    private int _sequenceCorrection;
+
+    internal bool TryClaimSequenceCorrection() => Interlocked.Exchange(ref _sequenceCorrection, 1) == 0;
+
     internal byte[] WitnessKey { get; } = witnessKey ?? RandomNumberGenerator.GetBytes(32);
 
     internal MetamagicHarness Harness { get; } = harness;
@@ -567,6 +571,8 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
 
     internal void Prepare(ContextMaterializationLedger ledger, int toolRounds)
     {
+        _invalidSequence = false;
+
         // Once a result exists the conditional pair has already reached its decision boundary.
         _conditionalRetired |= toolRounds > 0 && (_remainingReads is not null || LiteralPair.HasValue || _harness.Manifest?.Prompt is "conditional" or "precise");
 

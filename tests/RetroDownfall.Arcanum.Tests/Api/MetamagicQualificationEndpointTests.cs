@@ -1622,6 +1622,50 @@ public sealed class MetamagicQualificationEndpointTests
         }
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task Invalid_sequence_gets_one_charged_correction_and_never_dispatches_partial_work(bool streaming, bool repeat)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("search-v2", streaming, marker, scenario: "correctSequence",
+            manifest: MetamagicChainTests.SequenceManifest, proposalFault: repeat ? "again" : null);
+
+        Assert.Equal(repeat ? 2 : 3, run.Requests.Count);
+
+        Assert.Contains("invalid read sequence", run.Requests[1].Body);
+
+        Assert.DoesNotContain(run.Requests, request => request.Body.Contains("bad-secret", StringComparison.Ordinal));
+
+        Assert.Empty(run.Requests[1].ToolResults);
+
+        Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains("bad-secret", StringComparison.Ordinal));
+
+        if (repeat)
+        {
+            Assert.Equal(ErrorCodes.Hub.ProviderToolCallInvalid, run.Error);
+
+            Assert.DoesNotContain(run.Entries, EntryIsTool);
+        }
+        else
+        {
+            Assert.Equal(marker, run.Answer);
+
+            Assert.DoesNotContain("invalid read sequence", run.Requests[^1].Body);
+
+            Assert.Equal([ReadyPath, ResultPath], run.Requests[^1].ReadPaths);
+
+            Assert.Single(run.Decisions, value => value == "ExecutedCallback");
+
+            Assert.Equal(324, run.Usage!.TotalTokens);
+        }
+    }
+
     private static async Task<RunObservation> RunAsync(string? mode, bool streaming, string marker,
         bool writeReady = true, int predecessorEndLine = 1, string? proposalFault = null,
         ConfirmationBoundary? confirmation = null, bool capPredecessor = false, bool writeResult = true, string? scenario = null,
@@ -2314,6 +2358,21 @@ public sealed class MetamagicQualificationEndpointTests
             {
                 output["content"] = "STEERED";
                 finishReason = "stop";
+            }
+            else if (scenario == "correctSequence" && results.Length == 0)
+            {
+                var call = ReadCall(ReadyPath, $"proposal-{Requests.Count}", false);
+
+                string path = Requests.Count == 1 || proposalFault == "again" ? "../bad-secret" : ResultPath;
+
+                call["function"]!["arguments"] = $$$"""
+                    {"relativePath":"docs/ready.txt","startLine":1,"endLine":1,"metamagic":{"version":3,
+                    "reads":[{"relativePath":"{{{path}}}","startLine":1,"endLine":1}]}}
+                    """;
+
+                output["tool_calls"] = new JsonArray(call);
+
+                finishReason = "tool_calls";
             }
             else if (scenario == "regions" && results.Length < 3)
             {

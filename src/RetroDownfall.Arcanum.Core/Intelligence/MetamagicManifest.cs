@@ -71,7 +71,7 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
 
         if (UsesSequence) domain += "ordered-reads.v3.discovery.v3.terminal-eof.v1\0" + CandidateInstruction + "\0"
             + SequenceInstruction + "\0" + SequenceHint + "\0"
-            + DiscoveryInstruction + "\0" + ReadDiscoveryInstruction + "\0";
+            + DiscoveryInstruction + "\0" + ReadDiscoveryInstruction + "\0" + CorrectionInstruction + "\0";
 
         if (RanksDiscovery) domain += "rank-discovery.v1\0" + RankingInstruction + "\0";
 
@@ -145,6 +145,10 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
         + "and success alone permits the second read. Preserve any requested ranges. Otherwise choose your own action.";
 
     internal const string SequenceHint = " Include the remaining known ranges in metamagic.reads when the next read depends only on success.";
+
+    internal const string CorrectionInstruction =
+        "The previous invalid read sequence was rejected before execution. Nothing ran. Send a fresh read_file call "
+        + "with a new ID, using a valid version 3 sequence of distinct workspace ranges or omitting metamagic.";
 
     internal const string DiscoveryInstruction = """
         For a source and its test, use read_file ONCE including metamagic with version 3 and reads. This safely implements a requirement that each read must succeed before the next. Use small ranges. If the content determines the next read, omit metamagic.

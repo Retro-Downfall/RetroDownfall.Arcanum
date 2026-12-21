@@ -922,6 +922,12 @@ The two arms receive the same three ordered reads. Each intermediate assistant m
 
 In a macOS ARM64 check with Qwen4 35B MLX int8 and Ollama 0.40.25, the ordinary turn used 4 sends and 12,629 total tokens. The sequence used 2 sends and 7,114 tokens with the same answer and all three native results. Wall time was 7.83 and 7.63 seconds respectively. A single pair measures the mechanism on this fixture. Measure elapsed time, provider-reported cache reuse, confirmed callbacks and task score separately on open-ended work.
 
+### Correcting a rejected sequence
+
+A single, well-formed native read with a fresh call ID and invalid version 3 plan can receive one correction per Work. The Wizard must know that no tool ran and no answer text was sent. It does not copy rejected arguments into the transcript. It sends a fixed instruction through the same provider, with the ordinary context, cancellation, steering, usage and authorization checks. The actor may supply a new valid sequence, choose an ordinary read or answer. A second rejection stops. Mixed batches, duplicate IDs, unknown effects and missing execution receipts are outside this recovery path.
+
+Both the original send and the correction cost count, even if no read succeeds. The correction adds no tool round. Only an actual native callback with confirmed evidence can count toward reuse.
+
 ### Uncoached local comparison
 
 Use the macOS arm64 Native AOT publish, a local Ollama model with its exact installed tag and full manifest digest, and a new private run directory. Outside CI, run from the repository root.

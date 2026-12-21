@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 using RetroDownfall.Arcanum.Core.Intelligence;
+using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Infrastructure.Mcp;
 using RetroDownfall.Arcanum.Infrastructure.Mcp.Protocol;
@@ -17,6 +18,15 @@ internal sealed partial class MetamagicAttempt
     private int _authors;
 
     private int _plannedReads;
+
+    private bool _invalidSequence;
+
+    internal bool TryCorrectSequence(Error error) =>
+        _invalidSequence && error.Code == ErrorCodes.Hub.ProviderToolCallInvalid
+        && error.FailureEvidence is { Phase: TurnFailurePhase.ToolArguments, Effect: TurnEffectState.NotDispatched,
+            NextAction: TurnRecoveryAction.CorrectArguments, ToolIndex: 0 }
+        && !RetireDeclaration && bindingCurrent?.Invoke() == true
+        && CurrentAccess == MetamagicDisposition.Eligible && selection.TryClaimSequenceCorrection();
 
     private sealed record Reservation(Callback Action, Batch? Next);
 
@@ -43,7 +53,13 @@ internal sealed partial class MetamagicAttempt
         var graph = MetamagicPlan.Compile(control, new(root.RelativePath, root.StartLine, root.EndLine), SupportsSelection,
             sequence: UsesSequence);
 
-        if (graph is null) return Invalid(index);
+        if (graph is null)
+        {
+            // DecodeBatch already validated a single call, a fresh ID and the literal root.
+            _invalidSequence = UsesSequence && MetamagicPlan.ValidLiteral(new(root.RelativePath, root.StartLine, root.EndLine));
+
+            return Invalid(index);
+        }
 
         calls[index] = root.CreateCall(calls[index].CallId);
 

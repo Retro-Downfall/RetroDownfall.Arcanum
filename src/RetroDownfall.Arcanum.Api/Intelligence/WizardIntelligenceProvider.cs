@@ -3712,6 +3712,8 @@ public sealed partial class WizardIntelligenceProvider(
 
                 bool readHintOffered = false;
 
+                bool correctingSequence = false;
+
                 inferenceError = null;
 
                 inferenceTypedError = null;
@@ -3802,6 +3804,14 @@ public sealed partial class WizardIntelligenceProvider(
                         metamagic?.Prepare(streamMaterializationLedger, streamToolRoundCount);
 
                         if (metamagic?.RetireDeclaration == true) providerChatOptions = metamagic.AfterProposal(streamChatOptions);
+
+                        if (correctingSequence && metamagic is not null)
+                        {
+                            providerChatOptions = metamagic.DescribeToProvider(streamChatOptions);
+
+                            if (!ReferenceEquals(providerChatOptions, streamChatOptions))
+                                providerChatOptions.Instructions += "\n\n" + MetamagicManifest.CorrectionInstruction;
+                        }
 
                         List<ChatResponseUpdate> roundUpdates = [];
 
@@ -3953,11 +3963,9 @@ public sealed partial class WizardIntelligenceProvider(
                                     inferenceToken)
                                 : null);
 
-                        ModelCallPurpose streamPurpose = streamToolRoundCount == 0
-                            ? streamToolCompatibilityRetry
-                                ? ModelCallPurpose.ToolCompatibilityRetry
-                                : ModelCallPurpose.MainInference
-                            : ModelCallPurpose.ToolContinuation;
+                        ModelCallPurpose streamPurpose = correctingSequence || (streamToolRoundCount == 0 && streamToolCompatibilityRetry)
+                            ? ModelCallPurpose.ToolCompatibilityRetry
+                            : streamToolRoundCount == 0 ? ModelCallPurpose.MainInference : ModelCallPurpose.ToolContinuation;
                         MemoryDelegationProtection? roundProtection = BindProtectedUsage(covenantScope, streamAccountingLocal,
                             lease.Provider.Name, targetModel, streamPurpose, out MemoryDelegationUsageCommit? roundUsageCommit);
 
@@ -4485,6 +4493,13 @@ public sealed partial class WizardIntelligenceProvider(
                             }
                         }
 
+                        if (correctingSequence)
+                        {
+                            correctingSequence = false;
+
+                            providerChatOptions = metamagic?.DescribeToProvider(streamChatOptions) ?? streamChatOptions;
+                        }
+
                         toolCalls = ToolExecutionPipeline.CollectActionableFunctionCalls(combinedRound);
 
                         Result toolCallAdmission = answerOnly && toolCalls.Count != 0
@@ -4528,6 +4543,19 @@ public sealed partial class WizardIntelligenceProvider(
 
                         if (proposal.IsFailure)
                         {
+                            if (streamAccumulator.Length == 0 && string.IsNullOrEmpty(combinedRound.Text)
+                                && metamagic?.TryCorrectSequence(proposal.Error) == true)
+                            {
+                                inferenceToken.ThrowIfCancellationRequested();
+
+                                correctingSequence = true;
+
+                                logger.LogInformation("Metamagic correction {Attempt} {Round} invalidSequence",
+                                    workAttempt!.Id, streamToolRoundCount);
+
+                                continue;
+                            }
+
                             inferenceTypedError = proposal.Error;
 
                             inferenceError = proposal.Error.Message;
