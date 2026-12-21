@@ -59,7 +59,7 @@ internal sealed record MetamagicReadPair(MetamagicLiteral First, MetamagicLitera
                 pairs.Add(new(first, test));
         }
 
-        return [.. pairs];
+        return [.. pairs.OrderBy(pair => pair.First.RelativePath, StringComparer.Ordinal)];
     }
 
     private static bool IsTestOf(string source, string other)

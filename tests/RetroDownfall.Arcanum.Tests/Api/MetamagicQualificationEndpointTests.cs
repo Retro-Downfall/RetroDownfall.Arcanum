@@ -1582,6 +1582,46 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains(RegionPlan, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("selected", true)]
+    [InlineData("invalid", true)]
+    [InlineData("declined", true)]
+    [InlineData("uneconomic", true)]
+    [InlineData("single", false)]
+    public async Task Discovery_selection_only_ranks_ambiguous_candidates_and_reconciles_every_send(string outcome, bool ambiguous)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("search-v2", true, marker, scenario: "regions", selection: outcome,
+            manifest: MetamagicChainTests.SequenceManifest.Replace("sequence", "sequence-fast", StringComparison.Ordinal),
+            task: "Find the platformKey definitions and report the value just before the last one in result.txt.");
+
+        bool paid = ambiguous && outcome != "uneconomic";
+
+        bool accepted = outcome is "single" or "selected";
+
+        Assert.Equal(marker, run.Answer);
+
+        Assert.Equal((accepted ? 3 : 4) + (paid ? 1 : 0), run.Requests.Count);
+
+        Assert.Equal(108 * run.Requests.Count, run.Usage!.TotalTokens);
+
+        Assert.Equal(accepted, run.Decisions.Contains("ExecutedCallback"));
+
+        Assert.Equal(accepted, run.Requests[paid ? 2 : 1].Body.Contains("Candidate read_file", StringComparison.Ordinal));
+
+        if (paid)
+        {
+            Assert.DoesNotContain("platformKey", run.Requests[1].Body);
+
+            Assert.DoesNotContain(ResultPath, run.Requests[1].Body);
+
+            Assert.DoesNotContain(marker, run.Requests[1].Body);
+        }
+    }
+
     private static async Task<RunObservation> RunAsync(string? mode, bool streaming, string marker,
         bool writeReady = true, int predecessorEndLine = 1, string? proposalFault = null,
         ConfirmationBoundary? confirmation = null, bool capPredecessor = false, bool writeResult = true, string? scenario = null,
@@ -1703,6 +1743,10 @@ public sealed class MetamagicQualificationEndpointTests
         };
 
         Directory.CreateDirectory(Path.Combine(workspace, "docs"));
+
+        if (scenario == "regions" && selection is not (null or "single"))
+            await File.WriteAllTextAsync(Path.Combine(workspace, "docs/alternate.txt"),
+                "platformKey" + new string('\n', 120) + "platformKey", ct);
 
         if (scenario is "trim" or "duplicateTrim")
         {
@@ -2053,7 +2097,7 @@ public sealed class MetamagicQualificationEndpointTests
 
         if (mode is null) Assert.Empty(callbacks);
 
-        if (selection is not null)
+        if (selection is not null && selection != "single")
         {
             var decisions = observer.Entries.Select(e => e.Message)
                 .Where(line => line.StartsWith("Metamagic selection ", StringComparison.Ordinal));
@@ -2064,7 +2108,7 @@ public sealed class MetamagicQualificationEndpointTests
 
             Assert.Contains(selection is "invalid" or "selected" or "declined" ? " 1 101 7 " : " 0 ", row);
 
-            Assert.Equal(selection is "fixed" or "selected" ? 2 : 0,
+            Assert.Equal(selection is "fixed" or "selected" ? scenario == "regions" ? 1 : 2 : 0,
                 callbacks.Count(row => row.Contains(" confirmed ", StringComparison.Ordinal)));
         }
 

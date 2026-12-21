@@ -73,6 +73,8 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
             + SequenceInstruction + "\0" + SequenceHint + "\0"
             + DiscoveryInstruction + "\0" + ReadDiscoveryInstruction + "\0";
 
+        if (RanksDiscovery) domain += "rank-discovery.v1\0" + RankingInstruction + "\0";
+
         return MetamagicVerifier.Hash(domain + JsonSerializer.Serialize(revision, MetamagicJson.Default.MetamagicRevision));
     }
 
@@ -104,7 +106,7 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
                     next = next with { Scope = value };
                     break;
 
-                case ("prompt", "schema" or "hint" or "conditional" or "precise" or "literal" or "recovery" or "paired" or "sequence") when value != Prompt:
+                case ("prompt", "schema" or "hint" or "conditional" or "precise" or "literal" or "recovery" or "paired" or "sequence" or "sequence-fast") when value != Prompt:
                     next = next with { Prompt = value };
                     break;
 
@@ -130,7 +132,13 @@ internal sealed record MetamagicManifest(int Version, string Compiler, string Pl
 
     internal bool UsesTerminalFallback => Prompt is "recovery" or "paired";
 
-    internal bool UsesSequence => Prompt == "sequence";
+    internal bool UsesSequence => Prompt == "sequence" || RanksDiscovery;
+
+    internal bool RanksDiscovery => Prompt == "sequence-fast";
+
+    internal const string RankingInstruction = """
+        Choose one optional two-region suggestion for the primary model. Prefer concentrated evidence with less unrelated context. Abstain if the counts alone cannot distinguish the choices. Return only JSON {"id":"a"}, {"id":"b"} or {"id":"abstain"}.
+        """;
 
     internal const string CandidateInstruction =
         "Candidate read_file arguments from visible search locations. Use only if you need both ranges, in this order, "

@@ -5234,7 +5234,31 @@ public sealed partial class WizardIntelligenceProvider(
                                 && covenantScope?.Protection is null && covenantScope?.DerivedSensitivity is null
                                 ? MetamagicAttempt.SearchPairs(chatMessages[^1]) : [];
 
-                            discovery = (toolCalls[^1].CallId, chatMessages[^1], readDiscovery, pairs.FirstOrDefault());
+                            var candidate = pairs.FirstOrDefault();
+
+                            if (pairs.Length == 2 && metamagic.RanksDiscovery)
+                            {
+                                var budget = workAttempt!.Work.Metamagic!;
+
+                                MetamagicSelectorResult? ranking = null;
+
+                                try
+                                {
+                                    candidate = await metamagic.RankDiscoveryAsync(pairs,
+                                        (first, second, token) => MetamagicSelector.SelectAsync(ModelCallExecutor,
+                                            chatClientFactory, settings.Value, lease, first, second,
+                                            budget.DisplacedTokens, budget.FallbackTokens, token, discovery: true),
+                                        result => ranking = result, inferenceToken).ConfigureAwait(false);
+                                }
+                                finally
+                                {
+                                    if (ranking is not null && await RecordSelectionAsync(ranking, workAttempt.Id,
+                                        round, streamAccountingLocal, lease.Provider.Name).ConfigureAwait(false) is { } charged)
+                                        streamAccumulatedUsage = AccumulateUsage(streamAccumulatedUsage, charged);
+                                }
+                            }
+
+                            discovery = (toolCalls[^1].CallId, chatMessages[^1], readDiscovery, candidate);
                         }
 
                         // If the actor continues one read at a time, respect that choice for this run of reads.

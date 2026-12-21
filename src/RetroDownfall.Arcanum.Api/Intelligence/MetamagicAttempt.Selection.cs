@@ -1,4 +1,5 @@
 using RetroDownfall.Arcanum.Core.Intelligence;
+using RetroDownfall.Arcanum.Infrastructure.Mcp;
 
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
@@ -20,6 +21,57 @@ internal sealed partial class MetamagicAttempt
     internal int? EligibleCount { get; private set; }
 
     internal string ProposalOutcome { get; private set; } = "unknown";
+
+    private int _discoveryRanked;
+
+    internal bool RanksDiscovery => _harness.Manifest?.RanksDiscovery == true;
+
+    // A choice here only changes the next projection. It cannot reserve a callback.
+    internal async Task<MetamagicReadPair?> RankDiscoveryAsync(MetamagicReadPair[] pairs,
+        Func<int, int, CancellationToken, Task<MetamagicSelectorResult>> rank,
+        Action<MetamagicSelectorResult> observe, CancellationToken token)
+    {
+        if (!RanksDiscovery || pairs is not [var first, var second]) return pairs.FirstOrDefault();
+
+        if (first.Lines == second.Lines || Interlocked.Exchange(ref _discoveryRanked, 1) != 0) return null;
+
+        token.ThrowIfCancellationRequested();
+
+        if (CurrentAccess != MetamagicDisposition.Eligible || bindingCurrent?.Invoke() == false) return null;
+
+        List<NativeReadFileInput> inputs = [];
+
+        foreach (string path in pairs.SelectMany(pair => new[] { pair.First.RelativePath, pair.Second.RelativePath })
+            .Distinct(StringComparer.Ordinal))
+        {
+            if (NativeReadFileInput.TryCapture(workspace, path) is not { } input) return null;
+
+            inputs.Add(input);
+        }
+
+        var result = await rank(first.Lines, second.Lines, token).ConfigureAwait(false);
+
+        try
+        {
+            token.ThrowIfCancellationRequested();
+
+            if (result.Outcome != "selected") return null;
+
+            if (bindingCurrent?.Invoke() == false || result.Current?.Invoke() != true
+                || CurrentAccess != MetamagicDisposition.Eligible || !inputs.TrueForAll(input => input.IsCurrent()))
+            {
+                result = result with { Outcome = "stale", Id = null };
+
+                return null;
+            }
+
+            return result.Id switch { "a" => first, "b" => second, _ => null };
+        }
+        finally
+        {
+            observe(token.IsCancellationRequested ? result with { Outcome = "cancelled", Id = null } : result);
+        }
+    }
 
     private bool Current(Choice choice)
     {
