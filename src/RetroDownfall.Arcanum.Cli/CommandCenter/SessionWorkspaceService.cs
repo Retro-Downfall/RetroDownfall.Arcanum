@@ -714,7 +714,8 @@ internal sealed class SessionWorkspaceService(
         CommandCenterState state,
         Guid sessionId,
         CancellationToken cancellationToken,
-        (Guid? SessionId, long Revision)? expectedBinding = null)
+        (Guid? SessionId, long Revision)? expectedBinding = null,
+        ICommandCenterTurnOutput? output = null)
     {
         ArgumentNullException.ThrowIfNull(state);
 
@@ -742,7 +743,9 @@ internal sealed class SessionWorkspaceService(
 
             state.LastError = message;
 
-            state.Log.Append(SessionLogEntryKind.Error, message);
+            SessionLogEntry failure = state.Log.Append(SessionLogEntryKind.Error, message);
+
+            output?.WriteNotice(failure);
 
             return false;
         }

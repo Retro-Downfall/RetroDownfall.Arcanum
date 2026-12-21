@@ -17,7 +17,8 @@ namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 internal sealed record TurnTranscriptReceipt(
     bool DurableResult,
     (Guid? SessionId, long Revision) Binding,
-    IReadOnlyList<Guid> ProvisionalEntryIds);
+    IReadOnlyList<Guid> ProvisionalEntryIds,
+    string? ReportedStop = null);
 
 /// <summary>
 /// Streams a chat turn via <see cref="ArcanumApiClient"/>. Does not call <c>ChatCommand</c>.
@@ -66,6 +67,7 @@ internal sealed class CommandCenterChatRunner(
             state.Log.MaxReasoningChars,
             SessionLogBuffer.ReasoningTruncationMarker);
         bool cancelled = false;
+        string? reportedStop = null;
 
         bool streamingRequestStarted = false;
         bool sawError = false;
@@ -257,7 +259,7 @@ internal sealed class CommandCenterChatRunner(
                     case IntelligenceEventType.Context when evt.ContextBreakdown is { } breakdown:
                         state.LastContextBreakdown = breakdown;
                         await uiUpdates.WriteAsync(
-                                new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshSidebar),
+                                new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshContext),
                                 cancellationToken)
                             .ConfigureAwait(false);
                         break;
@@ -360,7 +362,7 @@ internal sealed class CommandCenterChatRunner(
                                 new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshIncantations),
                                 cancellationToken)
                             .ConfigureAwait(false);
-                        TryBeginHumanPrompt(evt, state, output);
+                        TryBeginHumanPrompt(evt, state);
                         break;
 
                     case IntelligenceEventType.ToolResult:
@@ -404,7 +406,11 @@ internal sealed class CommandCenterChatRunner(
                             resolution,
                             evt.WardId);
 
-                        output?.WriteWard(resolution);
+                        if (evt.Origin != WardResolutionOrigin.Ungated || evt.Allowed != true)
+                        {
+                            output?.WriteWard(resolution);
+                        }
+
                         await uiUpdates.WriteAsync(
                                 new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshIncantations),
                                 cancellationToken)
@@ -467,7 +473,8 @@ internal sealed class CommandCenterChatRunner(
                                     state,
                                     bound,
                                     cancellationToken,
-                                    binding)
+                                    binding,
+                                    output)
                                 .ConfigureAwait(false);
 
                             bindingAccepted &= accepted;
@@ -478,10 +485,6 @@ internal sealed class CommandCenterChatRunner(
 
                             await uiUpdates.WriteAsync(
                                     new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshHeader),
-                                    cancellationToken)
-                                .ConfigureAwait(false);
-                            await uiUpdates.WriteAsync(
-                                    new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshSidebar),
                                     cancellationToken)
                                 .ConfigureAwait(false);
                         }
@@ -498,9 +501,14 @@ internal sealed class CommandCenterChatRunner(
                         _ = humanPromptCoordinator.TryCloseActive(
                             stoppedByOperator ? HumanPromptCloseReason.Cancelled : HumanPromptCloseReason.Expired,
                             stoppedByOperator ? null : "Turn ended with an error — human prompt closed.");
-                        Notice(
-                            stoppedByOperator ? SessionLogEntryKind.Status : SessionLogEntryKind.Error,
-                            TurnFailureDisplay.Append(evt.Message, evt.FailureEvidence));
+                        string failureText = TurnFailureDisplay.Append(evt.Message, evt.FailureEvidence);
+
+                        if (stoppedByOperator)
+                        {
+                            reportedStop = failureText;
+                        }
+
+                        Notice(stoppedByOperator ? SessionLogEntryKind.Status : SessionLogEntryKind.Error, failureText);
                         await uiUpdates.WriteAsync(
                                 new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshLog),
                                 cancellationToken)
@@ -555,10 +563,11 @@ internal sealed class CommandCenterChatRunner(
         }
         finally
         {
-            // Stream ended unexpectedly (or normally) — never leave HITL modal orphaned.
-            _ = humanPromptCoordinator.TryCloseActive(
-                HumanPromptCloseReason.Expired,
-                "Stream ended — human prompt closed.");
+            // A queued question belongs only to this turn.
+            while (humanPromptCoordinator.TryCloseActive(
+                HumanPromptCloseReason.Expired, "Stream ended — human prompt closed."))
+            {
+            }
 
             await coalescer.FlushFinalAsync(CancellationToken.None).ConfigureAwait(false);
 
@@ -618,7 +627,7 @@ internal sealed class CommandCenterChatRunner(
             Notice(SessionLogEntryKind.Status, SessionWorkspaceService.TranscriptRecoveryMessage);
         }
 
-        return new TurnTranscriptReceipt(durable, binding, provisionalEntryIds);
+        return new TurnTranscriptReceipt(durable, binding, provisionalEntryIds, reportedStop);
     }
 
     private async Task HandleWardedAsync(
@@ -637,7 +646,11 @@ internal sealed class CommandCenterChatRunner(
             InformationalWardNote(evt.Origin, toolName, argsPreview),
             wardId);
 
-        output?.WriteWard(InformationalWardNote(evt.Origin, toolName, string.Empty));
+        // Keep routine audit pairs in Ctrl+G. A successful tool needs just one outcome row.
+        if (evt.Origin != WardResolutionOrigin.Ungated)
+        {
+            output?.WriteWard(InformationalWardNote(evt.Origin, toolName, string.Empty));
+        }
 
         await uiUpdates.WriteAsync(
                 new CommandCenterUiUpdate(CommandCenterUiUpdateKind.RefreshIncantations),
@@ -645,7 +658,7 @@ internal sealed class CommandCenterChatRunner(
             .ConfigureAwait(false);
     }
 
-    private void TryBeginHumanPrompt(IntelligenceEvent evt, CommandCenterState state, ICommandCenterTurnOutput? output)
+    private void TryBeginHumanPrompt(IntelligenceEvent evt, CommandCenterState state)
     {
         string toolName = NormalizeToolName(evt.ToolCall?.Name ?? evt.Message);
         // Do not route request_intervention / send_notification (or aliases) through ask_human.
@@ -666,12 +679,10 @@ internal sealed class CommandCenterChatRunner(
             return;
         }
 
-        SessionLogEntry question = state.Log.Append(SessionLogEntryKind.Status, $"Mage asks: {args.Question.Trim()}");
+        state.Log.Append(SessionLogEntryKind.Status, $"Mage asks: {args.Question.Trim()}");
 
         humanPromptCoordinator.BeginPrompt(
             new HumanPromptRequest(callId, args.PromptId.Trim(), args.Question.Trim()));
-
-        output?.WriteNotice(question);
     }
 
     private void TryCloseHumanPromptOnToolOutcome(IntelligenceEvent evt, bool isError)

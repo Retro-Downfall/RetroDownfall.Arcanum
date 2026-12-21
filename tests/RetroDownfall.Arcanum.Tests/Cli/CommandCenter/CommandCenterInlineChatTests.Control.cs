@@ -4,7 +4,9 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using RetroDownfall.Arcanum.Api.Serialization;
+using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
+using RetroDownfall.Arcanum.Core.Primitives;
 
 namespace RetroDownfall.Arcanum.Tests.Cli.CommandCenter;
 
@@ -43,6 +45,8 @@ public sealed partial class CommandCenterInlineChatTests
         public TaskCompletionSource Reconciling { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public bool DelayHeaders { get; init; }
+
+        public bool AnswerExpired { get; init; }
 
         public Func<InferenceWorkMessageRequest, Task<HttpResponseMessage>>? OnMessage { get; set; }
 
@@ -115,6 +119,17 @@ public sealed partial class CommandCenterInlineChatTests
             if (path == "/api/intelligence/human-response")
             {
                 Answers.Enqueue(await request.Content!.ReadAsStringAsync(token));
+
+                if (AnswerExpired)
+                {
+                    HttpResponseMessage expired = Json(JsonSerializer.Serialize(
+                        new ApiResponse<bool>(false, false, new Error(ErrorCodes.Intelligence.HumanPromptNotFound, "gone")),
+                        ArcanumJsonContext.Default.ApiResponseBoolean));
+
+                    expired.StatusCode = HttpStatusCode.NotFound;
+
+                    return expired;
+                }
 
                 return Json("""{"isSuccess":true,"data":true}""");
             }
@@ -264,6 +279,85 @@ public sealed partial class CommandCenterInlineChatTests
     }
 
     [Fact]
+    public async Task Inline_human_questions_appear_only_when_enter_targets_their_prompt()
+    {
+        ActiveChat chat = new();
+
+        chat.Event(new(IntelligenceEventType.ToolCall, "ask_human", ToolCall: new("first", "ask_human",
+            """{"question":"Which file?","promptId":"p1"}""")));
+
+        chat.On("Enter answer", () =>
+        {
+            chat.Event(new(IntelligenceEventType.ToolCall, "ask_human", ToolCall: new("second", "ask_human",
+                """{"question":"Which folder?","promptId":"p2"}""")));
+
+            chat.Event(new(IntelligenceEventType.Status, "Waiting for input"));
+        });
+
+        chat.On("Waiting for input", () => chat.Type("notes.txt\r"));
+
+        chat.When(t => chat.Answers.Count == 1 && t.Transcript.Contains("Which folder?", StringComparison.Ordinal)
+            && t.Transcript.Contains("Enter answer", StringComparison.Ordinal), () => chat.Type("docs\r"));
+
+        chat.When(t => chat.Answers.Count == 2 && t.Transcript.Contains("Enter steer", StringComparison.Ordinal), chat.Finish);
+
+        Terminal terminal = await chat.RunAsync();
+
+        string text = terminal.Transcript;
+
+        Assert.Equal(1, text.Split("Which file?").Length - 1);
+
+        Assert.Equal(1, text.Split("Which folder?").Length - 1);
+
+        Assert.True(text.IndexOf("Which folder?", StringComparison.Ordinal) > text.IndexOf("Waiting for input", StringComparison.Ordinal), text);
+
+        Assert.Collection(chat.Answers,
+            wire => CheckAnswer(wire, "p1", "notes.txt"),
+            wire => CheckAnswer(wire, "p2", "docs"));
+
+        static void CheckAnswer(string wire, string promptId, string expected)
+        {
+            using JsonDocument answer = JsonDocument.Parse(wire);
+
+            Assert.Equal(promptId, answer.RootElement.GetProperty("promptId").GetString());
+
+            Assert.Equal(expected, answer.RootElement.GetProperty("answer").GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "timed out")]
+    [InlineData(true, "expired")]
+    public async Task Inline_human_question_expiration_is_visible_after_the_prompt_closes(bool onSubmit, string notice)
+    {
+        ActiveChat chat = new() { AnswerExpired = onSubmit };
+
+        IntelligenceToolCallEvent call = new("human", "ask_human", """{"question":"Proceed?","promptId":"p1"}""");
+
+        chat.Event(new(IntelligenceEventType.ToolCall, "ask_human", ToolCall: call));
+
+        chat.On("Enter answer", () =>
+        {
+            if (onSubmit)
+            {
+                chat.Type("yes\r");
+            }
+            else
+            {
+                chat.Event(new(IntelligenceEventType.ToolResult, "ask_human", HumanPromptTimeoutException.DefaultMessage, ToolCall: call));
+            }
+        });
+
+        chat.On("Enter steer", chat.Finish);
+
+        Terminal terminal = await chat.RunAsync();
+
+        Assert.Equal(onSubmit ? 1 : 0, chat.Answers.Count);
+
+        Assert.Contains(notice, terminal.Transcript, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Answer_owns_enter_and_escape_then_restores_the_correction_and_caret()
     {
         ActiveChat chat = new();
@@ -347,6 +441,31 @@ public sealed partial class CommandCenterInlineChatTests
         Assert.Contains("Work stopped", terminal.Transcript);
 
         Assert.DoesNotContain("✓", terminal.Transcript);
+    }
+
+    [Fact]
+    public async Task Matching_stream_and_stop_receipts_are_printed_once()
+    {
+        ActiveChat chat = new();
+
+        const string message = "Stop pending. Remote termination is unconfirmed.";
+
+        chat.OnControl = _ =>
+        {
+            chat.Event(new(IntelligenceEventType.Error, message, ErrorCodes.Hub.InferenceStopped));
+
+            chat.Disconnect();
+
+            return Task.FromResult(chat.Status("pending"));
+        };
+
+        chat.Event(Token("partial"));
+
+        chat.On("partial", () => chat.Type("\e"));
+
+        Terminal terminal = await chat.RunAsync();
+
+        Assert.Equal(1, terminal.Transcript.Split(message).Length - 1);
     }
 
     [Fact]

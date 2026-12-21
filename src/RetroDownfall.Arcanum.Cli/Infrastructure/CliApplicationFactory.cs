@@ -474,6 +474,14 @@ internal static class CliApplicationFactory
                 return (int)CliExitCode.Success;
             }
 
+            // A leading Session selector is the bare chat launch. Reuse the center parser
+            // for its picker, conflicts and cancellation, leaving verb-specific options alone.
+            if (args[0] is "--continue" or "-c" or "--resume" or "-r"
+                || args[0].StartsWith("--resume=", StringComparison.Ordinal))
+            {
+                args = ["center", .. args];
+            }
+
             RootCommand root = CliCommandTree.Build(
                 serviceProvider,
                 out CliGlobalOptions globalOptions);

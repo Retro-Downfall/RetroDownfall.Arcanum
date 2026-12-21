@@ -63,6 +63,12 @@ internal sealed partial class CommandCenterInlineChat
 
         _answer = current is null ? null : new InlineComposer();
 
+        // A queued question cannot own Enter until the coordinator promotes it.
+        if (current is not null)
+        {
+            Notice($"Mage asks: {current.Question}");
+        }
+
         _hint = null;
     }
 
@@ -192,7 +198,7 @@ internal sealed partial class CommandCenterInlineChat
         {
             // First press targets the host. A second press detaches this stream
             // without withdrawing the already dispatched request.
-            _ = control.StopTurnAsync(state, target, _updates, _shutdown, keepObserving: true);
+            _ = control.StopTurnAsync(state, target, _updates.Writer, _shutdown, keepObserving: true);
         }
     }
 
@@ -301,7 +307,7 @@ internal sealed partial class CommandCenterInlineChat
 
         List<string> notices = [];
 
-        await control.SubmitWorkMessageAsync(text, prompt, state, _updates,
+        await control.SubmitWorkMessageAsync(text, prompt, state, _updates.Writer,
             message => status = message,
             (acknowledged, result) => (draft, receipt) = (acknowledged, result),
             token, notices.Add).ConfigureAwait(false);

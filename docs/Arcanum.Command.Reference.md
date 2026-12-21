@@ -264,7 +264,7 @@ Once the host creates a fork, a later failure to load or save the selected branc
 
 Fork confirmation counts only attachments selected by the cutoff (at least ten attachments or 10 MiB). Changing Sessions clears pending confirmation, staged Session references and staged local paths. Finish or cancel the active turn before clearing, resuming, forking, navigating branches or archiving the active Session.
 
-Ward stream frames are informational Incantation notes. Command Center accepts no allow/deny keys, keeps no Session allowlist and posts no automatic resolution. The explicit `/ward` commands above remain available only for the retained active-record compatibility API.
+Ward stream frames are informational Incantation notes. Use Ctrl+G to inspect routine audit details. A successful ungated read leaves one compact outcome in the chat. Command Center accepts no allow/deny keys, keeps no Session allowlist and posts no automatic resolution. The explicit `/ward` commands above remain available only for the retained active-record compatibility API.
 
 Persistent pins use `/pins`, `/pin`, and `/unpin` rather than overloading `/context`, because `/context` is the Claude-aligned context-window view. `/attach` and `/pin` preserve consecutive spaces and tabs inside their path/target argument; whitespace around the argument is trimmed. A registered command with incomplete or invalid arguments shows its usage. An unrecognized slash command names the canonical replacement when the spelling was removed, and otherwise suggests the nearest registered name; it is never executed automatically. `/context` takes no sub-command: the removed `/context list|pin|unpin` forms are denied with a message naming `/pins`, `/pin <kind> <target>`, and `/unpin <pin-id>`.
 

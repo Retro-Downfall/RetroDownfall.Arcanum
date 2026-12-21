@@ -57,7 +57,7 @@ internal sealed partial class CommandCenterInlineChat
                     continue;
                 }
 
-                await Task.Delay(16, cancellationToken).ConfigureAwait(false);
+                await WaitForInputOrUpdateAsync(cancellationToken).ConfigureAwait(false);
             }
         }
         finally
@@ -76,7 +76,7 @@ internal sealed partial class CommandCenterInlineChat
 
         DrawComposer(idle: false);
 
-        Task<TurnTranscriptReceipt> running = runner.RunTurnAsync(prompt, state, _updates, turn.Token, this, replay);
+        Task<TurnTranscriptReceipt> running = runner.RunTurnAsync(prompt, state, _updates.Writer, turn.Token, this, replay);
 
         Task? refresh = null;
 
@@ -89,7 +89,7 @@ internal sealed partial class CommandCenterInlineChat
                     PollComposer(idle: false);
                 }
 
-                await Task.WhenAny(running, Task.Delay(16, turn.Token)).ConfigureAwait(false);
+                await WaitForInputOrUpdateAsync(turn.Token).ConfigureAwait(false);
             }
 
             TurnTranscriptReceipt receipt = await running.ConfigureAwait(false);
@@ -127,14 +127,14 @@ internal sealed partial class CommandCenterInlineChat
                     }
                 }
 
-                await Task.Delay(16).ConfigureAwait(false);
+                await WaitForInputOrUpdateAsync(turn.Token).ConfigureAwait(false);
             }
 
             if (turn.IsCancellationRequested)
             {
                 Notice("Client detached. Host settlement is unconfirmed.");
             }
-            else if (state.StopStatus is { } outcome)
+            else if (state.StopStatus is { } outcome && outcome != receipt.ReportedStop)
             {
                 Notice(outcome);
             }
@@ -557,11 +557,16 @@ internal sealed partial class CommandCenterInlineChat
         {
             if (gap >= 8 && state.SessionTitle is { Length: > 0 } title && title != "Untitled")
             {
-                string session = TerminalCellMetrics.TruncateToCells(TerminalTextSanitizer.SanitizeLine(title), gap - 4);
+                string session = TerminalTextSanitizer.SanitizeLine(title);
 
-                suffix += "  " + session;
+                int cells = TerminalCellMetrics.MeasureWidth(session);
 
-                gap -= 2 + TerminalCellMetrics.MeasureWidth(session);
+                if (cells <= gap - 4)
+                {
+                    suffix += "  " + session;
+
+                    gap -= 2 + cells;
+                }
             }
 
             rows.Add(Paint(provider, _colors.Accent) + Paint(suffix + new string(' ', gap) + hints, _colors.Muted));

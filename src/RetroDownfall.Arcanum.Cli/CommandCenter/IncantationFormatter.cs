@@ -105,7 +105,7 @@ internal static partial class IncantationFormatter
 
         foreach (JsonProperty property in args.EnumerateObject())
         {
-            if (property.Name is "path" or "file" or "file_path" or "filePath" or "filename"
+            if (property.Name is "relativePath" or "path" or "file" or "file_path" or "filePath" or "filename"
                 && property.Value.ValueKind == JsonValueKind.String)
             {
                 string file = Sanitize(Path.GetFileName(property.Value.GetString()!.Replace('\\', '/')));

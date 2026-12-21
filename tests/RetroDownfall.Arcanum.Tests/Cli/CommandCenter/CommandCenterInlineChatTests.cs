@@ -12,6 +12,7 @@ using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
+using RetroDownfall.Arcanum.Core.Security;
 using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Coordination;
 using RetroDownfall.Arcanum.Tests.Support;
@@ -184,12 +185,14 @@ public sealed partial class CommandCenterInlineChatTests
 
         const string second = "What if I’ve started another chat since then?";
 
-        IntelligenceToolCallEvent read = new("r1", "read_file", """{"path":"docs/Arcanum.Command.Reference.md"}""");
+        IntelligenceToolCallEvent read = new("r1", "read_file", """{"relativePath":"docs/Arcanum.Command.Reference.md","startLine":1,"endLine":1}""");
 
         using HostApi api = new()
         {
             Frames = prompt => prompt == first
                 ? [
+                    new(IntelligenceEventType.Warded, "read_file", ToolName: "read_file", Origin: WardResolutionOrigin.Ungated),
+                    new(IntelligenceEventType.WardResolved, "read_file", ToolName: "read_file", Allowed: true, Origin: WardResolutionOrigin.Ungated),
                     new(IntelligenceEventType.ToolCall, "read_file", ToolCall: read),
                     new(IntelligenceEventType.ToolResult, "read_file", "private file body", ToolCall: read),
                     Token("Run `arca"),
@@ -221,6 +224,8 @@ public sealed partial class CommandCenterInlineChatTests
         Assert.Equal(1, history.Split(Logo).Length - 1);
 
         Assert.DoesNotContain("private file body", history);
+
+        Assert.DoesNotContain("Ward recorded", history);
 
         Assert.DoesNotContain("saved", history);
 
@@ -588,6 +593,38 @@ public sealed partial class CommandCenterInlineChatTests
 
             cursor = found + part.Length;
         }
+    }
+
+    [Fact]
+    public async Task Idle_status_does_not_cut_a_long_session_title_between_model_and_shortcuts()
+    {
+        using HostApi api = new() { SessionTitle = "Which folder contains the command reference?" };
+
+        Terminal terminal = new(12, "/quit\n");
+
+        Assert.Equal(0, await LaunchAsync(api, terminal, resume: true));
+
+        Assert.Contains("Session › Which folder contains the command reference?", terminal.FirstScreen);
+
+        Assert.DoesNotContain("fixture-model  Which", terminal.FirstScreen);
+    }
+
+    [Fact]
+    public async Task Inline_session_binding_failure_reports_why_the_visit_could_not_be_saved()
+    {
+        const string reason = "An installation maintenance operation is active.";
+
+        using HostApi api = new() { SessionSaveError = new Error(ErrorCodes.Data.ResetInProgress, reason) };
+
+        Terminal terminal = new(12, "first\n/quit\n");
+
+        Assert.Equal(0, await LaunchAsync(api, terminal));
+
+        Assert.Equal(1, terminal.Transcript.Split(reason).Length - 1);
+
+        Assert.Equal(1, terminal.Transcript.Split("Arcanum › one").Length - 1);
+
+        Assert.Equal(0, api.EntryReads);
     }
 
     [Fact]
@@ -990,9 +1027,13 @@ public sealed partial class CommandCenterInlineChatTests
 
         public bool FailLaunch { get; init; }
 
+        public Error? SessionSaveError { get; init; }
+
         public int QuitCount { get; private set; }
 
         public bool Paged { get; init; }
+
+        public string SessionTitle { get; init; } = "Session";
 
         public int EntryReads { get; private set; }
 
@@ -1023,7 +1064,9 @@ public sealed partial class CommandCenterInlineChatTests
 
         public Task<ArcanumClientMutationResult<CliContextDocument>> SaveSessionIdAsync(
             Guid id, Func<Guid, CancellationToken, Task<Result<bool>>> revalidateAsync, CancellationToken cancellationToken) =>
-            Task.FromResult(ArcanumClientMutationResult<CliContextDocument>.Completed(CliContextDocument.Empty with { SessionId = id }));
+            Task.FromResult(SessionSaveError is { } error
+                ? ArcanumClientMutationResult<CliContextDocument>.Blocked(error)
+                : ArcanumClientMutationResult<CliContextDocument>.Completed(CliContextDocument.Empty with { SessionId = id }));
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -1043,7 +1086,7 @@ public sealed partial class CommandCenterInlineChatTests
 
             if (path == $"/api/sessions/{SessionId:D}")
             {
-                SessionDetailDto detail = new(SessionId, null, "Session", "Active", 2, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null, 0);
+                SessionDetailDto detail = new(SessionId, null, SessionTitle, "Active", 2, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null, 0);
 
                 return Json(JsonSerializer.Serialize(ApiResponse<SessionDetailDto>.FromResult(Result<SessionDetailDto>.Success(detail)),
                     ArcanumJsonContext.Default.ApiResponseSessionDetailDto));

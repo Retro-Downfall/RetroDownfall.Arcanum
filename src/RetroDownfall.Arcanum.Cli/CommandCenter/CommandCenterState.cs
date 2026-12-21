@@ -778,7 +778,7 @@ internal sealed record SessionListItem(
     /// <summary>
     /// A row for a host Session summary. The title and status are text the host stored from a
     /// conversation, so they are stripped of anything a terminal would act on before they can reach the
-    /// sidebar or the session picker.
+    /// Session picker.
     /// </summary>
     public static SessionListItem FromSummary(SessionSummaryDto dto)
     {
@@ -800,7 +800,7 @@ internal enum CommandCenterUiUpdateKind
     RefreshAll,
     RefreshLog,
     RefreshHeader,
-    RefreshSidebar,
+    RefreshContext,
     RefreshFooter,
     RefreshIncantations,
 }

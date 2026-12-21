@@ -46,13 +46,31 @@ internal sealed partial class CommandCenterInlineChat(
 
     private const string Prompt = "You › ";
 
-    // Refresh requests may coalesce. The editor polls the latest state, while the
-    // runner delivers transcript text directly and in order.
-    private readonly ChannelWriter<CommandCenterUiUpdate> _updates =
+    // State changes wake the editor. Only the wake-up can coalesce. The runner
+    // delivers text directly and the monitor queues each attachment notice.
+    private readonly Channel<CommandCenterUiUpdate> _updates =
         Channel.CreateBounded<CommandCenterUiUpdate>(new BoundedChannelOptions(1)
         {
+            SingleReader = true,
             FullMode = BoundedChannelFullMode.DropOldest,
-        }).Writer;
+        });
+
+    private Task<bool>? _nextUpdate;
+
+    private async Task WaitForInputOrUpdateAsync(CancellationToken token)
+    {
+        // Keep a single read across keyboard polls, including a long idle prompt.
+        _nextUpdate ??= _updates.Reader.WaitToReadAsync(_shutdown).AsTask();
+
+        await Task.WhenAny(_nextUpdate, Task.Delay(16, token)).ConfigureAwait(false);
+
+        if (_nextUpdate.IsCompletedSuccessfully)
+        {
+            _ = _updates.Reader.TryRead(out _);
+
+            _nextUpdate = null;
+        }
+    }
 
     public async Task<int> RunAsync(CancellationToken cancellationToken)
     {
@@ -113,13 +131,23 @@ internal sealed partial class CommandCenterInlineChat(
         {
             terminal.Write("\e[?2004h");
 
-            attachmentDriftMonitor.Start(state, _updates, cancellationToken,
+            attachmentDriftMonitor.Start(state, _updates.Writer, cancellationToken,
                 (binding, text) => _attachmentNotices.Enqueue((binding, text)));
+
+            human.SetUiCallbacks(null, (_, notice) =>
+            {
+                if (notice is not null)
+                {
+                    Present(() => Notice(notice));
+                }
+            }, null);
 
             return await ReadTurnsAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
+            human.SetUiCallbacks(null, null, null);
+
             terminal.Write("\e[?2004l");
         }
     }

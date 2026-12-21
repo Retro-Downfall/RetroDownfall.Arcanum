@@ -27,10 +27,8 @@ internal enum HumanPromptSubmitOutcome
 }
 
 /// <summary>
-/// Bridges streamed <c>ask_human</c> ToolCall events to the Command Center UI thread.
-/// Host wires show/hide/status callbacks; ChatRunner opens and expires; Host submits.
-/// Does not block the stream pump — timeout/ToolError frames must still be readable.
-/// Display arbitration goes through <see cref="CommandCenterHardModalArbiter"/>.
+/// Correlates streamed <c>ask_human</c> requests with the active inline answer.
+/// Tool outcomes can expire a question while an answer is still in flight.
 /// </summary>
 internal sealed class CommandCenterHumanPromptCoordinator(
     ArcanumApiClient apiClient,

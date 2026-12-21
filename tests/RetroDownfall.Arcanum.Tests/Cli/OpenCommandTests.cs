@@ -489,6 +489,43 @@ public sealed class OpenCommandTests
 
     }
 
+    [Theory]
+    [InlineData("--continue")]
+    [InlineData("-c")]
+    [InlineData("--resume", "Night Work")]
+    [InlineData("-r", "Night Work")]
+    [InlineData("--resume")]
+    public async Task Bare_session_selectors_open_inline_chat_at_the_selected_session(string option, string? target = null)
+    {
+        Guid sessionId = Guid.NewGuid();
+
+        FakeResourceCatalog resources = new()
+        {
+            SessionResult = ResourceSelectionResult<SessionSummaryDto>.Selected(Session(sessionId, "Night Work")),
+        };
+
+        FakeCommandCenterHost center = new();
+
+        ServiceCollection services = CreateServices(resources, new FakeApplicationLauncher(), center);
+
+        services.AddSingleton<ICliContextStore>(new SavedSession(sessionId));
+
+        CliTestResult result = await CliTestHarness.RunAsync(services, target is null ? [option] : [option, target]);
+
+        Assert.Equal(0, result.ExitCode);
+
+        Assert.Equal(sessionId, center.StartupSessionId);
+
+        Assert.Equal(target, resources.SessionIdentifier);
+    }
+
+    private sealed class SavedSession(Guid sessionId) : ICliContextStore
+    {
+        public string FilePath => string.Empty;
+
+        public CliContextDocument Load() => CliContextDocument.Empty with { SessionId = sessionId };
+    }
+
     [Fact]
 
     public async Task Bare_interactive_invocation_still_reuses_the_command_center_host()
@@ -661,6 +698,15 @@ public sealed class OpenCommandTests
 
     private sealed class FakeCommandCenterHost : ICommandCenterHost
     {
+
+        public Guid? StartupSessionId { get; private set; }
+
+        public Task<int> RunAsync(Guid? startupSessionId, CancellationToken cancellationToken)
+        {
+            StartupSessionId = startupSessionId;
+
+            return RunAsync(cancellationToken);
+        }
 
         public int RunCount { get; private set; }
 
