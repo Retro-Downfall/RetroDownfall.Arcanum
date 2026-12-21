@@ -63,7 +63,8 @@ public sealed class LocalOllamaModelRoleQualificationContractTests
     }
 
     [SkippableTheory]
-    [InlineData("default", "gemma4:e4b", "gemma4:e4b")]
+    [InlineData("environment", "selected-text:local", "selected-vision:local")]
+    [InlineData("shared-text", "flint:40b", "flint:40b")]
     [InlineData("legacy", "legacy-model:1", "legacy-model:1")]
     [InlineData("split", "flint:40b", "qwen3.8:27b")]
     [InlineData("text-only", "flint:40b", "legacy-model:1")]
@@ -78,18 +79,18 @@ public sealed class LocalOllamaModelRoleQualificationContractTests
 
         using PublishedApphostVerificationScriptTests.ScriptFixture fixture = new(receiptKind: "ollama");
 
-        fixture.EnvironmentOverrides["ARCANUM_OLLAMA_QUALIFICATION_MODEL"] = "inherited-text:must-not-run";
+        fixture.EnvironmentOverrides["ARCANUM_OLLAMA_QUALIFICATION_MODEL"] = "selected-text:local";
 
-        fixture.EnvironmentOverrides["ARCANUM_OLLAMA_QUALIFICATION_VISION_MODEL"] = "inherited-vision:must-not-run";
+        fixture.EnvironmentOverrides["ARCANUM_OLLAMA_QUALIFICATION_VISION_MODEL"] = mode == "shared-text" ? null : "selected-vision:local";
 
         List<string> arguments = ["--executable", fixture.Executable, "--image", fixture.Image];
 
-        if (mode is not ("default" or "legacy-last" or "text-legacy-last" or "vision-legacy-last"))
+        if (mode is not ("environment" or "shared-text" or "legacy-last" or "text-legacy-last" or "vision-legacy-last"))
         {
             arguments.AddRange(["--model", "legacy-model:1"]);
         }
 
-        if (mode is "split" or "text-only" or "legacy-last" or "text-legacy-last")
+        if (mode is "shared-text" or "split" or "text-only" or "legacy-last" or "text-legacy-last")
         {
             arguments.AddRange(["--text-model", "flint:40b"]);
         }
@@ -117,11 +118,35 @@ public sealed class LocalOllamaModelRoleQualificationContractTests
         Assert.Contains($"ollama-vision-model={expectedVision}", log);
     }
 
+    [SkippableTheory]
+    [InlineData(false, "--model")]
+    [InlineData(true, "--pdf-embedding-model")]
+    public async Task Wrapper_requires_operator_selected_models_before_building(bool pdf, string expectedFlag)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "The Bash behavior fixture requires native POSIX process semantics.");
+
+        using PublishedApphostVerificationScriptTests.ScriptFixture fixture = new();
+
+        fixture.EnvironmentOverrides["ARCANUM_OLLAMA_QUALIFICATION_MODEL"] = pdf ? "selected-text:local" : null;
+
+        fixture.EnvironmentOverrides[PdfQualificationOptions.ModelVariable] = null;
+
+        List<string> arguments = ["--executable", fixture.Executable, "--image", fixture.Image];
+
+        if (pdf) arguments.Add("--pdf");
+
+        var result = await fixture.RunAsync(Path.Combine(fixture.RepositoryRoot, "scripts", "verify-local-ollama-aot.sh"), arguments.ToArray());
+
+        Assert.Equal(2, result.ExitCode);
+
+        Assert.Contains(expectedFlag, result.StandardError);
+
+        Assert.False(File.Exists(fixture.DotnetLog));
+    }
+
     [Theory]
-    [InlineData(null, null, "gemma4:e4b", "gemma4:e4b")]
     [InlineData("flint:40b", null, "flint:40b", "flint:40b")]
     [InlineData("flint:40b", "qwen3.8:27b", "flint:40b", "qwen3.8:27b")]
-    [InlineData(null, "qwen3.8:27b", "gemma4:e4b", "qwen3.8:27b")]
     [InlineData(" flint:40b ", " qwen3.8:27b ", "flint:40b", "qwen3.8:27b")]
     public void Managed_roles_preserve_legacy_fallback_and_independent_vision_override(
         string? text, string? vision, string expectedText, string expectedVision)
@@ -134,11 +159,13 @@ public sealed class LocalOllamaModelRoleQualificationContractTests
     }
 
     [Theory]
+    [InlineData(null, null)]
+    [InlineData(null, "selected-vision:local")]
     [InlineData("", null)]
     [InlineData(" \t ", null)]
     [InlineData("flint:40b", "")]
     [InlineData("flint:40b", " \r\n ")]
-    public void Managed_roles_reject_explicit_blank_names(string text, string? vision)
+    public void Managed_roles_require_text_and_reject_explicit_blank_names(string? text, string? vision)
     {
         Assert.Throws<ArgumentException>(() => PublishedArcanumOllamaQualificationTests.ResolveModelRoles(text, vision));
     }

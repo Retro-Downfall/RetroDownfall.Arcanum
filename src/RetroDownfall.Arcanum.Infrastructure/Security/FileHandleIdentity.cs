@@ -1302,6 +1302,20 @@ internal static partial class FileHandleIdentityInterop
         }
     }
 
+    // Darwin arm64 struct stat.st_flags (UF_IMMUTABLE). Other layouts cannot
+    // certify a sealed Metamagic fixture.
+    internal static unsafe bool IsUserImmutable(string path)
+    {
+        if (!OperatingSystem.IsMacOS() || RuntimeInformation.ProcessArchitecture != Architecture.Arm64) return false;
+
+        Span<byte> buffer = stackalloc byte[StatBufferSize];
+
+        fixed (byte* bytes = buffer)
+        {
+            return lstat(path, bytes) == 0 && (BinaryPrimitives.ReadUInt32LittleEndian(buffer[116..]) & 2) != 0;
+        }
+    }
+
     private static bool TryGetUnixPathMetadataNoFollow(
         string path,
         out FileHandleMetadata metadata)

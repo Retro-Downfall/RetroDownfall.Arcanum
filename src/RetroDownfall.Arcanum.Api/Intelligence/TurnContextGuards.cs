@@ -59,7 +59,7 @@ internal static class TurnContextGuards
     }
 
     internal static void RegisterHistoricalToolExchange(MeAiChatMessage call, MeAiChatMessage result, bool canEvict) =>
-        HistoricalExchanges.Add(call, new HistoricalToolExchange(result, call.Text, result.Text, canEvict));
+        HistoricalExchanges.Add(call, new HistoricalToolExchange(result, result.Role, call.Text, result.Text, canEvict));
 
     internal static int HistoricalToolCallCount(MeAiChatMessage call) =>
         HistoricalExchanges.TryGetValue(call, out HistoricalToolExchange? exchange)
@@ -72,10 +72,10 @@ internal static class TurnContextGuards
 
     // No provider property or executable function content carries this witness. Its lifetime is
     // tied to the mapped call instance; removed payloads are not held by a process-wide transcript.
-    private sealed record HistoricalToolExchange(MeAiChatMessage Result, string CallText, string ResultText, bool CanEvict)
+    private sealed record HistoricalToolExchange(MeAiChatMessage Result, ChatRole ResultRole, string CallText, string ResultText, bool CanEvict)
     {
         internal bool Matches(MeAiChatMessage call, MeAiChatMessage result) =>
-            call.Role == ChatRole.Assistant && result.Role == ChatRole.System
+            call.Role == ChatRole.Assistant && result.Role == ResultRole
             && call.Contents.Count == 1 && call.Contents[0] is TextContent
             && result.Contents.Count == 1 && result.Contents[0] is TextContent
             && string.Equals(call.Text, CallText, StringComparison.Ordinal)

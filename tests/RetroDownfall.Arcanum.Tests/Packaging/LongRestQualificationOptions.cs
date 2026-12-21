@@ -44,16 +44,9 @@ internal sealed record LongRestQualificationOptions(
 
     public const string SuccessReceipt = "local-ollama-long-rest-qualification:v1";
 
-    public const string DefaultChatModel = "gemma4:e4b";
-
-    public const string DefaultDefaultModel = "qwen3.8:27b";
-
-    public const string DefaultEmbeddingModel = "qwen3-embedding:8b";
-
-    /// <summary>The context length Ollama reports for the default embedding model.</summary>
+    /// <summary>Override the window and dimensions to match the selected embedding model.</summary>
     public const int DefaultEmbeddingWindow = 40960;
 
-    /// <summary>The vector size of the default embedding model, which is also the most Compendium allows (64 to 4,096).</summary>
     public const int DefaultEmbeddingDimensions = 4096;
 
     public const int MinimumEmbeddingDimensions = 64;
@@ -76,11 +69,11 @@ internal sealed record LongRestQualificationOptions(
 
         string executable = RequireValue(environment, ExecutableVariable);
 
-        string chatModel = ReadModel(environment, ChatModelVariable, DefaultChatModel);
+        string chatModel = ReadModel(environment, ChatModelVariable);
 
-        string defaultModel = ReadModel(environment, DefaultModelVariable, DefaultDefaultModel);
+        string defaultModel = ReadModel(environment, DefaultModelVariable, chatModel);
 
-        string embeddingModel = ReadModel(environment, EmbeddingModelVariable, DefaultEmbeddingModel);
+        string embeddingModel = ReadModel(environment, EmbeddingModelVariable);
 
         int embeddingWindow = DefaultEmbeddingWindow;
 
@@ -149,7 +142,7 @@ internal sealed record LongRestQualificationOptions(
         return value;
     }
 
-    private static string ReadModel(Func<string, string?> environment, string variable, string fallback)
+    private static string ReadModel(Func<string, string?> environment, string variable, string fallback = "")
     {
         string model = environment(variable)?.Trim() ?? fallback;
 

@@ -18,6 +18,8 @@ internal sealed record WorkspaceCheckRunDirectories(
     WorkspaceCheckTrxSource? TestResultsSource = null)
 {
 
+    internal Guid RunId { get; init; }
+
     internal static WorkspaceCheckRunDirectories Create() =>
         Create(Path.GetTempPath());
 
@@ -28,15 +30,17 @@ internal sealed record WorkspaceCheckRunDirectories(
         string temporaryDirectory, bool shareDotNetIpc = true)
     {
 
+        Guid runId = Guid.NewGuid();
+
         string root = Path.Combine(
             temporaryDirectory,
-            $"arcanum-workspace-check-{Guid.NewGuid():N}");
+            $"arcanum-workspace-check-{runId:N}");
         CreateOwnerOnlyDirectory(root);
 
         try
         {
 
-            WorkspaceCheckRunDirectories directories = CreateUnder(root);
+            WorkspaceCheckRunDirectories directories = CreateUnder(root) with { RunId = runId };
 
             if (!shareDotNetIpc || !OperatingSystem.IsMacOS())
             {
@@ -253,6 +257,11 @@ internal static class WorkspaceCheckProcessStartInfoFactory
         }
 
         WorkspaceCheckEnvironmentBuilder.Apply(startInfo, environment);
+
+        if (OperatingSystem.IsWindows())
+        {
+            startInfo.ArgumentList.Add("--disable-build-servers");
+        }
 
         if (profile.Kind is WorkspaceCheckKind.Build or WorkspaceCheckKind.Test)
         {

@@ -142,6 +142,7 @@ public sealed class CliApiClientDeadlineInventoryTests
         GetLoreAsync
         GetMcpServerAsync
         GetMcpServersAsync
+        GetMetamagicStatusAsync
         GetModelsAsync
         GetOperationAsync
         GetOperationsAsync

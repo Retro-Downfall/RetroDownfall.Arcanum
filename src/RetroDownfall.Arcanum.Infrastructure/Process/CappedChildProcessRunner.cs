@@ -126,6 +126,8 @@ internal sealed class CappedChildProcessRunResult
 
     internal int ExitCode { get; init; }
 
+    internal bool ObservedCompletion { get; init; }
+
     internal long PerStreamCapBytes { get; init; }
 
     internal Exception? FaultException { get; init; }
@@ -1015,6 +1017,9 @@ internal static class CappedChildProcessRunner
                     Stderr = stderr,
 
                     ExitCode = exitCode,
+
+                    ObservedCompletion = exceededResource is null && descendantContainmentVerified
+                        && sandboxResult?.Status == ChildProcessSandboxApplyStatus.Applied,
 
                     PerStreamCapBytes = perStreamCapBytes,
 

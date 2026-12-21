@@ -6,6 +6,38 @@ namespace RetroDownfall.Arcanum.Tests.Mcp;
 public sealed class WorkspaceCheckTrxParserTests
 {
     [Fact]
+    public void Net11_vstest_records_a_skip_even_when_notExecuted_counter_is_zero()
+    {
+        string root = CreateRoot();
+
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "results.trx"), """
+                <TestRun>
+                  <Results><UnitTestResult testName="CheckedTest.Required" outcome="NotExecuted" /></Results>
+                  <ResultSummary>
+                    <Counters total="1" executed="0" passed="0" failed="0" notExecuted="0" />
+                  </ResultSummary>
+                </TestRun>
+                """);
+
+            var source = WorkspaceCheckTrxSource.Capture(Path.GetDirectoryName(root)!, root);
+
+            var parsed = WorkspaceCheckTrxParser.Parse(source, 10, 1024 * 1024, captureIdentity: true);
+
+            Assert.Equal(1, parsed.SkippedTestCount);
+
+            Assert.Equal(0, parsed.PassedTestCount);
+
+            Assert.NotNull(parsed.SingleResult);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Parse_derives_authoritative_counts_and_failure_diagnostics()
     {
         string root = CreateRoot();
@@ -365,9 +397,10 @@ public sealed class WorkspaceCheckTrxParserTests
         try
         {
             Directory.Delete(resultsRoot);
-            Directory.CreateSymbolicLink(
-                resultsRoot,
-                externalRoot);
+            if (OperatingSystem.IsWindows())
+                Support.WindowsTestJunction.Create(resultsRoot, externalRoot);
+            else
+                Directory.CreateSymbolicLink(resultsRoot, externalRoot);
 
             WorkspaceCheckTrxParseResult parsed =
                 WorkspaceCheckTrxParser.Parse(

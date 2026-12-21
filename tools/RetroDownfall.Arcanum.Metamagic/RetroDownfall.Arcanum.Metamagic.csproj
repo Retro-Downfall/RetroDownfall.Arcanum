@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>true</PublishAot>
+    <IsAotCompatible>true</IsAotCompatible>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../src/RetroDownfall.Arcanum.Core/RetroDownfall.Arcanum.Core.csproj" />
+    <InternalsVisibleTo Include="RetroDownfall.Arcanum.Metamagic.Tests" />
+    <EmbeddedResource Include="../../tests/RetroDownfall.Arcanum.Tests/TestData/Contracts/Metamagic.*.json" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

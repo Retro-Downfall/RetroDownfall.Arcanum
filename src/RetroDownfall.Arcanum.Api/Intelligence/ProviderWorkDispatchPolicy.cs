@@ -9,6 +9,24 @@ internal sealed class ProviderWorkDispatchPolicy(ProviderWorkClientIdentity iden
 {
     private readonly AsyncLocal<Scope?> _current = new();
 
+    internal MetamagicSelector.Admission? Selector { get; set; }
+
+    // The lease may already be disposed by the time the host reserves or consumes the choice.
+    // Only the captured route and current settings are needed, never the live chat client.
+    internal bool SelectorCurrent()
+    {
+        try
+        {
+            var current = settings?.CurrentValue;
+
+            return identity.IsCurrent(current) && Selector?.Current(current) == true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     internal Scope CreateCall() => new(this, null);
 
     internal Scope Enter()
@@ -47,13 +65,17 @@ internal sealed class ProviderWorkDispatchPolicy(ProviderWorkClientIdentity iden
     {
         message.CancellationToken.ThrowIfCancellationRequested();
 
-        if (!identity.IsCurrent(settings?.CurrentValue))
+        var current = settings?.CurrentValue;
+
+        if (!identity.IsCurrent(current) || Selector?.Admit(message, current) == false)
         {
             throw _current.Value?.Refuse() ?? new RouteRefusal();
         }
 
         // Once the next transport stage has been entered, a later refusal cannot establish no-send.
         _current.Value?.EnterTransport();
+
+        Selector?.Sent();
     }
 
     private sealed class RouteRefusal() : Exception("The configured provider route changed before transport.");

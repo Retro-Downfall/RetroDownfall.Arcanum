@@ -20,11 +20,14 @@ using RetroDownfall.Arcanum.Tests.LongRest;
 
 namespace RetroDownfall.Arcanum.Tests.Intelligence;
 
+[Collection("ProcessEnvironment")]
 public sealed class PromptCacheDispatchValidatorTests
 {
     [Fact]
     public void Production_validator_can_resolve_from_root_with_scoped_campaign_readers()
     {
+        using ArcanumTestHomeScope home = new("prompt-cache-registration");
+
         using Fixture f = new();
 
         ServiceCollection production = [];
@@ -68,6 +71,56 @@ public sealed class PromptCacheDispatchValidatorTests
         f.Authority.Snapshot = f.Authority.Snapshot with { RuntimeAuthorityGeneration = 2 };
 
         Assert.NotEqual(first.ScopeMarkerDigest, (await f.Prepare())!.ScopeMarkerDigest);
+    }
+
+    [Fact]
+    public async Task Verified_Ollama_tokenizer_on_a_cold_lease_is_bound_to_the_next_dispatch_only_while_current()
+    {
+        const string model = "fixture:cache";
+
+        const string Digest = OllamaQwenTokenizer.GgufManifestDigest;
+
+        using Fixture f = new(resolver: OfflineOllamaTokenizer.Create(model, Digest, OllamaQwenTokenizer.GgufEncodingId));
+
+        f.Provider.Endpoint = "http://127.0.0.1:11434/v1";
+
+        f.Provider.LocalRuntimeId = "local-ollama";
+
+        f.Provider.Models = [model];
+
+        using ChatClientLease lease = new(f.Chat, f.Provider, model, null,
+            new PromptCacheClientIdentity(f.Chat, f.Provider, model, f.Epoch.Capture().Stamp, f.Credentials.Stamp))
+        {
+            PendingOllamaTokenizerObservation = _ => Task.FromResult<(string, string)?>((model, Digest)),
+        };
+
+        async Task<PromptCachePreparedPrompt> PrepareAsync() =>
+            (await f.Validator.PrepareAsync(lease, f.Ordinary, f.Options, CanonicalCampaignContext.GlobalOnly,
+                ContentSensitivity.None, CancellationToken.None))!;
+
+        PromptCachePreparedPrompt cold = await PrepareAsync();
+
+        Assert.True(cold.Tokenizer.UsesUtf8ByteFloor);
+
+        await lease.RefreshOllamaTokenizerAsync(CancellationToken.None);
+
+        Assert.Equal(OllamaQwenTokenizer.GgufEncodingId, f.Estimator.ResolveEffectiveProfile(lease.Provider, model).TokenizerId);
+
+        PromptCachePreparedPrompt warm = await PrepareAsync();
+
+        List<ChatMessage> messages = [new(ChatRole.System, warm.Build.Prompt), new(ChatRole.User, "hello")];
+
+        ModelCallContext context = new(lease.Provider, model, 0, 0, PromptCacheBinding: warm.Bind(messages, f.Options));
+
+        Assert.Equal(PromptCacheDispatchStatus.Current,
+            (await f.Validator.ValidateAsync(f.Chat, messages, f.Options, context, CancellationToken.None)).Value);
+
+        Assert.NotEqual(cold.ScopeMarkerDigest, warm.ScopeMarkerDigest);
+
+        lease.Provider.LoadedOllamaModel = null;
+
+        Assert.Equal(PromptCacheDispatchStatus.ReplanRequired,
+            (await f.Validator.ValidateAsync(f.Chat, messages, f.Options, context, CancellationToken.None)).Value);
     }
 
     [Theory]
@@ -678,7 +731,7 @@ public sealed class PromptCacheDispatchValidatorTests
 
         internal PromptCacheConfigurationEpoch Epoch { get; }
 
-        internal ModelTokenEstimator Estimator { get; } = new(new InferenceTokenizerResolver(NullLogger<InferenceTokenizerResolver>.Instance));
+        internal ModelTokenEstimator Estimator { get; }
 
         internal PromptCacheDispatchValidator Validator { get; }
 
@@ -686,8 +739,11 @@ public sealed class PromptCacheDispatchValidatorTests
 
         private readonly ServiceProvider services;
 
-        internal Fixture(CampaignReader? reader = null, IPromptCacheAuthoritySnapshotProvider? authorityProvider = null)
+        internal Fixture(CampaignReader? reader = null, IPromptCacheAuthoritySnapshotProvider? authorityProvider = null,
+            InferenceTokenizerResolver? resolver = null)
         {
+            Estimator = new(resolver ?? new InferenceTokenizerResolver(NullLogger<InferenceTokenizerResolver>.Instance));
+
             Epoch = new(new LongRestConfigurationEpochTests.NotifyingOptions(Settings), Guid.NewGuid());
 
             ServiceCollection registrations = [];

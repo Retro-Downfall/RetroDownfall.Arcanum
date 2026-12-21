@@ -16,6 +16,34 @@ public sealed partial class WizardIntelligenceProvider
 
         private const string CloseGuidance = "</arcanum_recovery_guidance>";
 
+        private static string EscapeGuidance(string output) =>
+            output.Replace(OpenGuidance, "&lt;arcanum_recovery_guidance>", StringComparison.Ordinal)
+                .Replace(CloseGuidance, "&lt;/arcanum_recovery_guidance>", StringComparison.Ordinal);
+
+        private static string WithGuidance(string output, string guidance) =>
+            $"{output}\n\n{OpenGuidance}\n{guidance}\n{CloseGuidance}";
+
+        // Scope the concrete suggestion to one physical send. Keep the provider's role order
+        // and restore the original observation even on cancellation or fallback.
+        internal sealed class DiscoveryHint(FunctionResultContent result, string original) : IDisposable
+        {
+            public void Dispose() => result.Result = original;
+        }
+
+        internal static DiscoveryHint? ProjectDiscovery(List<MeAiChatMessage> messages,
+            (string CallId, MeAiChatMessage Message, bool Paging, MetamagicReadPair Pair)? discovery)
+        {
+            // A duplicate-history reference can retain the call ID but no longer contains the discovery.
+            if (discovery is not { } target || messages is not [.., { Role: var role,
+                Contents: [FunctionResultContent { Result: string output } result] }]
+                || !ReferenceEquals(messages[^1], target.Message) || role != ChatRole.Tool
+                || result.CallId != target.CallId || string.IsNullOrWhiteSpace(output)) return null;
+
+            result.Result = WithGuidance(EscapeGuidance(output), MetamagicAttempt.Suggest(target.Pair, target.Paging));
+
+            return new(result, output);
+        }
+
         private MeAiChatMessage? _guidance;
 
         private (MeAiChatMessage Message, FunctionResultContent Content, string Output, string Advice)? _toolGuidance;
@@ -36,8 +64,7 @@ public sealed partial class WizardIntelligenceProvider
                 {
                     if (content is not FunctionResultContent { Result: string output } result) continue;
 
-                    result.Result = output.Replace(OpenGuidance, "&lt;arcanum_recovery_guidance>", StringComparison.Ordinal)
-                        .Replace(CloseGuidance, "&lt;/arcanum_recovery_guidance>", StringComparison.Ordinal);
+                    result.Result = EscapeGuidance(output);
                 }
             }
         }
@@ -120,7 +147,8 @@ public sealed partial class WizardIntelligenceProvider
             bool externalOperationErrorsOnly,
             bool roundCompletedSuccessfully,
             bool repeated,
-            bool protectedContent)
+            bool protectedContent,
+            bool terminalReadFailure = false)
         {
             RemoveSystemGuidance(messages);
 
@@ -131,8 +159,10 @@ public sealed partial class WizardIntelligenceProvider
             if (protectedContent || progress.ReacquiredEvictedRound || (repeated && _offeredAlternative))
                 return false;
 
-            string? advice = observations?.Select(fact => AdviseFailure(fact, options, progress, readableCheckOutputs, repeated))
-                .FirstOrDefault(static guidance => guidance is not null);
+            string? advice = terminalReadFailure
+                ? "Do not request another tool. Give the user's requested failure response now in the requested format."
+                : observations?.Select(fact => AdviseFailure(fact, options, progress, readableCheckOutputs, repeated))
+                    .FirstOrDefault(static guidance => guidance is not null);
 
             if (repeated && advice is null
                 && round.Any(entry => IsWorkspaceTool(entry.ToolName) && IsNativeObservation(options, entry.ToolName)))
@@ -146,9 +176,11 @@ public sealed partial class WizardIntelligenceProvider
                     advice = "Continue the task with the evidence already available. If you need more information, inspect a different path or range, or refine your search.";
             }
 
-            string prefix = repeated
-                ? "Arcanum recovery guidance. The workspace evidence returned unchanged."
-                : "Arcanum recovery guidance. Use the current observation to revise the next action.";
+            string prefix = terminalReadFailure
+                ? "Arcanum recovery guidance. The prerequisite read failed."
+                : repeated
+                    ? "Arcanum recovery guidance. The workspace evidence returned unchanged."
+                    : "Arcanum recovery guidance. Use the current observation to revise the next action.";
 
             if (repeated && advice is null
                 && round.All(entry => ToolExecutionPipeline.ResolveRegisteredFunction(options, entry.ToolName) is ArcanumReadUrlTool))
@@ -199,7 +231,7 @@ public sealed partial class WizardIntelligenceProvider
 
                 _toolGuidance = (message, result, output, guidance);
 
-                result.Result = $"{output}\n\n{OpenGuidance}\n{guidance}\n{CloseGuidance}";
+                result.Result = WithGuidance(output, guidance);
 
                 return true;
             }

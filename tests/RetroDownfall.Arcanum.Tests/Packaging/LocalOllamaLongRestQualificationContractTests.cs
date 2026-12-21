@@ -25,9 +25,8 @@ public sealed class LocalOllamaLongRestQualificationContractTests
         + "Published_native_aot_long_rest_sweeps_recovers_a_killed_host_and_leaves_turns_unharmed";
 
     /// <summary>
-    /// A deliberately small-window second model (<c>embeddinggemma</c> reports 2,048 tokens and 768 dimensions), not the harness default: its
-    /// summary bound (1,766 bytes) is one the 131,072-token chat window would not give, so the contracts that tell the two provider entries
-    /// apart have something to find. The defaults themselves are pinned by <see cref="Options_default_to_the_documented_models_window_and_endpoint_and_reject_unsafe_values"/>.
+    /// A small-window embedding fixture has a summary bound of 1,766 bytes. This distinguishes its
+    /// window from the 131,072-token chat window.
     /// </summary>
     private static readonly LongRestQualificationOptions Options = new(
         "/published/RetroDownfall.Arcanum.Cli",
@@ -103,6 +102,50 @@ public sealed class LocalOllamaLongRestQualificationContractTests
         Assert.DoesNotContain("ollama serve", wrapper, StringComparison.Ordinal);
         Assert.DoesNotContain(".config/arcanum", wrapper, StringComparison.Ordinal);
         Assert.DoesNotContain("security ", wrapper, StringComparison.Ordinal);
+    }
+
+    [SkippableFact]
+    public async Task Wrapper_uses_operator_selected_models_and_shares_chat_when_no_default_is_set()
+    {
+        RequirePosixScriptFixture();
+
+        using PublishedApphostVerificationScriptTests.ScriptFixture fixture = new(receiptKind: "ollama-long-rest");
+
+        fixture.EnvironmentOverrides[LongRestQualificationOptions.ChatModelVariable] = "selected-chat:local";
+
+        fixture.EnvironmentOverrides[LongRestQualificationOptions.EmbeddingModelVariable] = "selected-vectors:local";
+
+        var result = await fixture.RunAsync(Path.Combine(fixture.RepositoryRoot, "scripts", WrapperName), "--executable", fixture.Executable);
+
+        Assert.Equal(0, result.ExitCode);
+
+        string[] log = File.ReadAllLines(fixture.DotnetLog);
+
+        Assert.Contains("long-rest-chat-model=selected-chat:local", log);
+
+        Assert.Contains("long-rest-default-model=selected-chat:local", log);
+
+        Assert.Contains("long-rest-embedding-model=selected-vectors:local", log);
+    }
+
+    [SkippableTheory]
+    [InlineData(LongRestQualificationOptions.ChatModelVariable, "--chat-model")]
+    [InlineData(LongRestQualificationOptions.EmbeddingModelVariable, "--embedding-model")]
+    public async Task Wrapper_requires_chat_and_vectors_before_building(string missing, string expectedFlag)
+    {
+        RequirePosixScriptFixture();
+
+        using PublishedApphostVerificationScriptTests.ScriptFixture fixture = new();
+
+        fixture.EnvironmentOverrides[missing] = null;
+
+        var result = await fixture.RunAsync(Path.Combine(fixture.RepositoryRoot, "scripts", WrapperName), "--executable", fixture.Executable);
+
+        Assert.Equal(2, result.ExitCode);
+
+        Assert.Contains(expectedFlag, result.StandardError);
+
+        Assert.False(File.Exists(fixture.DotnetLog));
     }
 
     [SkippableFact]
@@ -296,7 +339,7 @@ public sealed class LocalOllamaLongRestQualificationContractTests
 
         using PublishedApphostVerificationScriptTests.ScriptFixture fixture = new(receiptKind: "ollama-long-rest");
 
-        fixture.EmitTestWarningOutputForEmbeddingModel(LongRestQualificationOptions.DefaultEmbeddingModel);
+        fixture.EmitTestWarningOutputForEmbeddingModel("fixture-vectors:local");
 
         PublishedApphostVerificationScriptTests.ScriptResult result = await fixture.RunAsync(
             Path.Combine(fixture.RepositoryRoot, "scripts", WrapperName),
@@ -356,7 +399,9 @@ public sealed class LocalOllamaLongRestQualificationContractTests
 
         using PublishedApphostVerificationScriptTests.ScriptFixture fixture = new(receiptKind: "ollama-long-rest");
 
-        fixture.ServeOllamaEmbeddingModels(LongRestQualificationOptions.DefaultEmbeddingModel);
+        fixture.EnvironmentOverrides[LongRestQualificationOptions.EmbeddingModelVariable] = null;
+
+        fixture.ServeOllamaEmbeddingModels("discovered-vectors:local");
 
         PublishedApphostVerificationScriptTests.ScriptResult result = await fixture.RunAsync(
             Path.Combine(fixture.RepositoryRoot, "scripts", WrapperName),
@@ -370,7 +415,7 @@ public sealed class LocalOllamaLongRestQualificationContractTests
             .Where(static line => line.StartsWith("long-rest-embedding-model=", StringComparison.Ordinal))
             .ToArray();
 
-        Assert.Equal(["long-rest-embedding-model=" + LongRestQualificationOptions.DefaultEmbeddingModel], runs);
+        Assert.Equal(["long-rest-embedding-model=discovered-vectors:local"], runs);
         Assert.DoesNotContain("embeddinggemma", File.ReadAllText(fixture.DotnetLog), StringComparison.Ordinal);
     }
 
@@ -604,18 +649,26 @@ public sealed class LocalOllamaLongRestQualificationContractTests
     }
 
     [Fact]
-    public void Options_default_to_the_documented_models_window_and_endpoint_and_reject_unsafe_values()
+    public void Options_require_the_selected_models_and_reject_unsafe_values()
     {
         Dictionary<string, string> environment = new(StringComparer.Ordinal)
         {
             [LongRestQualificationOptions.ExecutableVariable] = "/published/arcanum",
         };
 
+        Assert.Throws<InvalidOperationException>(() => LongRestQualificationOptions.Read(name => environment.GetValueOrDefault(name)));
+
+        environment[LongRestQualificationOptions.ChatModelVariable] = "selected-chat:local";
+
+        Assert.Throws<InvalidOperationException>(() => LongRestQualificationOptions.Read(name => environment.GetValueOrDefault(name)));
+
+        environment[LongRestQualificationOptions.EmbeddingModelVariable] = "selected-vectors:local";
+
         LongRestQualificationOptions options = LongRestQualificationOptions.Read(name => environment.GetValueOrDefault(name));
 
-        Assert.Equal("gemma4:e4b", options.ChatModel);
-        Assert.Equal("qwen3.8:27b", options.DefaultModel);
-        Assert.Equal("qwen3-embedding:8b", options.EmbeddingModel);
+        Assert.Equal("selected-chat:local", options.ChatModel);
+        Assert.Equal(options.ChatModel, options.DefaultModel);
+        Assert.Equal("selected-vectors:local", options.EmbeddingModel);
         Assert.Equal(40960, options.EmbeddingWindow);
         Assert.Equal(4096, options.EmbeddingDimensions);
         Assert.Equal("http://127.0.0.1:11434/v1/", options.Endpoint.AbsoluteUri);
@@ -666,11 +719,13 @@ public sealed class LocalOllamaLongRestQualificationContractTests
     }
 
     [Fact]
-    public void Configuration_for_the_default_embedding_model_carries_its_own_window_and_vector_size()
+    public void Configuration_for_the_selected_embedding_model_carries_its_own_window_and_vector_size()
     {
         Dictionary<string, string> environment = new(StringComparer.Ordinal)
         {
             [LongRestQualificationOptions.ExecutableVariable] = "/published/arcanum",
+            [LongRestQualificationOptions.ChatModelVariable] = "selected-chat:local",
+            [LongRestQualificationOptions.EmbeddingModelVariable] = "selected-vectors:local",
         };
 
         LongRestQualificationOptions defaults = LongRestQualificationOptions.Read(name => environment.GetValueOrDefault(name));
@@ -691,8 +746,8 @@ public sealed class LocalOllamaLongRestQualificationContractTests
             ProviderSettings embeddings = Assert.Single(settings.Providers, static provider => provider.Name == "Ollama Embeddings");
 
             Assert.Equal(40_960, embeddings.ContextWindowLimit);
-            Assert.Equal(["qwen3-embedding:8b"], embeddings.Models.Select(static model => model.Name));
-            Assert.Equal("qwen3-embedding:8b", settings.Integrations.Embeddings.Model);
+            Assert.Equal(["selected-vectors:local"], embeddings.Models.Select(static model => model.Name));
+            Assert.Equal("selected-vectors:local", settings.Integrations.Embeddings.Model);
             Assert.Equal(4096, settings.Integrations.Embeddings.Dimensions);
             Assert.True(new ConfigurationValidator().Validate(settings).IsSuccess);
             Assert.Empty(new ConfigurationValidator().ValidateLongRest(settings));

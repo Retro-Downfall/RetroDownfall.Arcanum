@@ -66,7 +66,7 @@
     "replicateCount": 10000,
     "lowerQuantile": 0.05
   },
-  "inputCatalogShapeDigest": "cdeb29bb62616b6f34dc5d77c00332aa30c92783a941b4a33f470f44a3de6f95",
+  "inputCatalogShapeDigest": "8cf6e33e7a48b787c3972bebe44df68e7b747a4bde4e3ca85db880c34e9754cd",
   "sourceDifferenceAllowlist": [
     "src/RetroDownfall.Arcanum.Infrastructure/Data/GrimoireConnectionAdmissionGate.cs",
     "src/RetroDownfall.Arcanum.Infrastructure/Data/GrimoireConnectionAdmissionEpoch.cs"

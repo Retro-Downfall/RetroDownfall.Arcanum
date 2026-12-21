@@ -21,9 +21,12 @@ public sealed class InternalsVisibleToInventoryTests
     // API composition alone issues and renews authenticated Long Rest live capabilities.
     // Infrastructure's dormant Signet authority constructs host-only Guild capabilities and uses
     // Core's grant intersection after admitted storage and live policy checks.
+    // The standalone Metamagic verifier replays candidate manifests with Core's production
+    // graph compiler so its revision and patch digests match the ones the Wizard admits.
     [InlineData(
         "src/RetroDownfall.Arcanum.Core/RetroDownfall.Arcanum.Core.csproj",
-        "RetroDownfall.Arcanum.Api,RetroDownfall.Arcanum.Covenant.Benchmarks,RetroDownfall.Arcanum.Infrastructure,RetroDownfall.Arcanum.Tests")]
+        "RetroDownfall.Arcanum.Api,RetroDownfall.Arcanum.Covenant.Benchmarks,RetroDownfall.Arcanum.Infrastructure,"
+        + "RetroDownfall.Arcanum.Metamagic,RetroDownfall.Arcanum.Tests")]
 
     // The prompt-cache benchmark seeds its controlled public-fixture availability from the
     // production CovenantRuntimeGenerationState.Initial projection.

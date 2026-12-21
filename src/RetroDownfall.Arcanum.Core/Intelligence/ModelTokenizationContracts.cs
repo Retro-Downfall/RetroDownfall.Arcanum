@@ -159,6 +159,10 @@ public sealed record ContextTokenBreakdown
 
     public required ResolvedModelTokenizationProfile Profile { get; init; }
 
+    /// <summary>Reason a chat request could not use a qualified local counter, when known.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FallbackReason { get; init; }
+
     public required IReadOnlyList<ContextTokenComponent> Components { get; init; }
 
     public IReadOnlyList<int> MessageTokenCounts { get; init; } = [];

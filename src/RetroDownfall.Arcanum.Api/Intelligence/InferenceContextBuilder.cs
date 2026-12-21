@@ -139,12 +139,13 @@ public sealed class InferenceContextBuilder(
         string newUserPrompt,
         bool preserveToolHistory = false,
         Guid? recoveryQuestionEntryId = null,
-        bool restoreNativeRecoveryQuestion = true)
+        bool restoreNativeRecoveryQuestion = true,
+        bool useOllamaHistoryRoles = false)
     {
 
         List<MeAiChatMessage> messages = HasStatelessMessages(request)
             ? MapStatelessMessagesToMeAi(request.StatelessMessages!)
-            : MapHistory(thread, newUserPrompt, null, preserveToolHistory, recoveryQuestionEntryId, restoreNativeRecoveryQuestion);
+            : MapHistory(thread, newUserPrompt, null, preserveToolHistory, recoveryQuestionEntryId, restoreNativeRecoveryQuestion, useOllamaHistoryRoles);
 
         AttachScryingFociToLastMessage(messages, request.ScryingFoci);
 
@@ -293,7 +294,8 @@ public sealed class InferenceContextBuilder(
             context.NewUserPrompt,
             context.PreserveToolHistory,
             context.RecoveryQuestionEntryId,
-            context.RestoreNativeRecoveryQuestion);
+            context.RestoreNativeRecoveryQuestion,
+            ProviderWorkClientIdentity.Lookup(lease.ChatClient)?.Ollama == true);
 
         string augmentedSystem = SystemPromptBuilder.Build(
             request,
@@ -367,7 +369,8 @@ public sealed class InferenceContextBuilder(
         DateTime? watermarkExclusive,
         bool preserveToolHistory,
         Guid? recoveryQuestionEntryId = null,
-        bool restoreNativeRecoveryQuestion = true)
+        bool restoreNativeRecoveryQuestion = true,
+        bool useOllamaHistoryRoles = false)
     {
         if (session is null) return [new MeAiChatMessage(ChatRole.User, newUserPrompt)];
 
@@ -401,9 +404,9 @@ public sealed class InferenceContextBuilder(
                 {
                     (MeAiChatMessage recoveryCall, MeAiChatMessage recoveryResult) = restoreNativeRecoveryQuestion
                         && TryMapRecoveryQuestion(entry, result) is { } native
-                        ? native : (MapHistoryEntry(entry), MapHistoryEntry(result));
+                        ? native : (MapHistoryEntry(entry, useOllamaHistoryRoles), MapHistoryEntry(result, useOllamaHistoryRoles));
 
-                    if (recoveryResult.Role == ChatRole.System)
+                    if (recoveryResult.Role != ChatRole.Tool)
                         TurnContextGuards.RegisterHistoricalToolExchange(recoveryCall, recoveryResult, canEvict: false);
 
                     TurnContextGuards.PreserveRecoveryQuestion(recoveryCall, recoveryResult);
@@ -419,9 +422,9 @@ public sealed class InferenceContextBuilder(
                 // the whole exchange, including the partner preceding a summary watermark.
                 if (!Included(entry) && !Included(result)) continue;
 
-                MeAiChatMessage callMessage = MapHistoryEntry(entry);
+                MeAiChatMessage callMessage = MapHistoryEntry(entry, useOllamaHistoryRoles);
 
-                MeAiChatMessage resultMessage = MapHistoryEntry(result);
+                MeAiChatMessage resultMessage = MapHistoryEntry(result, useOllamaHistoryRoles);
 
                 messages.Add(callMessage);
 
@@ -433,7 +436,7 @@ public sealed class InferenceContextBuilder(
             else if (Included(entry))
             {
                 // Malformed/orphaned entries and marker lookalikes remain ordinary text.
-                messages.Add(MapHistoryEntry(entry));
+                messages.Add(MapHistoryEntry(entry, useOllamaHistoryRoles));
             }
         }
 
@@ -498,11 +501,13 @@ public sealed class InferenceContextBuilder(
         return (callMessage, resultMessage);
     }
 
-    private static MeAiChatMessage MapHistoryEntry(Entry entry) => new(entry.Role switch
+    // Stored system entries are historical text on Ollama. Its templates can reserve
+    // the system role for the leading instructions, so keep history in place as assistant text.
+    private static MeAiChatMessage MapHistoryEntry(Entry entry, bool useOllamaHistoryRoles) => new(entry.Role switch
     {
         MessageRole.User => ChatRole.User,
         MessageRole.Assistant => ChatRole.Assistant,
-        MessageRole.System => ChatRole.System,
+        MessageRole.System => useOllamaHistoryRoles ? ChatRole.Assistant : ChatRole.System,
         _ => ChatRole.User,
     }, entry.Content);
 
@@ -525,8 +530,9 @@ public sealed class InferenceContextBuilder(
         string newUserPrompt,
         bool preserveToolHistory,
         Guid? recoveryQuestionEntryId,
-        bool restoreNativeRecoveryQuestion) =>
-        MapHistory(session, newUserPrompt, watermarkExclusive, preserveToolHistory, recoveryQuestionEntryId, restoreNativeRecoveryQuestion);
+        bool restoreNativeRecoveryQuestion,
+        bool useOllamaHistoryRoles) =>
+        MapHistory(session, newUserPrompt, watermarkExclusive, preserveToolHistory, recoveryQuestionEntryId, restoreNativeRecoveryQuestion, useOllamaHistoryRoles);
 
     /// <summary>
     /// Maps stateless <see cref="CoreChatMessage"/> transcripts to <c>Microsoft.Extensions.AI</c>

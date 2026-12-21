@@ -9,13 +9,13 @@ TEST_PROJECT="$REPO_ROOT/tests/RetroDownfall.Arcanum.Tests/RetroDownfall.Arcanum
 CONFIGURATION=Release
 EXECUTABLE=""
 IMAGE=""
-MODEL="gemma4:e4b"
+MODEL=""
 TEXT_MODEL=""
 VISION_MODEL=""
 ENDPOINT="http://127.0.0.1:11434/v1/"
 PERPLEXITY=0
 PDF=0
-PDF_EMBEDDING_MODEL="qwen3-embedding:8b"
+PDF_EMBEDDING_MODEL="${ARCANUM_OLLAMA_QUALIFICATION_PDF_EMBEDDING_MODEL:-}"
 PDF_EMBEDDING_WINDOW=40960
 PDF_EMBEDDING_DIMENSIONS=4096
 HANG_TIMEOUT=30m
@@ -29,12 +29,13 @@ Usage: verify-local-ollama-aot.sh --executable <published-apphost> --image <png>
 Local qualification options:
   --executable <path>    Existing Native AOT Arcanum apphost. This wrapper never publishes it.
   --image <path>         The qualified stop-sign PNG (exact SHA-256 is checked).
-  --model <tag>          Fallback installed model for both roles (default: gemma4:e4b).
-  --text-model <tag>     Override only the text/search/recall role, regardless of argument order.
-  --vision-model <tag>   Override only the image-turn role, regardless of argument order.
+  --model <tag>          Select an installed model for both roles. Role flags take precedence.
+  --text-model <tag>     Text/search/recall model. Without either flag set ARCANUM_OLLAMA_QUALIFICATION_MODEL.
+  --vision-model <tag>   Image model. Defaults to --model, then ARCANUM_OLLAMA_QUALIFICATION_VISION_MODEL,
+                         then the selected text model.
   --endpoint <uri>       Literal-loopback Ollama /v1 endpoint (default: http://127.0.0.1:11434/v1/).
   --pdf                 Also require PDF upload, arithmetic, pin recall and durable indexing.
-  --pdf-embedding-model <tag> Embedding dependency model (default: qwen3-embedding:8b).
+  --pdf-embedding-model <tag> Required for --pdf unless ARCANUM_OLLAMA_QUALIFICATION_PDF_EMBEDDING_MODEL is set.
   --pdf-embedding-window <n> Verified embedding context window (default: 40960).
   --pdf-embedding-dimensions <n> Verified vector width (default: 4096).
   --perplexity          Also require a live Perplexity search and parsed citation recall (paid network).
@@ -128,7 +129,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ ! "$PDF_EMBEDDING_MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ \
+if [[ "$PDF" -eq 1 && ! "$PDF_EMBEDDING_MODEL" =~ [^[:space:]] ]]; then
+  echo "error: --pdf requires --pdf-embedding-model or ARCANUM_OLLAMA_QUALIFICATION_PDF_EMBEDDING_MODEL" >&2
+  exit 2
+fi
+
+if [[ ( -n "$PDF_EMBEDDING_MODEL" && ! "$PDF_EMBEDDING_MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ) \
   || ! "$PDF_EMBEDDING_WINDOW" =~ ^[1-9][0-9]{0,6}$ \
   || ! "$PDF_EMBEDDING_DIMENSIONS" =~ ^[1-9][0-9]{0,3}$ ]]; then
   echo "error: invalid PDF embedding model/window/dimensions" >&2
@@ -139,8 +145,8 @@ if (( PDF_EMBEDDING_WINDOW < 1024 || PDF_EMBEDDING_DIMENSIONS < 64 || PDF_EMBEDD
   exit 2
 fi
 
-TEXT_MODEL="${TEXT_MODEL:-$MODEL}"
-VISION_MODEL="${VISION_MODEL:-$MODEL}"
+TEXT_MODEL="${TEXT_MODEL:-${MODEL:-${ARCANUM_OLLAMA_QUALIFICATION_MODEL:-}}}"
+VISION_MODEL="${VISION_MODEL:-${MODEL:-${ARCANUM_OLLAMA_QUALIFICATION_VISION_MODEL:-$TEXT_MODEL}}}"
 
 if [[ "${GITHUB_ACTIONS:-}" =~ ^([Tt][Rr][Uu][Ee]|1)$ ]]; then
   echo "error: real-model qualification is local-only and cannot run in GitHub Actions" >&2
@@ -171,6 +177,11 @@ fi
 
 if [[ -z "$IMAGE" ]]; then
   echo "error: --image is required" >&2
+  exit 2
+fi
+
+if [[ ! "$TEXT_MODEL" =~ [^[:space:]] || ! "$VISION_MODEL" =~ [^[:space:]] ]]; then
+  echo "error: select --model, --text-model or ARCANUM_OLLAMA_QUALIFICATION_MODEL and a nonblank vision role" >&2
   exit 2
 fi
 

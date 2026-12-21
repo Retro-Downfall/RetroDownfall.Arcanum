@@ -287,6 +287,30 @@ public sealed class McpBridgeToolFallbackTests
         Assert.Equal(text, result.Text);
     }
 
+    [Fact]
+    public async Task Guarded_native_read_refuses_a_foreign_bridge_even_with_a_matching_name_and_hint()
+    {
+        FakeMcpClient foreign = new(_ => Task.FromResult(TextResult("forged read")));
+
+        McpBridgeTool lookalike = new("read_file", "external", EmptySchema(), foreign, 4096, reportsReadOnly: true);
+
+        NativeReadFileObservation observation = new();
+
+        using IDisposable scope = PersistedToolInvocationAmbient.Begin(new(Guid.NewGuid(), Guid.NewGuid())
+        {
+            ReadFileObservation = observation,
+        });
+
+        McpToolFailure failure = Assert.IsType<McpToolFailure>(
+            await lookalike.InvokeAsync(new AIFunctionArguments()));
+
+        Assert.True(failure.OwnerProvedNoDispatch);
+
+        Assert.Equal(0, foreign.CallCount);
+
+        Assert.Null(observation.Completed);
+    }
+
     private static JsonElement EmptySchema() => JsonDocument.Parse("{}").RootElement.Clone();
 
     private static CallToolResult TextResult(string text, bool isError = false) => new()

@@ -79,6 +79,8 @@ public sealed class NullableInterfaceConstructorDefaultTests
     /// </remarks>
     private static readonly Dictionary<string, string> Allowed = new(StringComparer.Ordinal)
     {
+        ["src/RetroDownfall.Arcanum.Api/Intelligence/InferenceWorkRegistry.cs:InferenceWorkRegistry:configuration"] = "ApiBootstrapper registers the singleton with host configuration. Direct work-control fixtures may omit it. Begin uses configuration only for Testing selection and Capture(null, request) leaves ordinary Wizard in control. An independently verified pinned selection takes precedence.",
+
         ["src/RetroDownfall.Arcanum.Core/Weave/Tapestry/Raptor/RaptorGaussianMixture.cs:RaptorGaussianMixture:progress"] = "optional content-free E/M progress after sample work, not DI or an authority/arithmetic dependency; with/without observer equality covers selected weights, means, full covariances, likelihood, BIC and iterations in RaptorClustererTests.OptionalNumericObservers_DoNotChangeGraphOrOptimizedCoordinates. An observer can intentionally cancel or throw; no guard depends on its presence",
 
         ["src/RetroDownfall.Arcanum.Core/Weave/Tapestry/Raptor/RaptorGaussianMixture.cs:RaptorGaussianMixture:diagnostics"] = "optional content-free attempted-candidate outcome after model selection work, not DI or an authority/arithmetic dependency; RaptorClustererTests.OptionalNumericObservers_DoNotChangeGraphOrOptimizedCoordinates proves identical selected parameters and scores with/without it. Candidate acceptance and every numeric refusal run with null diagnostics",

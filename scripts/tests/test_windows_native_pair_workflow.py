@@ -40,14 +40,14 @@ class WindowsNativePairWorkflowTests(unittest.TestCase):
         self.assertIn("if: inputs.baseline-sha != ''", pair)
         self.assertIn("uses: ./.github/workflows/qualify-windows-native-pair.yml", pair)
         self.assertIn("baseline-sha: ${{ inputs.baseline-sha }}", pair)
-        self.assertIn("sdk-version: ${{ inputs.sdk-version || '10.0.403' }}", pair)
+        self.assertIn("sdk-version: ${{ inputs.sdk-version || '11.0.101' }}", pair)
         self.assertIn("rid: both", pair)
         for name in ("sdk", "native-sqlcipher-asset", "package"):
             self.assertIn("if: inputs.baseline-sha == ''", job(name))
 
     def test_exact_sdk_is_shared_by_setup_and_qualification(self):
         self.assertIn("sdk-version:", self.source)
-        self.assertIn('default: "10.0.403"', self.source)
+        self.assertIn('default: "11.0.101"', self.source)
         self.assertIn("uses: ./.github/actions/setup-dotnet", self.source)
         self.assertIn("sdk-version: ${{ inputs.sdk-version }}", self.source)
         self.assertIn("SDK_VERSION: ${{ inputs.sdk-version }}", self.source)

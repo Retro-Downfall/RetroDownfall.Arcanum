@@ -23,7 +23,7 @@ public sealed class InferenceWorkInputSchemaTests
 
         var upgraded = await GrimoireSchemaTestInstaller.InstallAndDrainCoreAsync(connection, 64, default);
 
-        Assert.Equal(44, upgraded.Core.SchemaVersion);
+        Assert.Equal(45, upgraded.Core.SchemaVersion);
 
         await using SqliteCommand command = connection.CreateCommand();
 

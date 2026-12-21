@@ -10212,6 +10212,169 @@
       ]
     },
     {
+      "path": "metamagic",
+      "name": "metamagic",
+      "description": "Inspect or select a qualified Wizard execution graph.",
+      "runnable": false,
+      "aliases": [],
+      "arguments": [],
+      "options": [],
+      "examples": [],
+      "commands": [
+        {
+          "path": "metamagic status",
+          "name": "status",
+          "description": "Inspect the effective revision and generation.",
+          "runnable": true,
+          "aliases": [],
+          "arguments": [],
+          "options": [],
+          "examples": [
+            "arcanum metamagic status --json"
+          ],
+          "commands": []
+        },
+        {
+          "path": "metamagic activate",
+          "name": "activate",
+          "description": "Select an exact qualified revision for new work.",
+          "runnable": true,
+          "aliases": [],
+          "arguments": [],
+          "options": [
+            {
+              "name": "--expected-generation",
+              "aliases": [],
+              "description": "Generation reported by status.",
+              "recursive": false,
+              "takesValue": true,
+              "repeatable": false,
+              "values": []
+            },
+            {
+              "name": "--command-id",
+              "aliases": [],
+              "description": "Unique command ID. Reuse only for an exact retry.",
+              "recursive": false,
+              "takesValue": true,
+              "repeatable": false,
+              "values": []
+            },
+            {
+              "name": "--qualification",
+              "aliases": [],
+              "description": "Qualification ID reported by status.",
+              "recursive": false,
+              "takesValue": true,
+              "repeatable": false,
+              "values": []
+            }
+          ],
+          "examples": [],
+          "commands": []
+        },
+        {
+          "path": "metamagic rollback",
+          "name": "rollback",
+          "description": "Return new work to the previous eligible revision.",
+          "runnable": true,
+          "aliases": [],
+          "arguments": [],
+          "options": [
+            {
+              "name": "--expected-generation",
+              "aliases": [],
+              "description": "Generation reported by status.",
+              "recursive": false,
+              "takesValue": true,
+              "repeatable": false,
+              "values": []
+            },
+            {
+              "name": "--command-id",
+              "aliases": [],
+              "description": "Unique command ID. Reuse only for an exact retry.",
+              "recursive": false,
+              "takesValue": true,
+              "repeatable": false,
+              "values": []
+            }
+          ],
+          "examples": [],
+          "commands": []
+        },
+        {
+          "path": "metamagic ordinary",
+          "name": "ordinary",
+          "description": "Select ordinary Wizard for new work.",
+          "runnable": true,
+          "aliases": [],
+          "arguments": [],
+          "options": [
+            {
+              "name": "--expected-generation",
+              "aliases": [],
+              "description": "Generation reported by status.",
+              "recursive": false,
+              "takesValue": true,
+              "repeatable": false,
+              "values": []
+            },
+            {
+              "name": "--command-id",
+              "aliases": [],
+              "description": "Unique command ID. Reuse only for an exact retry.",
+              "recursive": false,
+              "takesValue": true,
+              "repeatable": false,
+              "values": []
+            }
+          ],
+          "examples": [],
+          "commands": []
+        },
+        {
+          "path": "metamagic revoke",
+          "name": "revoke",
+          "description": "Revoke a qualification and erase its evidence.",
+          "runnable": true,
+          "aliases": [],
+          "arguments": [],
+          "options": [
+            {
+              "name": "--expected-generation",
+              "aliases": [],
+              "description": "Generation reported by status.",
+              "recursive": false,
+              "takesValue": true,
+              "repeatable": false,
+              "values": []
+            },
+            {
+              "name": "--command-id",
+              "aliases": [],
+              "description": "Unique command ID. Reuse only for an exact retry.",
+              "recursive": false,
+              "takesValue": true,
+              "repeatable": false,
+              "values": []
+            },
+            {
+              "name": "--qualification",
+              "aliases": [],
+              "description": "Qualification ID reported by status.",
+              "recursive": false,
+              "takesValue": true,
+              "repeatable": false,
+              "values": []
+            }
+          ],
+          "examples": [],
+          "commands": []
+        }
+      ]
+    },
+    {
       "path": "backup",
       "name": "backup",
       "description": "Create and validate encrypted, portable Arcanum backups.",

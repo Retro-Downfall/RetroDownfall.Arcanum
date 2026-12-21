@@ -3,7 +3,7 @@
   "upstream_commit": "297acf930fb0f5c07fd4e51d78e521b4ad2e5d1f",
   "package_id": "Microsoft.Data.Sqlite.Core",
   "package_version": "11.0.0",
-  "target_framework": "net10.0",
+  "target_framework": "net11.0",
   "source_variant": "exact upstream11 inputs with the sole reviewed null-origin guard",
   "self_built": true,
   "public_signed_not_microsoft_signed": true,

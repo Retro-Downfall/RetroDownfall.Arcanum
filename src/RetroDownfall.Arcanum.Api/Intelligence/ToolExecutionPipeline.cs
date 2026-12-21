@@ -158,6 +158,10 @@ public sealed class ToolExecutionPipeline(
 
         public bool ProtectedContent { get; set; }
 
+        internal NativeCheckObservation? CheckObservation { get; set; }
+
+        internal NativeReadFileObservation? ReadObservation { get; set; }
+
         public bool SanctumEnabled { get; init; }
 
         public SanctumMode SanctumMode { get; init; }
@@ -199,6 +203,8 @@ public sealed class ToolExecutionPipeline(
         internal bool? CompletedWorkspaceCheckPassed { get; init; }
     }
 
+    internal sealed record ConfirmedNativeRead(Guid ReceiptId, NativeReadFileEvidence Evidence);
+
     public sealed record ProcessedToolCall(
         string CallId,
         string ToolName,
@@ -212,6 +218,13 @@ public sealed class ToolExecutionPipeline(
         AttachmentRefreshEvent? AttachmentRefresh = null)
     {
         internal string? ModelResultText { get; init; }
+
+        internal NativeCheckEvidence? NativeCheck { get; init; }
+
+        internal ConfirmedNativeRead? NativeRead { get; init; }
+
+        // Ordinary reads also settle a receipt, even when no range observation was requested.
+        internal bool ConfirmedReadFile { get; init; }
 
         internal bool CanReadWorkspaceCheckOutput { get; init; }
 
@@ -441,6 +454,8 @@ public sealed class ToolExecutionPipeline(
         int toolRoundOrdinal = 0,
         int callOrdinal = 0)
     {
+        NativeReadFileObservation? readObservation = turnContext.ReadObservation;
+
         string argsSnapshot =
             argumentsSnapshot ?? SerializeToolArgumentsForGrimoire(fcc);
 
@@ -574,6 +589,57 @@ public sealed class ToolExecutionPipeline(
                     boundSessionId,
                     boundAssistantEntryId)
                 : null;
+
+        if (readObservation is not null && persistedToolContext is not null
+            && registeredFunction is McpBridgeTool { OwnsNativeReadFile: true } && recovery is not null)
+        {
+            persistedToolContext = persistedToolContext with { ReadFileObservation = readObservation };
+        }
+        else if (readObservation?.ExpectedInput is not null)
+        {
+            await RecordUngatedWardResolutionAsync(
+                    toolName, argsSnapshot, metricToolName, wardEvents, cancellationToken, liveWardEmit)
+                .ConfigureAwait(false);
+
+            RecordToolInvocationMetric(metricToolName, "denied");
+
+            return new ProcessedToolCall(
+                callId, toolName, argsSnapshot, "The deferred read lost its native invocation binding.",
+                BufferedWardEventsOrEmpty(wardEvents), Denied: true)
+            {
+                FailureEvidence = new(TurnFailurePhase.ToolPrecondition, TurnEffectState.NotDispatched,
+                    TurnRecoveryAction.InspectWorkspace),
+            };
+        }
+        else
+        {
+            readObservation = null;
+        }
+
+        NativeCheckObservation? check = turnContext.CheckObservation;
+
+        if (check is not null)
+        {
+            if (persistedToolContext is null || recovery is null || !_liveSettings.CurrentValue.Features.WorkspaceChecks
+                || registeredFunction is not McpBridgeTool { OwnsWorkspaceCheckResult: true })
+            {
+                await RecordUngatedWardResolutionAsync(
+                    toolName, argsSnapshot, metricToolName, wardEvents, cancellationToken, liveWardEmit).ConfigureAwait(false);
+
+                RecordToolInvocationMetric(metricToolName, "denied");
+
+                return new ProcessedToolCall(callId, toolName, argsSnapshot,
+                    "The deferred check lost its native invocation binding.", BufferedWardEventsOrEmpty(wardEvents), Denied: true)
+                {
+                    FailureEvidence = new(TurnFailurePhase.ToolPrecondition, TurnEffectState.NotDispatched,
+                        TurnRecoveryAction.InspectWorkspace),
+                };
+            }
+
+            check.Receipt = recovery.ReceiptId;
+
+            persistedToolContext = persistedToolContext with { CheckObservation = check };
+        }
 
         using IDisposable? persistedToolScope =
             persistedToolContext is null
@@ -856,6 +922,21 @@ public sealed class ToolExecutionPipeline(
             receiptHandled |= await recovery.RecordResultAsync(reference, receiptHandled, CancellationToken.None).ConfigureAwait(false);
         }
 
+        // A proven pre-read refusal releases its dispatch before this check. After a real
+        // handoff, a tool error alone cannot settle the invocation or advance the graph.
+        if ((readObservation is not null || check is not null) && recovery is { AdmittedForDispatch: true, ResultConfirmed: false })
+        {
+            return new ProcessedToolCall(
+                callId, toolName, argsSnapshot, "The native action receipt requires reconciliation.",
+                wardedExecution.WardEvents, Failed: true, ReceiptHandled: true)
+            {
+                FailureEvidence = new(TurnFailurePhase.ToolExecution, TurnEffectState.Unknown, TurnRecoveryAction.ReconcileTool)
+                {
+                    InvocationId = recovery.ReceiptId,
+                },
+            };
+        }
+
         // Fresh owner metadata ties the retained artifact to this check. A replay keeps its saved console.
         TurnFailureOutput? readableCheckOutput = recovery is not { ReusedReceipt: true }
             && registeredFunction is McpBridgeTool { OwnsWorkspaceCheckResult: true } owner
@@ -870,6 +951,11 @@ public sealed class ToolExecutionPipeline(
                 ? output
                 : null;
 
+        bool confirmedReadFile = recovery is { ResultConfirmed: true, ReusedReceipt: false }
+            && wardedExecution.FailureEvidence is null && executedSuccessfully
+            && !turnContext.ProtectedContent && wardedExecution.Sensitivity is null
+            && registeredFunction is McpBridgeTool { OwnsNativeReadFile: true };
+
         return new ProcessedToolCall(
             callId,
             toolName,
@@ -882,6 +968,14 @@ public sealed class ToolExecutionPipeline(
             wardedExecution.Denied,
             attachmentRefresh)
         {
+            NativeCheck = recovery is not null && executedSuccessfully
+                && !turnContext.ProtectedContent && wardedExecution.Sensitivity is null
+                    ? check?.Confirm(recovery.ReceiptId, recovery.ResultConfirmed, recovery.ReusedReceipt)
+                    : null,
+            ConfirmedReadFile = confirmedReadFile,
+            NativeRead = confirmedReadFile && readObservation?.Completed is { } read
+                ? new(recovery!.ReceiptId, read)
+                : null,
             CanReadWorkspaceCheckOutput = readableCheckOutput is not null,
             CompletedReadOnlyMcpCall = executedSuccessfully && !turnContext.ProtectedContent
                 && wardedExecution.Sensitivity is null && registeredFunction is McpBridgeTool { ReportsReadOnly: true },

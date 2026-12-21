@@ -440,6 +440,18 @@ public sealed class ContextMaterializationLedger
                 && IsExplicitWorkspaceSource(entry.Identity.SourceId));
     }
 
+    // Retrieval order is already ranked. Selection is distinct from pressure eviction.
+    internal bool CompactOptionalWorkspace()
+    {
+        static bool Optional(ContextMaterializationEntry entry) =>
+            entry.SourceKind == ContextMaterializationSourceKind.WorkspaceRag
+            && entry.Origin == ContextMaterializationOrigin.Semantic;
+
+        var best = _entries.Find(Optional);
+
+        return best is not null && _entries.RemoveAll(entry => !ReferenceEquals(entry, best) && Optional(entry)) > 0;
+    }
+
     public ContextMaterializationEntry? DropLowestPrioritySemantic()
     {
         int index = -1;

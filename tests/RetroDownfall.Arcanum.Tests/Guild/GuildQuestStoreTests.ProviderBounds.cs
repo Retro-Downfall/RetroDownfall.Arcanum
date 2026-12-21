@@ -35,6 +35,18 @@ public sealed partial class GuildQuestStoreTests
             new(ChatRole.Assistant, [new FunctionCallContent("call-1", "delegate_task", new Dictionary<string, object?> { ["prompt"] = "child" })]),
             new(ChatRole.Tool, [new FunctionResultContent("call-1", "child result")])];
 
+        GuildProviderPayload payload = new(messages, [function]);
+
+        AIFunctionDeclaration declaration = Assert.Single(payload.CreateFunctions());
+
+        Assert.IsNotAssignableFrom<AIFunction>(declaration);
+
+        Assert.Equal(function.Name, declaration.Name);
+
+        Assert.Equal(function.Description, declaration.Description);
+
+        Assert.True(JsonElement.DeepEquals(function.JsonSchema, declaration.JsonSchema));
+
         var prepared = GuildProviderWirePolicy.Prepare(lease.ChatClient, "qualified", model, messages, [function], 30);
 
         Assert.NotNull(prepared);
@@ -45,7 +57,7 @@ public sealed partial class GuildQuestStoreTests
 
         ChatOptions options = new()
         {
-            ModelId = model, MaxOutputTokens = 30, Tools = [function], ToolMode = ChatToolMode.Auto, AllowMultipleToolCalls = false,
+            ModelId = model, MaxOutputTokens = 30, Tools = [declaration], ToolMode = ChatToolMode.Auto, AllowMultipleToolCalls = false,
         };
 
         try

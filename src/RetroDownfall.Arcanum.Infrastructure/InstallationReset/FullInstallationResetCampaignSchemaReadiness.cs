@@ -35,8 +35,14 @@ internal sealed class FullInstallationResetCampaignSchemaReadiness
         "idx_inference_work_inboxes_session",
     ];
 
+    private static readonly Lazy<GrimoireSchemaObject[]> Core44Objects = new(() =>
+        [.. GrimoireSchemaCatalog.CoreObjects.Where(static item => item.Name != "metamagic_records")]);
+
+    private static readonly Lazy<GrimoireSchemaManifest> Core44ResetManifest = new(() =>
+        BuildLegacyResetManifest(44, GrimoireSchemaVersionChains.Core44SourceFingerprint, Core44Objects.Value));
+
     private static readonly Lazy<GrimoireSchemaObject[]> Core43Objects = new(() =>
-        [.. GrimoireSchemaCatalog.CoreObjects.Where(
+        [.. Core44Objects.Value.Where(
             static definition => !Core44InboxObjects.Contains(definition.Name, StringComparer.Ordinal))]);
 
     private static readonly Lazy<GrimoireSchemaManifest> Core43ResetManifest = new(() =>
@@ -98,8 +104,18 @@ internal sealed class FullInstallationResetCampaignSchemaReadiness
 
             if (IsProven(inspection)) return Result.Success();
 
-            if (authenticatedResumeHasRecordedMarkerAbsence is not bool hasRecordedMarkerAbsence
-                || !await Core44InboxObjectsAreAbsentAsync(liveCoreConnection, cancellationToken).ConfigureAwait(false))
+            if (authenticatedResumeHasRecordedMarkerAbsence is not bool hasRecordedMarkerAbsence) return Unready();
+
+            await using var added = liveCoreConnection.CreateCommand();
+
+            added.CommandText = "SELECT count(*) FROM sqlite_schema WHERE name = 'metamagic_records' COLLATE NOCASE";
+
+            if ((long)(await added.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))! != 0) return Unready();
+
+            if (IsProven(await _inspector.InspectAsync(liveCoreConnection, null,
+                    Core44ResetManifest.Value, cancellationToken).ConfigureAwait(false))) return Result.Success();
+
+            if (!await Core44InboxObjectsAreAbsentAsync(liveCoreConnection, cancellationToken).ConfigureAwait(false))
             {
                 return Unready();
             }

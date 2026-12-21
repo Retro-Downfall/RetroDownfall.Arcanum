@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 using RetroDownfall.Arcanum.Core.Intelligence;
@@ -14,7 +16,10 @@ internal sealed record WorkspaceCheckTrxParseResult(
     int FailedTestCount,
     int SkippedTestCount,
     bool ParsedAny,
-    bool Truncated);
+    bool Truncated)
+{
+    internal string? SingleResult { get; init; }
+}
 
 internal sealed record WorkspaceCheckTrxSource(
     string ControlRoot,
@@ -145,7 +150,8 @@ internal static class WorkspaceCheckTrxParser
     internal static WorkspaceCheckTrxParseResult Parse(
         WorkspaceCheckTrxSource source,
         int maxDiagnostics,
-        long maxBytes)
+        long maxBytes,
+        bool captureIdentity = false)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentOutOfRangeException.ThrowIfLessThan(
@@ -175,6 +181,8 @@ internal static class WorkspaceCheckTrxParser
         long fallbackSkippedTests = 0;
         int totalDiagnostics = 0;
         bool parsedAny = false;
+
+        string? singleResult = null;
         List<WorkspaceCheckToolResultItem> diagnostics = [];
         HashSet<string> seenDiagnostics =
             new(StringComparer.Ordinal);
@@ -310,6 +318,25 @@ internal static class WorkspaceCheckTrxParser
                     }
                 }
 
+                // VSTest can report explicit NotExecuted results while leaving the
+                // summary skip counter at zero. Reconcile only a complete partition.
+                if (validCounters && skipped == 0 && resultSkipped > 0
+                    && total == results.Length && passed == resultPassed && failed == resultFailed
+                    && TryReadCount(counters!, "executed", out int executed) && executed == total - resultSkipped)
+                {
+                    skipped = resultSkipped;
+                }
+
+                if (captureIdentity && results.Length == 1 && validCounters && total == 1
+                    && resultPassed == passed && resultFailed == failed && resultSkipped == skipped)
+                {
+                    string name = ReadAttribute(results[0], "testName");
+
+                    string outcome = ReadAttribute(results[0], "outcome");
+
+                    singleResult = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{name}|{outcome}")));
+                }
+
                 fallbackTotalTests += results.Length;
                 fallbackPassedTests += resultPassed;
                 fallbackFailedTests += resultFailed;
@@ -432,7 +459,10 @@ internal static class WorkspaceCheckTrxParser
             skippedTests,
             parsedAny,
             truncated
-            || totalDiagnostics > diagnostics.Count);
+            || totalDiagnostics > diagnostics.Count)
+        {
+            SingleResult = fallbackTotalTests == 1 ? singleResult : null,
+        };
     }
 
     private static IEnumerable<string> EnumerateTrxFiles(

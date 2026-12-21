@@ -153,14 +153,15 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                 platform,
                 _settings.Enabled,
                 pinnedExecutableValid: true,
-                mandatoryJailAvailable: jailAvailable);
+                mandatoryJailAvailable: jailAvailable,
+                windowsFixture: OperatingSystem.IsWindows() && WorkspaceCheckWindows.Eligible(workspaceRoot));
 
         if (!platformStatus.IsEligible)
         {
             return platformStatus;
         }
 
-        if (HasEligibleOperatorCheck(_profiles, workspaceRoot))
+        if (!OperatingSystem.IsWindows() && HasEligibleOperatorCheck(_profiles, workspaceRoot))
         {
             return platformStatus;
         }
@@ -179,7 +180,8 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                 platform,
                 _settings.Enabled,
                 executable.Success,
-                jailAvailable);
+                jailAvailable,
+                windowsFixture: OperatingSystem.IsWindows() && WorkspaceCheckWindows.Eligible(workspaceRoot));
 
         if (!baseline.IsEligible || executable.Snapshot is null)
         {
@@ -196,6 +198,7 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
             executable.Snapshot);
 
         return sdk.Success
+            && (!OperatingSystem.IsWindows() || sdk.Snapshot?.MajorVersion == 11)
             && WorkspaceCheckLaunchChainPolicy.Capture() is not null
             ? baseline
             : baseline with
@@ -211,6 +214,7 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         WorkspaceProcessBoundary.RequiresContainment
         ? _settings.Enabled && HasCurrentConfiguration() && WorkspaceCheckAppleContainerRunner.IsAvailable()
             && WorkspaceCheckPortableToolchain.Resolve(workspaceRoot, _settings).Success
+        : OperatingSystem.IsWindows() ? GetStatus(workspaceRoot).IsEligible
         : OperatingSystem.IsMacOS()
         && _settings.Enabled
         && HasCurrentConfiguration()
@@ -229,8 +233,12 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        NativeCheckObservation? check = PersistedToolInvocationAmbient.Current?.CheckObservation;
+
         if (!WorkspaceProcessBoundary.TryBeginOpaqueEffect(out WorkspaceMutationFence.OpaqueEffect? effect))
         {
+            if (check is not null) return ChangedInputs(request.ProfileId);
+
             return await RunPortableAsync(request, cancellationToken).ConfigureAwait(false);
         }
 
@@ -248,7 +256,9 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         bool jailAvailable = _settings.Enabled && _mandatoryJailAvailability();
 
         WorkspaceCheckExecutionStatus status = WorkspaceCheckExecutionPolicy.Resolve(
-            platform, _settings.Enabled, pinnedExecutableValid: true, mandatoryJailAvailable: jailAvailable);
+            platform, _settings.Enabled, pinnedExecutableValid: true, mandatoryJailAvailable: jailAvailable,
+            windowsFixture: OperatingSystem.IsWindows() && check is not null && check.Receipt != Guid.Empty
+                && WorkspaceCheckWindows.Eligible(request.WorkspaceRoot));
 
         if (!status.IsEligible)
         {
@@ -261,7 +271,7 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
 
         _logger?.LogWarning(
             "{WorkspaceCheckRisk}",
-            WorkspaceCheckExecutionPolicy.ExplicitRiskReason);
+            status.Reason);
 
         WorkspaceCheckProfileResolution profile = _profiles.Resolve(
             request.ProfileId,
@@ -278,6 +288,8 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
 
         if (profile.Profile.Operator is { } declaration)
         {
+            if (check is not null) return ChangedInputs(request.ProfileId);
+
             return await RunOperatorCheckAsync(request, declaration, cancellationToken).ConfigureAwait(false);
         }
 
@@ -311,6 +323,9 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
 
             workspaceTarget = target.TargetPath;
         }
+
+        if (check is not null && !check.Matches(request, profile.Profile, workspaceTarget))
+            return ChangedInputs(request.ProfileId);
 
         if (profile.Profile.Kind == WorkspaceCheckKind.Lint
             && string.IsNullOrWhiteSpace(workspaceTarget))
@@ -373,8 +388,8 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         }
 
         WorkspaceCheckPackageRootResolution packages =
-            WorkspaceCheckPackageRootPolicy.Resolve(
-                request.WorkspaceRoot);
+            WorkspaceCheckPackageRootPolicy.Resolve(request.WorkspaceRoot,
+                isolated: OperatingSystem.IsWindows());
 
         if (!packages.Success || packages.Snapshot is null)
         {
@@ -484,13 +499,17 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
             ChildProcessSandboxRequest sandbox =
                 ChildProcessSandboxRoots.ForWorkspaceCheck(
                     request.WorkspaceRoot,
+                    // AppContainers already read Program Files. Never grant permissions on the SDK.
+                    OperatingSystem.IsWindows() ? [packages.Snapshot.CanonicalPath] :
                     [
                         packages.Snapshot.CanonicalPath,
                         executable.Snapshot.DotNetRoot,
                         sdk.Snapshot.SdkPath,
                         sdk.Snapshot.RuntimePath,
                     ],
-                    directories.SandboxWritableRoots,
+                    OperatingSystem.IsWindows()
+                        ? [.. directories.SandboxWritableRoots, WorkspaceCheckArtifactsLayout.ProjectIntermediateRoot(directories.Artifacts, workspaceTarget!)]
+                        : directories.SandboxWritableRoots,
                     directories.Root);
 
             WorkspaceCheckExecutableRevalidation executableRevalidation =
@@ -539,6 +558,11 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
 
             preflightToken.ThrowIfCancellationRequested();
             cancellationToken.ThrowIfCancellationRequested();
+
+            NativeCheckBinding? binding = check is null ? null : new(
+                check.Source, seeded.InputManifest!.InputSetDigest, _settingsFingerprint, runLimits,
+                executable.Snapshot, sdk.Snapshot, packages.Snapshot, launchChain);
+
             CappedChildProcessRunResult run =
                 await CappedChildProcessRunner.RunAsync(
                     startInfo,
@@ -577,6 +601,14 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                             && WorkspaceCheckLaunchChainPolicy.Revalidate(
                                 launchChain);
 
+                        if (check is not null && (!identitiesValid || !restoreInputsNowValid
+                            || OperatingSystem.IsWindows() && !WorkspaceCheckWindows.Eligible(request.WorkspaceRoot)
+                            || !check.IsCurrent(request.WorkspaceRoot)
+                            || !check.Admit(binding!, HasCurrentConfiguration(), _mandatoryJailAvailability(), cancellationToken)))
+                        {
+                            return new(false, "The qualified build inputs or execution policy changed.", "check_inputs_changed");
+                        }
+
                         return new CappedChildProcessPreStartValidationResult(
                             identitiesValid
                             && restoreInputsNowValid,
@@ -610,7 +642,13 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                 request.WorkspaceRoot,
                 directories.TestResultsSource!,
                 run,
-                runLimits);
+                runLimits,
+                check);
+
+            if (check is not null && check.IsCurrent(request.WorkspaceRoot))
+            {
+                check.Complete(binding!, directories.RunId, run, result, check.TestIdentity);
+            }
 
             // A false Process.Start result is positive evidence. Exceptions from the start
             // boundary alone cannot establish the child's effects.
@@ -632,6 +670,9 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         }
     }
 
+    private static WorkspaceCheckToolResultEnvelope ChangedInputs(string profile) =>
+        Outcome("unavailable", "check_inputs_changed", "The native check requires the same sealed .NET 11 fixture.", profile);
+
     private WorkspaceCheckToolResultEnvelope BuildRunResult(
         string profileId,
         string sdkVersion,
@@ -639,7 +680,8 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         string workspaceRoot,
         WorkspaceCheckTrxSource? testResultsSource,
         CappedChildProcessRunResult run,
-        ResourceLimits runLimits)
+        ResourceLimits runLimits,
+        NativeCheckObservation? check = null)
     {
         WorkspaceCheckDiagnosticParseResult parsed =
             ParseDiagnostics(
@@ -647,7 +689,8 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                 run.Stdout.Text,
                 run.Stderr.Text,
                 workspaceRoot,
-                testResultsSource);
+                testResultsSource,
+                check);
 
         switch (run.Outcome)
         {
@@ -870,7 +913,8 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
         string standardOutput,
         string standardError,
         string workspaceRoot,
-        WorkspaceCheckTrxSource? testResultsSource)
+        WorkspaceCheckTrxSource? testResultsSource,
+        NativeCheckObservation? check)
     {
         int maxDiagnostics =
             ArcanumSettingClamps.WorkspaceCheckMaxDiagnostics(
@@ -896,7 +940,11 @@ internal sealed partial class WorkspaceCheckRuntime : IWorkspaceCheckRuntime
                 testResultsSource,
                 maxDiagnostics,
                 ArcanumSettingClamps.WorkspaceCheckMaxOutputBytes(
-                    _settings.MaxOutputBytes));
+                    _settings.MaxOutputBytes),
+                captureIdentity: check is not null);
+
+        if (check is not null && trx is { ParsedAny: true, Truncated: false, TotalTestCount: 1, SingleResult: { } digest })
+            check.TestIdentity = digest;
 
         if (!trx.ParsedAny)
         {
@@ -994,11 +1042,11 @@ internal sealed record WorkspaceCheckPackageRootRevalidation(
 internal static class WorkspaceCheckPackageRootPolicy
 {
     internal static WorkspaceCheckPackageRootResolution Resolve(
-        string workspaceRoot)
+        string workspaceRoot, bool isolated = false)
     {
         string userProfile = System.Environment.GetFolderPath(
             System.Environment.SpecialFolder.UserProfile);
-        string configured = Path.Combine(
+        string configured = isolated ? Path.Combine(Path.GetDirectoryName(workspaceRoot)!, "packages") : Path.Combine(
             userProfile,
             ".nuget",
             "packages");
@@ -1009,7 +1057,7 @@ internal static class WorkspaceCheckPackageRootPolicy
                 configured,
                 resolutionDepth: 0);
 
-            if (canonical is null)
+            if (canonical is null || isolated && !string.Equals(configured, canonical, StringComparison.OrdinalIgnoreCase))
             {
                 return Failure(
                     "restore_required",

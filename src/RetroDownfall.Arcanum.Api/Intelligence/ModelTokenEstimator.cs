@@ -109,7 +109,7 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
         ArgumentNullException.ThrowIfNull(request.Messages);
         ArgumentNullException.ThrowIfNull(request.Options);
 
-        ResolvedModelTokenizationProfile profile = ResolveChatProfile(request, out InferenceTextCounter tokenizer);
+        ResolvedModelTokenizationProfile profile = ResolveChatProfile(request, out InferenceTextCounter tokenizer, out string? fallbackReason);
         Dictionary<ContextTokenSource, MutableEstimate> estimates = [];
         List<int> messageTokenCounts = new(request.Messages.Count);
         int finalUserIndex = FindFinalUserIndex(request.Messages);
@@ -346,6 +346,7 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
             Provider = request.Provider.Name,
             Model = request.Model,
             Profile = profile,
+            FallbackReason = fallbackReason,
             Components = components,
             MessageTokenCounts = messageTokenCounts,
             ContextWindowLimit = ArcanumSettingClamps.ContextWindowLimit(request.Provider.ContextWindowLimit),
@@ -371,9 +372,15 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
 
     private ResolvedModelTokenizationProfile ResolveChatProfile(
         ModelTokenizationRequest request,
-        out InferenceTextCounter tokenizer) =>
+        out InferenceTextCounter tokenizer) => ResolveChatProfile(request, out tokenizer, out _);
+
+    private ResolvedModelTokenizationProfile ResolveChatProfile(
+        ModelTokenizationRequest request,
+        out InferenceTextCounter tokenizer,
+        out string? fallbackReason) =>
         ResolveChatProfile(request.Provider, request.Model, InstalledOllamaContextSupported(request),
-            out tokenizer, request.Messages);
+            out tokenizer, out fallbackReason, request.Messages,
+            ToolSchemasMayBeRewritten(request.Options));
 
     private ResolvedModelTokenizationProfile ResolveChatProfile(
         ProviderSettings provider,
@@ -381,12 +388,31 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
         bool allowInstalledOllama,
         out InferenceTextCounter tokenizer,
         IReadOnlyList<ChatMessage>? messages = null)
+        => ResolveChatProfile(provider, model, allowInstalledOllama, out tokenizer, out _, messages);
+
+    private ResolvedModelTokenizationProfile ResolveChatProfile(
+        ProviderSettings provider,
+        string model,
+        bool allowInstalledOllama,
+        out InferenceTextCounter tokenizer,
+        out string? fallbackReason,
+        IReadOnlyList<ChatMessage>? messages = null,
+        bool toolSchemasMayBeRewritten = false)
     {
         ArgumentNullException.ThrowIfNull(provider);
 
-        if (allowInstalledOllama && _tokenizerResolver.TryResolveInstalledOllama(provider, model) is { } installed
-            && (!UsesNativeToolFraming(installed.TokenizerId) || messages is null || NativeToolArgumentsSupported(messages)))
+        InferenceTextCounter? installed = allowInstalledOllama
+            ? _tokenizerResolver.TryResolveInstalledOllama(provider, model) : null;
+        // The OpenAI adapter may rewrite schema leaves and required fields for Boolean strict mode.
+        bool unsupportedRequest = installed is not null
+            && ((installed.TokenizerId is OllamaQwenTokenizer.OrnithGgufEncodingId or OllamaQwenTokenizer.Qwen4EncodingId
+                    && toolSchemasMayBeRewritten)
+                || (UsesNativeToolFraming(installed.TokenizerId)
+                    && messages is not null && !NativeToolArgumentsSupported(messages)));
+
+        if (installed is not null && !unsupportedRequest)
         {
+            fallbackReason = null;
             tokenizer = installed;
 
             bool nativeToolFraming = UsesNativeToolFraming(installed.TokenizerId);
@@ -396,10 +422,12 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
                 ProfileId = $"catalog:ollama:{model}:{installed.TokenizerId}",
                 Type = ModelTokenizationProfileType.CalibratedApproximation,
                 TokenizerId = installed.TokenizerId,
-                SafetyMarginPercent = installed.TokenizerId == OllamaQwenTokenizer.GgufEncodingId
+                SafetyMarginPercent = installed.TokenizerId is OllamaQwenTokenizer.GgufEncodingId or OllamaQwenTokenizer.OrnithGgufEncodingId
+                    or OllamaQwenTokenizer.Qwen4EncodingId
                     ? 25 : ArcanumRuntimeDefaults.Intelligence.EstimatedTokenSafetyMarginPercent,
                 PerMessageOverheadTokens = nativeToolFraming ? 16 : 10,
-                PerToolOverheadTokens = nativeToolFraming ? 48 : 32,
+                PerToolOverheadTokens = installed.TokenizerId == OllamaQwenTokenizer.OrnithGgufEncodingId
+                    ? 12 : nativeToolFraming ? 48 : 32,
                 ProviderFramingTokens = nativeToolFraming ? 192 : 96,
                 StopTokenOverheadTokens = nativeToolFraming ? 8 : 4,
                 UnknownImageReserveTokens = ResolveUnknownImageReserve(),
@@ -407,14 +435,22 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
             };
         }
 
-        return ResolveUsableProfile(ResolveBaseProfile(provider, model), out tokenizer);
+        ResolvedModelTokenizationProfile fallback = ResolveUsableProfile(ResolveBaseProfile(provider, model), out tokenizer);
+        fallbackReason = fallback.Type == ModelTokenizationProfileType.UnknownFallback
+            && !string.IsNullOrEmpty(provider.LocalRuntimeId)
+                ? !allowInstalledOllama || unsupportedRequest
+                    ? "ollamaUnsupportedRequest"
+                    : "ollamaQualificationUnavailable"
+                : null;
+        return fallback;
     }
 
     private static bool IsInstalledOllamaProfile(ResolvedModelTokenizationProfile profile) =>
         profile.TokenizerId == OllamaQwenTokenizer.EncodingId || UsesNativeToolFraming(profile.TokenizerId);
 
     private static bool UsesNativeToolFraming(string tokenizerId) =>
-        tokenizerId is OllamaQwenTokenizer.GgufEncodingId or OllamaQwenTokenizer.OrnithEncodingId;
+        tokenizerId is OllamaQwenTokenizer.GgufEncodingId or OllamaQwenTokenizer.OrnithEncodingId
+            or OllamaQwenTokenizer.OrnithGgufEncodingId or OllamaQwenTokenizer.Qwen4EncodingId;
 
     // The qualified native Ollama renderers use an outer tool_call/function block,
     // one parameter block per argument, and a tool_response block per tool result. The
@@ -430,7 +466,7 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
     {
         if (string.IsNullOrEmpty(request.Provider.LocalRuntimeId)
             || request.Options.RawRepresentationFactory is not null
-            || request.Options.Tools?.Any(static tool => tool is not AIFunction { JsonSchema.ValueKind: JsonValueKind.Object }) == true)
+            || request.Options.Tools?.Any(static tool => tool is not AIFunctionDeclaration { JsonSchema.ValueKind: JsonValueKind.Object }) == true)
         {
             return false;
         }
@@ -782,6 +818,13 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
         InferenceTextCounter tokenizer,
         ContextTokenSource? attributedSource = null)
     {
+        // The qualified Ollama native GGUF route forwards assistant text and tool calls to
+        // llama-server but omits the separate reasoning field when converting each message.
+        if (content is TextReasoningContent && profile.TokenizerId == OllamaQwenTokenizer.OrnithGgufEncodingId)
+        {
+            return;
+        }
+
         ContextTokenSource metadataSource = attributedSource ?? ResolveContentSource(content, currentPrompt);
 
         if (content.AdditionalProperties is { Count: > 0 } contentProperties)
@@ -842,19 +885,30 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
                 }
 
                 AddText(estimates, ContextTokenSource.Tools, functionCall.Name, profile, tokenizer);
-                AddText(
-                    estimates,
-                    ContextTokenSource.Tools,
-                    FormatValue(functionCall.Arguments),
-                    profile,
-                    tokenizer,
-                    forceEstimated: true);
+
+                bool ornithGguf = profile.TokenizerId == OllamaQwenTokenizer.OrnithGgufEncodingId;
+
+                if (ornithGguf)
+                {
+                    EstimateOrnithGgufToolArguments(estimates, functionCall.Arguments, profile, tokenizer);
+                }
+                else
+                {
+                    AddText(
+                        estimates,
+                        ContextTokenSource.Tools,
+                        FormatValue(functionCall.Arguments),
+                        profile,
+                        tokenizer,
+                        forceEstimated: true);
+                }
+
                 // The native renderer keeps transport correlation IDs outside the prompt.
                 int argumentCount = functionCall.Arguments?.Count ?? 0;
 
                 long framing = nativeCall
                     ? NativeToolCallFramingTokens + (long)NativeToolParameterFramingTokens * argumentCount
-                        + EstimateNativeToolArgumentEscaping(functionCall)
+                        + (ornithGguf ? 0 : EstimateNativeToolArgumentEscaping(functionCall))
                     : profile.PerToolOverheadTokens + (IsInstalledOllamaProfile(profile) ? 12L * argumentCount : 0L);
 
                 Add(
@@ -998,6 +1052,13 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
                 profile.PerToolOverheadTokens,
                 TokenEstimateClassification.Estimated,
                 profile.Confidence);
+            if (profile.TokenizerId == OllamaQwenTokenizer.OrnithGgufEncodingId && tool is AIFunctionDeclaration ornithTool)
+            {
+                AddText(estimates, ContextTokenSource.Tools, RenderOrnithGgufTool(ornithTool), profile, tokenizer);
+
+                continue;
+            }
+
             AddText(estimates, ContextTokenSource.Tools, tool.Name, profile, tokenizer);
             AddText(estimates, ContextTokenSource.Tools, tool.Description, profile, tokenizer);
             if (tool.AdditionalProperties is { Count: > 0 } toolProperties)
@@ -1011,7 +1072,7 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
                     forceEstimated: true);
             }
 
-            if (tool is AIFunction function)
+            if (tool is AIFunctionDeclaration function)
             {
                 AddText(
                     estimates,

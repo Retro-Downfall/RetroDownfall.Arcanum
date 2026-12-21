@@ -885,7 +885,7 @@ internal static class WorkspaceCheckSdkResolver
     {
         if (OperatingSystem.IsWindows())
         {
-            return false;
+            return WorkspaceCheckWindows.TrustedInstallation(path);
         }
 
         string? current = path;

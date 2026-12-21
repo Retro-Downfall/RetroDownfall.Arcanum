@@ -12,7 +12,7 @@ on:
         description: Exact stable SDK shared by both publishes on each native runner.
         required: true
         type: string
-        default: "10.0.403"
+        default: "11.0.101"
       rid:
         description: Native architecture to qualify; both runs exactly two jobs.
         required: true

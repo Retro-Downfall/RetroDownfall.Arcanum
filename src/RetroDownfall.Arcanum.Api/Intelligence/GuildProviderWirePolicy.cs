@@ -22,7 +22,7 @@ internal sealed class GuildProviderWirePolicy(ProviderSettings provider, string 
     internal void Bind(IChatClient client) => Clients.Add(client, this);
 
     internal static PreparedCall? Prepare(IChatClient client, string providerName, string modelName,
-        IReadOnlyList<ChatMessage> messages, IReadOnlyList<AIFunction> functions, int? maxOutput)
+        IReadOnlyList<ChatMessage> messages, IReadOnlyList<AIFunctionDeclaration> functions, int? maxOutput)
     {
         if (!Clients.TryGetValue(client, out GuildProviderWirePolicy? policy)) return null;
 

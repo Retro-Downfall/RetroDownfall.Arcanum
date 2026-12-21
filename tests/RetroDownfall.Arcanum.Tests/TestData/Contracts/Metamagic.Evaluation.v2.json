@@ -1,0 +1,42 @@
+{
+  "version": 2,
+  "purpose": "pre-tuning-design-only",
+  "ordinaryCommit": "e7173b194342fd37714fc4e3dd09e94ec68bcc40",
+  "releaseGateV1": "e4c88e6d206835dbdd9fdc90cae12737808422d750b98ec130e4aa69a8fae86b",
+  "hypothesis": "One frozen combined policy improves whole-task tokens and physical calls without exceeding v1 completion or latency limits against ordinary Wizard and the incumbent.",
+  "splits": ["pilot", "search", "validation", "final"],
+  "strata": ["longCoding", "dependencyChain", "contextHeavy", "sparseReuse", "novelJudgment", "recovery", "legalBatch"],
+  "leakage": "Merge connected repositories, workspaces, near duplicates and semantically equivalent prompts before assigning any split. Each independent family belongs to one primary stratum. Freeze both original and paraphrase in the same family.",
+  "commitments": "Owner supplies stable per-field keyed SHA-256 commitments across all splits. Seal the complete ordered membership before tuning. Retain the key, private tasks, grading references and lock pin outside candidate reach. Any change requires fresh held-out evidence.",
+  "arms": ["ordinary", "baseline", "legalBatch", "fixedGuardedSequence", "noExecution", "retained", "singleUse", "persistent", "contextOnly", "selector", "combined"],
+  "controls": "Run every applicable control. Freeze applicability before assignment. If batching or a fixed sequence is illegal, use ordinary Wizard for that cell and report the reason. Compare equal-call strategies descriptively only.",
+  "execution": {
+    "platform": "osx-arm64",
+    "hardware": "Pin CPU, memory, accelerator, OS, runtime and offload in the hardware commitment. Report each machine profile separately.",
+    "cache": ["cold", "warm"],
+    "sessions": ["fresh", "bound"],
+    "loads": ["isolated", "concurrent"],
+    "stress": ["mixed", "outOfDistribution", "degraded", "revocation"],
+    "pairing": "Pair the same tasks, environment and budgets across arms. Run matched cold and warm blocks in clean profiles. Reverse the arm order on the second repeat. Keep stress, synthetic and visual suites separate from live coding efficacy.",
+    "repeats": 2
+  },
+  "budget": {
+    "perAssignmentTokens": 32768,
+    "perAssignmentCalls": 32,
+    "perAssignmentSeconds": 300,
+    "paidExternalUsd": 0,
+    "stop": "Fixed complete matched blocks. Reserve against frozen total run ceilings before dispatch. Stop at the first exhausted ceiling or invariant violation. Charge failed, partial and retried work. Incomplete or unknown measurements are inconclusive. Never replace failures or stop for an early win."
+  },
+  "sampling": {
+    "minimumFamiliesPerCriticalStratum": 1024,
+    "precision": "Use the v1 paired empirical Bernstein floor per task stratum. The owner must justify the fixed sample and total cost from pilot variance before search. Insufficient precision remains inconclusive even above this floor.",
+    "weighting": "Average repeats and prompt variants within a family. Give each family equal weight.",
+    "multiplicity": "One preselected champion. Bonferroni divide 0.05 by 4 times the number of overall plus critical stratum comparisons, then by the number of hardware, cache, session and load blocks. All additional arm contrasts are descriptive only.",
+    "exclusions": "Only predeclared invariant drills, synthetic controls and separate visual suites are outside coding efficacy. Every assigned coding task counts including ineligible turns, abstentions, malformed plans, misses, fallbacks, interruptions and failures."
+  },
+  "outcomes": {
+    "primary": ["verifiedPerAssigned", "tokensPerAssigned", "tokensPerVerified", "physicalAttempts", "p95Ms"],
+    "diagnostics": ["offersPerAssigned", "authoredPerAssigned", "executedPerAssigned", "certifiedPerAssigned", "malformedPerVariant", "eligibilityConditional", "fallbackReason", "slowCalls", "zeroInference", "certifiedDepth", "authoringTokens", "cacheUsage", "offlineCost", "breakEven"],
+    "grading": "Independent owner grades workspace, effects and answer separately from omission certificates. Reconcile all sends including selector, auxiliary, retrieval, retry and fallback. Keep unknown usage unknown. A safety failure vetoes publication."
+  }
+}

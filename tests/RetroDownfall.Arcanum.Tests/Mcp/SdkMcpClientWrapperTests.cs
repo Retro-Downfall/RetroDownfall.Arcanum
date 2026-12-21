@@ -62,8 +62,10 @@ public sealed class SdkMcpClientWrapperTests : IAsyncLifetime
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
     public async Task Owned_workspace_check_cancellation_joins_cleanup_without_canceling_its_sibling(
-        bool cleanupPending, bool configuredTimeout)
+        bool cleanupPending, bool configuredTimeout, bool metamagic = false)
     {
         ControlledWorkspaceCheck runtime = new(cleanupPending);
 
@@ -72,7 +74,7 @@ public sealed class SdkMcpClientWrapperTests : IAsyncLifetime
         using CancellationTokenSource caller = new();
 
         Task<TrustedStructuredToolResult> first = InvokeOwnedCheckAsync(client, "first", caller.Token,
-            configuredTimeout ? TimeSpan.FromSeconds(2) : Timeout.InfiniteTimeSpan);
+            configuredTimeout ? TimeSpan.FromSeconds(2) : Timeout.InfiniteTimeSpan, metamagic);
 
         Task<TrustedStructuredToolResult> second = InvokeOwnedCheckAsync(client, "second", CancellationToken.None, TimeSpan.FromSeconds(30));
 
@@ -139,7 +141,7 @@ public sealed class SdkMcpClientWrapperTests : IAsyncLifetime
     }
 
     private async Task<TrustedStructuredToolResult> InvokeOwnedCheckAsync(
-        SdkMcpClientWrapper client, string profile, CancellationToken token, TimeSpan timeout)
+        SdkMcpClientWrapper client, string profile, CancellationToken token, TimeSpan timeout, bool metamagic = false)
     {
         Guid session = Guid.NewGuid();
 
@@ -153,7 +155,11 @@ public sealed class SdkMcpClientWrapperTests : IAsyncLifetime
         using GuildOperatorWorkspaceWrite.Call call = owner.BeginCall(session, assistant, "workspace_check")!;
 
         using IDisposable ambient = PersistedToolInvocationAmbient.Begin(
-            new PersistedToolInvocationContext(session, assistant) { WorkspaceMutation = call });
+            new PersistedToolInvocationContext(session, assistant)
+            {
+                WorkspaceMutation = metamagic ? null : call,
+                CheckObservation = metamagic ? new NativeCheckObservation("sealed", null) : null,
+            });
 
         using JsonDocument schema = JsonDocument.Parse("{}");
 
@@ -186,7 +192,8 @@ public sealed class SdkMcpClientWrapperTests : IAsyncLifetime
         public async Task<WorkspaceCheckToolResultEnvelope> RunAsync(
             WorkspaceCheckRuntimeRequest request, CancellationToken cancellationToken)
         {
-            Assert.NotNull(GuildOperatorWorkspaceWrite.Call.CurrentCheck(request.WorkspaceRoot));
+            if (PersistedToolInvocationAmbient.Current?.CheckObservation is null)
+                Assert.NotNull(GuildOperatorWorkspaceWrite.Call.CurrentCheck(request.WorkspaceRoot));
 
             Invocation invocation = request.ProfileId == "first" ? First : Second;
 

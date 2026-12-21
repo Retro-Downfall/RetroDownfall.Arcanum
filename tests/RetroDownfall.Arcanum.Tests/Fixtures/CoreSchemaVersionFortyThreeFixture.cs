@@ -9,7 +9,7 @@ internal static class CoreSchemaVersionFortyThreeFixture
 
     internal static IReadOnlyList<GrimoireSchemaObject> Objects { get; } =
     [
-        .. GrimoireSchemaCatalog.CoreObjects.Where(item => item.Name is not
+        .. CoreSchemaVersionFortyFourFixture.Objects.Where(item => item.Name is not
             ("inference_work_inboxes" or "inference_work_messages" or "idx_inference_work_inboxes_session")),
     ];
 

@@ -188,7 +188,7 @@ public sealed class ChatClientFactory(
             || !string.Equals(entry?.Name, model, StringComparison.Ordinal)
             || !Uri.TryCreate(provider.Endpoint, UriKind.Absolute, out Uri? endpoint)
             || !IPAddress.TryParse(endpoint.IdnHost.Trim('[', ']'), out IPAddress? address) || !IPAddress.IsLoopback(address)
-            || endpoint.Scheme != Uri.UriSchemeHttp || endpoint.Port != 11434 || endpoint.AbsolutePath.TrimEnd('/') != "/v1"
+            || endpoint.Scheme != Uri.UriSchemeHttp || endpoint.Port <= 0 || endpoint.AbsolutePath.TrimEnd('/') != "/v1"
             || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
         {
             return null;
@@ -200,7 +200,12 @@ public sealed class ChatClientFactory(
         if (!LocalRuntimeAdapterCatalog.TryGetManagementUri(runtime, out Uri? management)
             || management!.AbsolutePath != "/" || management.Scheme != endpoint.Scheme || management.Port != endpoint.Port
             || !string.Equals(management.IdnHost, endpoint.IdnHost, StringComparison.Ordinal)
-            || tokenizerResolver.FindQualifiedOllamaManifestDigest(model) is not { } manifestDigest)
+            || tokenizerResolver.FindQualifiedOllamaManifestDigest(model) is not { } manifestDigest
+            // Isolated loopback listeners are allowed only for the pinned renderers below.
+            // A matching loaded digest and an independently qualified runtime version are still required.
+            || (endpoint.Port != 11434 && manifestDigest is not
+                (OllamaQwenTokenizer.OrnithGgufManifestDigest or OllamaQwenTokenizer.GgufManifestDigest
+                    or OllamaQwenTokenizer.Qwen4ManifestDigest)))
         {
             return null;
         }
@@ -340,6 +345,8 @@ public sealed class ChatClientFactory(
 
         return new ChatClientLease(meAi, provider, resolvedModel, ownedHttpClient: null, identity)
         {
+            UsesOpenAiChatAdapter = true,
+
             PendingOllamaTokenizerObservation = pendingTokenizerObservation,
         };
     }
@@ -538,6 +545,8 @@ public sealed class ChatClientLease : IDisposable
     }
 
     public PromptCacheClientIdentity? PromptCacheIdentity { get; }
+
+    internal bool UsesOpenAiChatAdapter { get; init; }
 
     public IChatClient ChatClient { get; }
 

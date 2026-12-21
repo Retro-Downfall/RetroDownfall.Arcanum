@@ -5,6 +5,13 @@ using RetroDownfall.Arcanum.Core.Configuration;
 
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
+internal interface IOllamaTokenizerCatalog
+{
+    string? FindQualifiedManifestDigest(string model);
+
+    InferenceTextCounter? TryResolve(string model, string expectedDigest);
+}
+
 /// <summary>
 /// Resolves a process-cached Tiktoken tokenizer by encoding name (code-owned default
 /// <c>o200k_base</c>) for pre-flight token counting. The cache remains keyed by the requested
@@ -19,7 +26,10 @@ public sealed class InferenceTokenizerResolver(ILogger<InferenceTokenizerResolve
 
     private readonly object _initializationLock = new();
 
-    private readonly OllamaQwenTokenizer _ollamaQwen = new();
+    private readonly IOllamaTokenizerCatalog _ollamaQwen = new OllamaQwenTokenizer();
+
+    internal InferenceTokenizerResolver(ILogger<InferenceTokenizerResolver> logger, IOllamaTokenizerCatalog catalog)
+        : this(logger) => _ollamaQwen = catalog;
 
     public Tokenizer ResolveTokenizer(string? encodingName) => Resolve(encodingName).Tokenizer;
 

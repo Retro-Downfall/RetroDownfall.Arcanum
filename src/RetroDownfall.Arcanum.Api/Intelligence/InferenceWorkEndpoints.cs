@@ -13,6 +13,7 @@ using RetroDownfall.Arcanum.Api.Tower;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
+using RetroDownfall.Arcanum.Infrastructure.Data;
 
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
@@ -44,15 +45,45 @@ internal static class InferenceWorkEndpoints
         group.MapInferenceWorkMessages();
     }
 
-    internal static InferenceWorkRegistry.Work Begin(
+    internal static async Task<InferenceWorkRegistry.Work> BeginAsync(
         HttpContext context, InferenceWorkRegistry registry, PingRequest request, bool supportsMessages = true)
+    {
+        var services = context.RequestServices;
+
+        MetamagicSelection? selected = null;
+
+        if (request.SessionId is not null && !request.ForwardClientTools && !InferenceContextBuilder.HasStatelessMessages(request)
+            && services.GetService<MetamagicVerifier>() is { Enabled: true }
+            && await services.GetRequiredService<MetamagicStore>().PinAsync(null, context.RequestAborted).ConfigureAwait(false) is { } binding
+            && MetamagicVerifier.Resolve(binding) is { } harness)
+        {
+            var scopes = services.GetRequiredService<IServiceScopeFactory>();
+
+            async Task<bool> Recheck(CancellationToken ct)
+            {
+                await using var scope = scopes.CreateAsyncScope();
+
+                var owner = scope.ServiceProvider.GetRequiredService<MetamagicStore>();
+
+                return await owner.PinAsync(binding.Id, ct).ConfigureAwait(false) == binding;
+            }
+
+            selected = new(harness, request.WorkingDirectory, binding: binding, recheck: Recheck);
+        }
+
+        return Begin(context, registry, request, supportsMessages, selected);
+    }
+
+    internal static InferenceWorkRegistry.Work Begin(
+        HttpContext context, InferenceWorkRegistry registry, PingRequest request, bool supportsMessages = true,
+        MetamagicSelection? selected = null)
     {
         StringValues submission = context.Request.Headers[ArcanumApiHeaders.InferenceSubmissionId];
 
         Guid? submissionId = submission.Count == 1 && Guid.TryParseExact(submission[0], "D", out Guid id) && id != Guid.Empty
             ? id : null;
 
-        InferenceWorkRegistry.Work work = registry.Begin(request, supportsMessages, submissionId);
+        InferenceWorkRegistry.Work work = registry.Begin(request, supportsMessages, submissionId, selected);
 
         context.Features.Set(work);
 
@@ -92,7 +123,7 @@ internal static class InferenceWorkEndpoints
         Func<CancellationToken, Task<(Result<CanonicalPingTurn> Turn, int? RefusalStatus)>> prepare,
         InferenceAuditContext? audit = null)
     {
-        InferenceWorkRegistry.Work work = Begin(context, registry, submission, supportsMessages: false);
+        InferenceWorkRegistry.Work work = await BeginAsync(context, registry, submission, supportsMessages: false).ConfigureAwait(false);
 
         using CancellationTokenSource execution = LinkPreparation(context, work, cancellationToken);
 
@@ -156,7 +187,7 @@ internal static class InferenceWorkEndpoints
         IArcanumIntelligenceProvider intelligence,
         Func<CancellationToken, Task<(Result<CanonicalPingTurn> Turn, int? RefusalStatus)>> prepare)
     {
-        InferenceWorkRegistry.Work work = Begin(context, registry, submission, supportsMessages: false);
+        InferenceWorkRegistry.Work work = await BeginAsync(context, registry, submission, supportsMessages: false).ConfigureAwait(false);
 
         Result<CanonicalPingTurn> resolved;
 

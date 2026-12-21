@@ -281,7 +281,7 @@ internal sealed class WorkspaceCheckExecutableRuntimePolicy
         if (OperatingSystem.IsWindows())
         {
 
-            return false;
+            return WorkspaceCheckWindows.TrustedInstallation(canonicalExecutable);
         }
 
         string? current = canonicalExecutable;

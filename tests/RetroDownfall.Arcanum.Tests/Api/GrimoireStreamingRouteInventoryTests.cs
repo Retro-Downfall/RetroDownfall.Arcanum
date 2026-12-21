@@ -392,7 +392,7 @@ public sealed class GrimoireStreamingRouteInventoryTests
             string.Join(global::System.Environment.NewLine, failures.Select(static failure =>
                 $"{failure.Code}: {failure.Identity} — {failure.Detail}")));
 
-        Assert.Equal(19, discovered.Count);
+        Assert.Equal(20, discovered.Count);
 
         Assert.Equal(discovered.Count, GrimoireStreamingRouteScanner.Catalog().Count);
 
@@ -446,6 +446,7 @@ public sealed class GrimoireStreamingRouteInventoryTests
             .. GrimoireStreamingRouteScanner.Catalog()
                 .Where(static entry => entry.Proof
                     is not StreamingEntryProofKind.SharedWriterFraming
+                    and not StreamingEntryProofKind.SharedWriterDispatch
                     and not StreamingEntryProofKind.ThirdPartyFraming)
                 .Select(static entry => entry.RoutePattern)
                 .Distinct(StringComparer.Ordinal),
@@ -493,6 +494,7 @@ public sealed class GrimoireStreamingRouteInventoryTests
             // under an operator-configurable path this host leaves disabled. Both say so in their
             // proof, which is what makes the exclusion a recorded decision rather than a gap.
             if (entry.Proof is StreamingEntryProofKind.SharedWriterFraming
+                or StreamingEntryProofKind.SharedWriterDispatch
                 or StreamingEntryProofKind.ThirdPartyFraming)
             {
 

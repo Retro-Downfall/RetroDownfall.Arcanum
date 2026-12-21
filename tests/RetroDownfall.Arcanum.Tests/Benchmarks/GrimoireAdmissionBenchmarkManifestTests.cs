@@ -115,7 +115,9 @@ public sealed class GrimoireAdmissionBenchmarkManifestTests
 
             string removed = workspace.WriteFile("src/RetroDownfall.Arcanum.Core/Removed.cs", "// unstaged deletion");
 
-            Git("add", ".gitignore", "src/RetroDownfall.Arcanum.Core/Tracked.cs", "src/RetroDownfall.Arcanum.Core/Removed.cs");
+            // ls-files only needs the index. Writing Git objects leaves read-only files on Windows.
+            Git("update-index", "--add", "--info-only", "--", ".gitignore",
+                "src/RetroDownfall.Arcanum.Core/Tracked.cs", "src/RetroDownfall.Arcanum.Core/Removed.cs");
 
             File.Delete(removed);
 
@@ -140,6 +142,8 @@ public sealed class GrimoireAdmissionBenchmarkManifestTests
         {
             await workspace.DisposeAsync();
         }
+
+        Assert.False(Directory.Exists(workspace.Root), "The inventory fixture left its temporary Git repository behind.");
     }
 
     [Fact]

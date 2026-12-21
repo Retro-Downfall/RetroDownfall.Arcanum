@@ -227,7 +227,7 @@ internal static class IntelligenceEndpoints
                 return;
             }
 
-            InferenceWorkRegistry.Work work = InferenceWorkEndpoints.Begin(httpContext, workRegistry, body);
+            InferenceWorkRegistry.Work work = await InferenceWorkEndpoints.BeginAsync(httpContext, workRegistry, body).ConfigureAwait(false);
 
             Result<CanonicalPingTurn> resolvedRequest;
 

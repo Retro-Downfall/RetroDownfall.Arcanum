@@ -91,12 +91,16 @@ internal sealed partial class ArcanumInternalToolServer
             ArcanumSettingClamps.MaxFileReadSizeBytes(
                 _maxFileReadSizeBytes));
 
-        (string? slice, McpToolsCallResultWire? readError) =
+        NativeReadFileObservation? observation = PersistedToolInvocationAmbient.Current?.ReadFileObservation;
+
+        (string? slice, McpToolsCallResultWire? readError, NativeReadFileEvidence? evidence) =
             await TryReadLineRangeThroughValidatedHandleAsync(
                     absolutePath,
+                    args.RelativePath,
                     args.StartLine,
                     args.EndLine,
                     maxReadBytes,
+                    observation,
                     cancellationToken)
                 .ConfigureAwait(false);
 
@@ -105,7 +109,14 @@ internal sealed partial class ArcanumInternalToolServer
             return PrefixToolError("read_file", readError!);
         }
 
-        return CapToolTextResult(slice, "read_file");
+        McpToolsCallResultWire result = CapToolTextResult(slice, "read_file");
+
+        if (!result.IsError && evidence is not null)
+        {
+            observation?.RecordCompleted(evidence);
+        }
+
+        return result;
     }
 
     private static readonly UTF8Encoding StrictUtf8NoBom = new(
@@ -121,24 +132,52 @@ internal sealed partial class ArcanumInternalToolServer
     /// of a file larger than the cap still succeeds; a distant <paramref name="startLine"/> still costs
     /// reading everything before it, because a plain-text file carries no line index.
     /// </summary>
-    private async Task<(string? Content, McpToolsCallResultWire? Error)> TryReadLineRangeThroughValidatedHandleAsync(
+    private async Task<(string? Content, McpToolsCallResultWire? Error, NativeReadFileEvidence? Evidence)> TryReadLineRangeThroughValidatedHandleAsync(
         string absolutePath,
+        string relativePath,
         int startLine,
         int endLine,
         int maxRangeBytes,
+        NativeReadFileObservation? observation,
         CancellationToken cancellationToken)
     {
+        if (observation?.CheckAuthority is { } check && !await check(cancellationToken).ConfigureAwait(false))
+        {
+            observation.RejectInput();
+
+            return (null, ToolError("The guarded read is no longer eligible.", denied: true), null);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (!SandboxedFileIo.TryOpenForRead(_workspaceRoot!, absolutePath, out FileStream? stream, out McpToolsCallResultWire? openError))
         {
-            return (null, openError);
+            return (null, openError, null);
         }
 
         using (stream)
         {
+            NativeReadFileInput? input = observation is null
+                ? null
+                : NativeReadFileInput.CaptureOpened(_workspaceRoot!, relativePath, absolutePath, stream);
+
+            if ((observation?.ExpectedInput is { } expected && !expected.Equals(input))
+                || observation?.PrerequisiteInput is { } prerequisite && !prerequisite.IsCurrent()
+                || observation?.Ancestors.Any(static ancestor => !ancestor.IsCurrent()) == true)
+            {
+                observation.RejectInput();
+
+                return (null, ToolError("The guarded read input changed before the read.", denied: true), null);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
             char[] charBuffer = ArrayPool<char>.Shared.Rent(8192);
 
             try
             {
+                observation?.MarkDispatched();
+
                 // Strips a leading UTF-8 BOM the same way the whole-file path does
                 // (SecureFileReader.DecodeUtf8), so a file saved with one numbers its lines identically
                 // through both read paths. detectEncodingFromByteOrderMarks is left off below because
@@ -210,6 +249,8 @@ internal sealed partial class ArcanumInternalToolServer
                     return false;
                 }
 
+                bool reachedEnd = false;
+
                 while (true)
                 {
                     int read;
@@ -220,11 +261,13 @@ internal sealed partial class ArcanumInternalToolServer
                     }
                     catch (DecoderFallbackException)
                     {
-                        return (null, ToolError("The file is not valid UTF-8 text."));
+                        return (null, ToolError("The file is not valid UTF-8 text."), null);
                     }
 
                     if (read == 0)
                     {
+                        reachedEnd = true;
+
                         break;
                     }
 
@@ -234,7 +277,7 @@ internal sealed partial class ArcanumInternalToolServer
 
                     if (rangeBytes > maxRangeBytes)
                     {
-                        return (null, ToolError("The file exceeds the maximum read size limit."));
+                        return (null, ToolError("The file exceeds the maximum read size limit."), null);
                     }
 
                     if (ScanChunkPastEndLine(read))
@@ -245,14 +288,30 @@ internal sealed partial class ArcanumInternalToolServer
                     cancellationToken.ThrowIfCancellationRequested();
                 }
 
-                return (
-                    SliceLineRange(content.ToString(), startLine, endLine, cancellationToken),
-                    null);
+                string slice = SliceLineRange(content.ToString(), startLine, endLine, cancellationToken, out int lastLine);
+
+                bool inputIsCurrent = input is not null
+                    && input.Equals(NativeReadFileInput.CaptureOpened(_workspaceRoot!, relativePath, absolutePath, stream));
+
+                if (observation?.ExpectedInput is not null && !inputIsCurrent)
+                {
+                    return (null, ToolError("The guarded read input changed during the read.", denied: true), null);
+                }
+
+                NativeReadFileEvidence? evidence = null;
+
+                if (inputIsCurrent && lastLine == endLine)
+                    evidence = new(input!, startLine, endLine);
+                else if (inputIsCurrent && reachedEnd && slice.Length > 0 && lastLine >= startLine && lastLine < endLine
+                    && observation is { AllowTerminalEof: true, ExpectedInput: not null, PrerequisiteInput: not null })
+                    evidence = new(input!, startLine, endLine) { VerifiedLastLine = lastLine };
+
+                return (slice, null, evidence);
             }
             catch (Exception ex)
                 when (ex is IOException or UnauthorizedAccessException)
             {
-                return (null, ToolError("An I/O error occurred. See server logs."));
+                return (null, ToolError("An I/O error occurred. See server logs."), null);
             }
             finally
             {
@@ -276,7 +335,8 @@ internal sealed partial class ArcanumInternalToolServer
         string content,
         int startLine,
         int endLine,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        out int lastLine)
     {
         int lineNumber = 1;
 
@@ -316,6 +376,8 @@ internal sealed partial class ArcanumInternalToolServer
 
             if (lineNumber == endLine)
             {
+                lastLine = sliceStart >= 0 ? lineNumber : 0;
+
                 return sliceStart < 0 ? string.Empty : content[sliceStart..sliceEnd];
             }
 
@@ -340,6 +402,8 @@ internal sealed partial class ArcanumInternalToolServer
 
             sliceEnd = content.Length;
         }
+
+        lastLine = sliceStart < 0 ? 0 : lineStart < content.Length ? lineNumber : lineNumber - 1;
 
         return sliceStart < 0 || sliceEnd < sliceStart ? string.Empty : content[sliceStart..sliceEnd];
     }

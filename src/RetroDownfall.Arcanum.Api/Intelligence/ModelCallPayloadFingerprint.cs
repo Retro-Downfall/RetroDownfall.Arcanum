@@ -106,7 +106,7 @@ internal static class ModelCallPayloadFingerprint
                 Append(hash, tool.Name);
                 Append(hash, tool.Description);
                 AppendMetadata(tool.AdditionalProperties);
-                if (tool is AIFunction function)
+                if (tool is AIFunctionDeclaration function)
                 {
                     Append(hash, function.JsonSchema.GetRawText());
                 }

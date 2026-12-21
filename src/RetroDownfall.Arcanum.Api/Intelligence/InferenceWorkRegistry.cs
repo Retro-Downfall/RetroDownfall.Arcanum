@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
@@ -6,9 +8,11 @@ using RetroDownfall.Arcanum.Core.Storage;
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
 /// <summary>Tracks and controls the exact native inference requests owned by this host.</summary>
-internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<InferenceWorkRegistry> logger)
+internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<InferenceWorkRegistry> logger, IConfiguration? configuration = null)
 {
     private readonly ILogger<InferenceWorkRegistry> _logger = logger;
+
+    private readonly bool _observeTools = MetamagicSelection.ObserveOrdinaryTools(configuration);
 
     private const int RecentSettledCount = 128;
 
@@ -18,18 +22,48 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
     private readonly Queue<Guid> _settled = new();
 
-    internal Work Begin(PingRequest request, bool supportsMessages = true, Guid? submissionId = null)
+    internal Work Begin(PingRequest request, bool supportsMessages = true, Guid? submissionId = null,
+        MetamagicSelection? pinned = null)
     {
+        MetamagicSelection? selected = pinned ?? MetamagicSelection.Capture(configuration, request);
+
+        if (selected is null)
+            _logger.LogInformation("Metamagic decision {Outcome}", MetamagicDisposition.NoSelectedRevision);
+
+        selected = Applicable(selected, request);
+
         lock (_gate)
         {
             Guid id = Guid.NewGuid();
 
-            Work work = new(this, new InferenceWorkStatusDto(id, null, clock.GetUtcNow(), "preparing", submissionId), request, supportsMessages);
+            Work work = new(this, new InferenceWorkStatusDto(id, null, clock.GetUtcNow(), "preparing", submissionId), request, supportsMessages, selected);
 
             _work.Add(id, work);
 
             return work;
         }
+    }
+
+    private MetamagicSelection? Applicable(MetamagicSelection? selected, PingRequest request)
+    {
+        if (selected?.Harness is { Manifest: not null } candidate)
+        {
+            long start = Stopwatch.GetTimestamp();
+
+            bool applies = candidate.AppliesTo(request.Prompt, request.ParallelToolCalls != false);
+
+            _logger.LogInformation("Metamagic applicability {Revision} {Outcome} {Microseconds}",
+                candidate.Digest, applies ? "applied" : "ordinary", (long)Stopwatch.GetElapsedTime(start).TotalMicroseconds);
+
+            if (!applies)
+            {
+                _logger.LogInformation("Metamagic decision {Outcome}", MetamagicDisposition.UnsupportedRequest);
+
+                return null;
+            }
+        }
+
+        return selected;
     }
 
     internal InferenceWorkStatusDto[] ListActive()
@@ -80,8 +114,18 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
         }
     }
 
-    internal sealed class Work(InferenceWorkRegistry owner, InferenceWorkStatusDto status, PingRequest request, bool supportsMessages)
+    internal sealed class Work(InferenceWorkRegistry owner, InferenceWorkStatusDto status, PingRequest request,
+        bool supportsMessages, MetamagicSelection? metamagic)
     {
+        internal bool ObserveOrdinaryTools => owner._observeTools;
+
+        internal MetamagicSelection? Metamagic { get; private set; } = metamagic;
+
+        // A correction can narrow the original admission. It cannot enable a policy on ordinary work.
+        internal MetamagicSelection? ForAttempt(PingRequest current) =>
+            Metamagic?.Harness.Manifest is null || (current.Prompt == InitialPrompt && current.ParallelToolCalls == Request.ParallelToolCalls)
+                ? Metamagic : owner.Applicable(Metamagic, current);
+
         private string _terminalState = "interrupted";
 
         private readonly SemaphoreSlim _messageOrder = new(1);
@@ -111,6 +155,8 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
         private bool _remoteStopUnconfirmed;
 
         internal PingRequest Request { get; private set; } = request;
+
+        private string InitialPrompt { get; set; } = metamagic?.Harness.Manifest is null ? string.Empty : request.Prompt;
 
         internal Guid? SessionId
         {
@@ -209,6 +255,14 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
 
                 return attempt;
             }
+        }
+
+        // The in-process MCP worker can outlive the request that first opened its transport.
+        // Use the registered owner under the same lock as replacement, steering and stop.
+        internal bool OwnsToolEffect(InferenceWorkAttempt attempt)
+        {
+            lock (owner._gate)
+                return ReferenceEquals(_attempt, attempt) && Status.State == "running" && attempt.HasLiveToolEffect;
         }
 
         internal void EndAttempt(InferenceWorkAttempt attempt)
@@ -438,6 +492,10 @@ internal sealed class InferenceWorkRegistry(TimeProvider clock, ILogger<Inferenc
                 IsSettled = true;
 
                 Request = new PingRequest(string.Empty);
+
+                Metamagic = null;
+
+                InitialPrompt = string.Empty;
 
                 StopCallbacks = null;
 

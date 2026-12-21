@@ -2605,10 +2605,29 @@ public sealed partial class WizardIntelligenceProvider(
             ToolLoopProgressDetector toolLoopProgressDetector = new(
                 operationalNotices.FirstOrDefault(static notice => notice.Code == InferenceNoticeCode.ToolEvidenceTrimmed)?.ToolEvidenceEviction);
 
-            ToolStrategyRecovery strategyRecovery = new(ProviderWorkClientIdentity.Lookup(chatClient)?.Ollama == true);
+            bool ollama = ProviderWorkClientIdentity.Lookup(chatClient)?.Ollama == true;
+
+            ToolStrategyRecovery strategyRecovery = new(ollama);
+
+            // The isolated runner owns exactly one instruction and one user message.
+            // Fold only that instruction into the counted document, including every rebuild.
+            string? childInstruction = ollama && SubagentExecutionAmbient.IsIsolated
+                && request.StatelessMessages is
+                    [{ Role: "system", Content: { Length: > 0 } instruction, ContentParts: null, ToolCalls: null }, { Role: "user" }]
+                ? instruction : null;
+
+            SystemPromptDocument CompleteDocument(SystemPromptDocument document)
+            {
+                document = MemoryDelegationMaterializer.Append(document, covenantScope?.MemorySources);
+
+                return childInstruction is null ? document : new SystemPromptDocument(
+                    [.. document.OrderedSegments, new PromptSegment(PromptSegmentKind.AdditionalInstructions,
+                        PromptSegmentStability.Stable, "\n\n" + childInstruction)]);
+            }
 
             PingRequest streamContextRequest = request with
             {
+                StatelessMessages = childInstruction is null ? request.StatelessMessages : [request.StatelessMessages![1]],
                 AttachedFiles = streamAcceptedAttachedFiles,
                 ScryingFoci = request.ScryingFoci is null
                     ? null
@@ -2644,7 +2663,8 @@ public sealed partial class WizardIntelligenceProvider(
                 prompt,
                 preserveToolHistory: covenantScope?.HistoryTainted is true,
                 recoveryQuestionEntryId: recoveryQuestionEntryId,
-                restoreNativeRecoveryQuestion: !request.ConfirmRecoveryRouteChange);
+                restoreNativeRecoveryQuestion: !request.ConfirmRecoveryRouteChange,
+                useOllamaHistoryRoles: ollama);
 
             string? streamCodexContent = await CodexReader
                 .ReadCodexAsync(
@@ -2798,6 +2818,8 @@ public sealed partial class WizardIntelligenceProvider(
             // exist: measuring head-room without them would overstate what fits.
             CovenantDispatchPlan streamCovenantDispatch = CovenantDispatchPlan.Empty;
 
+            bool localReadContinuation = false;
+
             CovenantPromptContent? streamCovenantContent = null;
 
             SystemPromptDocument baseSystemPromptDocument = SystemPromptBuilder.BuildDocument(
@@ -2822,7 +2844,7 @@ public sealed partial class WizardIntelligenceProvider(
                     campaignRollup: campaignTurn?.Artifact?.Content,
                     enableCampaignRollups: settings.Value.ResolveIntelligence().EnableCampaignRollups,
                     campaignRollupSensitive: campaignTurn?.Artifact?.Sensitivity is ContentSensitivity.CovenantDerived);
-            baseSystemPromptDocument = MemoryDelegationMaterializer.Append(baseSystemPromptDocument, covenantScope?.MemorySources);
+            baseSystemPromptDocument = CompleteDocument(baseSystemPromptDocument);
 
             SystemPromptDocument streamSystemPromptDocument = baseSystemPromptDocument;
 
@@ -2875,7 +2897,7 @@ public sealed partial class WizardIntelligenceProvider(
                     enableCampaignRollups: settings.Value.ResolveIntelligence().EnableCampaignRollups,
                     campaignRollupSensitive: campaignTurn?.Artifact?.Sensitivity is ContentSensitivity.CovenantDerived);
 
-                streamSystemPromptDocument = MemoryDelegationMaterializer.Append(streamSystemPromptDocument, covenantScope?.MemorySources);
+                streamSystemPromptDocument = CompleteDocument(streamSystemPromptDocument);
 
                 ordinarySystemPromptDocument = streamSystemPromptDocument;
 
@@ -3351,7 +3373,7 @@ public sealed partial class WizardIntelligenceProvider(
                     enableCampaignRollups: settings.Value.ResolveIntelligence().EnableCampaignRollups,
                     campaignRollupSensitive: campaignTurn?.Artifact?.Sensitivity is ContentSensitivity.CovenantDerived);
 
-                        admissionSystemPrompt = MemoryDelegationMaterializer.Append(admissionSystemPrompt, covenantScope?.MemorySources);
+                        admissionSystemPrompt = CompleteDocument(admissionSystemPrompt);
 
                         if (preparedAdmissionMessages.Count > 0
                             && preparedAdmissionMessages[0].Role == ChatRole.System)
@@ -3493,7 +3515,8 @@ public sealed partial class WizardIntelligenceProvider(
                         prompt,
                         preserveToolHistory: covenantScope?.HistoryTainted is true,
                         recoveryQuestionEntryId: recoveryQuestionEntryId,
-                        restoreNativeRecoveryQuestion: !request.ConfirmRecoveryRouteChange);
+                        restoreNativeRecoveryQuestion: !request.ConfirmRecoveryRouteChange,
+                        useOllamaHistoryRoles: ollama);
 
                     InferenceContextBuilder.PrependDynamicSystemMessage(chatMessages, streamBuiltSystemPrompt);
 
@@ -3520,12 +3543,61 @@ public sealed partial class WizardIntelligenceProvider(
                     RebuildMaterializedSystemPrompt();
                 }
 
+                // Give ordinary Covenant content its full budget before offering an optional declaration.
                 streamCovenantDispatch = ResolveCovenantAdmission(
                     covenantScope,
                     lease,
                     request,
                     chatMessages,
                     streamChatOptions);
+
+                bool ProtectedInputs() => streamCovenantDispatch.HasAdmittedContent || covenantScope?.HistoryTainted == true
+                    || covenantScope?.Protection is not null || covenantScope?.DerivedSensitivity is not null
+                    || campaignTurn?.Artifact?.Sensitivity is ContentSensitivity.CovenantDerived;
+
+                if (workAttempt?.Work.ObserveOrdinaryTools == true
+                    && MetamagicSelection.OperationDigest(streamChatOptions) is { } digest)
+                    logger.LogInformation("Metamagic ordinary tools {Digest}", digest);
+
+                void RecordDecision(MetamagicDisposition outcome) =>
+                    logger.LogInformation("Metamagic decision {Attempt} {Outcome}", workAttempt!.Id, outcome);
+
+                MetamagicAttempt? metamagic = null;
+
+                LocalRuntimeInspector? metamagicInspector = null;
+
+                if (workAttempt?.Work.ForAttempt(request) is { } revision)
+                {
+                    metamagic = MetamagicAttempt.TryCreate(revision, lease, streamChatOptions, streamTurnContext,
+                        request, memoryDelegation is not null, streamActiveSpell is not null, ProtectedInputs, out var disposition);
+
+                    if (metamagic is not null)
+                    {
+                        metamagicInspector = serviceProvider?.GetService<LocalRuntimeInspector>();
+
+                        if (!await revision.IsValidAsync(lease, metamagicInspector, settings.Value, inferenceToken).ConfigureAwait(false))
+                        {
+                            disposition = MetamagicDisposition.StalePrerequisite;
+
+                            metamagic = null;
+                        }
+                    }
+
+                    RecordDecision(disposition);
+                }
+
+                using var sequenceMetrics = metamagic?.UsesSequence == true
+                    ? new MetamagicSequenceMetrics(logger, workAttempt!.Id) : null;
+
+                ChatOptions providerChatOptions = metamagic?.DescribeToProvider(streamChatOptions) ?? streamChatOptions;
+
+                if (metamagic?.RequestedPair is { } requestedPair && !ReferenceEquals(providerChatOptions, streamChatOptions))
+                {
+                    providerChatOptions.Instructions += "\n\n" + MetamagicManifest.RequestedInstruction + "\n"
+                        + MetamagicAttempt.ArgumentsJson(requestedPair);
+
+                    sequenceMetrics!.Opportunities++;
+                }
 
                 if (streamCovenantDispatch.HasAdmittedContent)
                 {
@@ -3553,6 +3625,8 @@ public sealed partial class WizardIntelligenceProvider(
                     streamMaterializationLedger.RecordCovenantConfirmedNoFit();
                 }
 
+                // Structured-output repair cannot interpret a Metamagic proposal.
+                // Retain the native options even if the initial declaration is later retired.
                 lastInferenceChatOptions = streamChatOptions;
 
                 if (!streaming || !streamingContextPrepared)
@@ -3574,7 +3648,7 @@ public sealed partial class WizardIntelligenceProvider(
                                 RecoveryQuestionEntryId = recoveryQuestionEntryId,
                                 RestoreNativeRecoveryQuestion = !request.ConfirmRecoveryRouteChange,
                                 Lease = lease,
-                                ChatOptions = streamChatOptions,
+                                ChatOptions = providerChatOptions,
                                 CodexContent = streamCodexContent,
                                 ActiveSpell = streamActiveSpell,
                                 DependencySpells = streamResonants,
@@ -3627,6 +3701,28 @@ public sealed partial class WizardIntelligenceProvider(
 
                 int streamToolRoundCount = 0;
 
+                // A terminal condition belongs to this attempt even if provider drift or a
+                // context rebuild later retires the optional Metamagic policy.
+                bool answerOnly = false;
+
+                int hostToolRoundCount = 0;
+
+                bool onlyLocalReads = memoryDelegation is null && streamActiveSpell is null
+                    && invocationContext is { Surface: ArcanumExecutionSurface.SessionBackedOperatorTurn, GuildBinding: null }
+                    && !request.ForwardClientTools && !streamTurnContext.SanctumEnabled && !streamTurnContext.SanctumPolicyUnreadable;
+
+                localReadContinuation = false;
+
+                MetamagicAttempt.Callback? scheduledAction = null;
+
+                string? metamagicAuthor = null;
+
+                string? metamagicMiss = null;
+
+                (string CallId, MeAiChatMessage Message, bool Paging, MetamagicReadPair Pair)? discovery = null;
+
+                bool correctingSequence = false;
+
                 inferenceError = null;
 
                 inferenceTypedError = null;
@@ -3643,718 +3739,920 @@ public sealed partial class WizardIntelligenceProvider(
 
                 while (true)
                 {
-                    List<ChatResponseUpdate> roundUpdates = [];
+                    MetamagicAttempt.Callback? hostAction = scheduledAction;
 
-                    ProviderCallProgress? completedProviderCall = null;
+                    scheduledAction = null;
 
-                    bool restartWithOrdinaryCache = false;
+                    MetamagicAttempt.Proposal? deferredAction = null;
 
-                    ChatResponse? bufferedRoundResponse = null;
+                    bool unplannedSequenceRead = false;
 
-                    streamTurnAmbients.SetProviderRound(streamToolRoundCount);
+                    string? roundText = null;
 
-                    ReconcileSuppressedSemanticContext();
+                    IReadOnlyList<TextReasoningContent> rawRoundReasoning = [];
 
-                    await RefreshCacheLayoutAsync(streamChatOptions, inferenceToken).ConfigureAwait(false);
+                    List<FunctionCallContent> toolCalls;
 
-                    Result streamContextGate = EnsureContextBudgetWithMaterializations(
-                        chatMessages,
-                        streamChatOptions,
-                        lease,
-                        request,
-                        streamMaterializationLedger,
-                        RemoveSemanticMaterialization,
-                        out ContextTokenBreakdown callBreakdown,
-                        systemPromptAttribution: () => selectedSystemPromptBuild.Attribution,
-                        progress: toolLoopProgressDetector,
-                        discloseWorkspaceMutations: CanDiscloseWorkspaceMutations(),
-                        strategyRecovery: strategyRecovery);
-
-                    if (CaptureToolEvidenceEviction(callBreakdown) is { } evictionNotice && streaming)
-                        yield return new IntelligenceEvent(IntelligenceEventType.Status, evictionNotice.Message) { Notices = [evictionNotice] };
-
-                    if (streamContextGate.IsFailure)
+                    // Steering can suppress Settle's callback. The resulting provider
+                    // fallback belongs to the same retired attempt and must stop too.
+                    if (metamagic is not null && (streamToolRoundCount > 0 || correctingSequence))
                     {
-                        inferenceError = streamContextGate.Error.Message;
-                        inferenceTypedError = streamContextGate.Error;
+                        workAttempt!.Token.ThrowIfCancellationRequested();
 
-                        streamAccountingStatus = InferenceRunStatus.Failed;
-
-                        if (!streaming)
-                        {
-                            await grimoireTurnWriter
-                                .ResolveInterruptedAndMarkFinalizedAsync(
-                                    grimoireTurn,
-                                    null,
-                                    CancellationToken.None,
-                        interruptionOutcome: RecordTerminal(streamContextGate.Error))
-                                .ConfigureAwait(false);
-
-                            classification.BufferedTerminal = Result<PromptTurnResult>.Failure(streamContextGate.Error);
-                        }
-
-                        break;
+                        InferenceWorkAttempt.ThrowIfDispatchCancelled(inferenceToken);
                     }
 
-                    // Disclosure precedes egress. Every physical dispatch that carries admitted
-                    // Covenant content or tainted history commits its own durable receipt here, before
-                    // the executor is reached; a receipt written afterwards could not record the one
-                    // case it exists for, a call that left the process and then crashed. A turn that
-                    // may stage also passes through, discloses nothing, and earns the admission its
-                    // proposal tool runs under — the two obligations are separate, and treating them
-                    // as one is what made a first proposal impossible to author.
-                    Result<CovenantDispatchAdmission?> streamCovenantGate = await AcknowledgeCovenantDispatchAsync(
-                            covenantScope,
-                            streamCovenantDispatch,
-                            lease,
-                            targetModel,
-                            streaming,
-                            streamSystemPromptDocument,
-                            chatMessages,
-                            streamChatOptions,
-                            callBreakdown,
-                            inferenceToken)
-                        .ConfigureAwait(false);
+                    var continuation = metamagic is not null && streamToolRoundCount > 0
+                        ? new MetamagicContinuation(logger, workAttempt!.Work.Metamagic!.WitnessKey, workAttempt,
+                            metamagic.Revision, metamagicAuthor, streamToolRoundCount, hostAction,
+                            metamagicMiss ?? metamagic.FallbackReason)
+                        : null;
 
-                    if (streamCovenantGate.IsFailure)
+                    if (metamagic is not null && (streamToolRoundCount > 0 || correctingSequence))
                     {
-                        inferenceError = streamCovenantGate.Error.Message;
-                        inferenceTypedError = streamCovenantGate.Error;
+                        var access = await workAttempt!.Work.Metamagic!.IsValidAsync(
+                            lease, metamagicInspector, settings.Value, inferenceToken).ConfigureAwait(false)
+                            ? metamagic.CurrentAccess : MetamagicDisposition.StalePrerequisite;
 
-                        streamAccountingStatus = InferenceRunStatus.Failed;
-
-                        if (!streaming)
+                        if (access != MetamagicDisposition.Eligible)
                         {
-                            await grimoireTurnWriter
-                                .ResolveInterruptedAndMarkFinalizedAsync(
-                                    grimoireTurn,
-                                    null,
-                                    CancellationToken.None,
-                        interruptionOutcome: RecordTerminal(streamCovenantGate.Error))
-                                .ConfigureAwait(false);
+                            RecordDecision(access);
 
-                            classification.BufferedTerminal = Result<PromptTurnResult>.Failure(streamCovenantGate.Error);
+                            if (hostAction is not null) continuation?.Retire(logger, "authorityChanged");
+
+                            if (correctingSequence)
+                            {
+                                inferenceError = "The invalid sequence could not be retried because the attempt changed.";
+
+                                inferenceTypedError = new Error(ErrorCodes.Hub.ProviderToolCallInvalid, inferenceError);
+
+                                streamAccountingStatus = InferenceRunStatus.Failed;
+
+                                break;
+                            }
+
+                            hostAction = null;
+
+                            metamagic = null;
+
+                            providerChatOptions = streamChatOptions;
                         }
-
-                        break;
                     }
 
-                    // Staging material only for a dispatch that earned an admission receipt, because a
-                    // staging capability is minted from that receipt; a round that earned none
-                    // replaces the previous round's with nothing.
-                    streamTurnAmbients.StageCovenantRound(
-                        streamCovenantGate.Value is { Receipt: not null } streamAdmitted
-                        && covenantScope is { Collector: not null, HeadProbe: not null } stagingScope
-                        && invocationContext.Campaign is { } stagingCampaign
-                        && covenantToolCapabilities is not null
-                            ? new CovenantToolStagingContext(
-                                stagingScope.Collector,
-                                stagingCampaign,
-                                streamAdmitted.Receipt,
-                                streamAdmitted.Receipt.Materialization,
-                                stagingScope.HeadProbe,
-                                invocationContext.CanStageCovenantMutation,
-                                covenantToolCapabilities,
-                                inferenceToken)
-                            : null);
-
-                    ModelCallPurpose streamPurpose = streamToolRoundCount == 0
-                        ? streamToolCompatibilityRetry
-                            ? ModelCallPurpose.ToolCompatibilityRetry
-                            : ModelCallPurpose.MainInference
-                        : ModelCallPurpose.ToolContinuation;
-                    MemoryDelegationProtection? roundProtection = BindProtectedUsage(covenantScope, streamAccountingLocal,
-                        lease.Provider.Name, targetModel, streamPurpose, out MemoryDelegationUsageCommit? roundUsageCommit);
-
-                    PromptCachePlan streamPromptCachePlan = BuildPromptCachePlan(
-                        lease,
-                        streamSystemPromptDocument,
-                        streamChatOptions,
-                        PromptCacheSemanticNamespace.Main,
-                        streamCachePrepared);
-
-                    using NativeModelCallExecutor.FailureObservation? failureObservation =
-                        ModelCallExecutor is NativeModelCallExecutor ? new() : null;
-
-                    if (!streaming)
+                    if (hostAction is not null && metamagic!.TryConsume(hostAction))
                     {
-                        ModelCallOutcome modelCall;
+                        InferenceWorkAttempt.ThrowIfDispatchCancelled(inferenceToken);
 
-                        {
-                            modelCall = await ExecuteWizardBufferedAsync(
-                                    chatClient,
-                                    chatMessages,
-                                    streamChatOptions,
-                                    streamAccountingLocal.Budget,
-                                    streamPurpose,
-                                    inferenceToken,
-                                    BuildModelCallContext(
-                                        lease,
-                                        request,
-                                        callBreakdown,
-                                        streamPromptCachePlan,
-                                        ResolveCallSensitivity(),
-                                        streamCachePrepared?.Bind(chatMessages, streamChatOptions),
-                                        selectedSystemPromptBuild.Attribution,
-                                        roundProtection,
-                                        CreateTapestryObservation(streamTapestrySelection, streamQueryEmbedding, streamRetrievedTapestry, streamTapestryContext)), failureObservation, roundUsageCommit)
-                                .ConfigureAwait(false);
-                        }
+                        logger.LogInformation("Metamagic handoff {Attempt} {Round} {Outcome}",
+                            workAttempt!.Id, hostAction.Decision.Round, "consumed");
 
-                        if (modelCall.IsFailure)
-                        {
-                            if (modelCall.Failure.HasUncertainProviderEffect)
-                                streamAccountingLocal.RecordUncertainProviderEffect();
+                        hostToolRoundCount++;
 
-                            if (TrySelectOrdinaryCacheFallback(modelCall.Failure.RetryDirective))
-                            {
-                                continue;
-                            }
-
-                            if (modelCall.Failure.Cause is null)
-                            {
-                                inferenceTypedError = modelCall.Error;
-                            }
-
-                            // Do not break the tool-round loop yet — the inferenceError handler
-                            // below owns no-tools compatibility restart.
-                            streamingMoveNextFailure = modelCall.Failure.Cause
-                                ?? new InvalidOperationException(modelCall.Error.Message);
-
-                            bool invocationFailure = failureObservation is null
-                                || failureObservation.OriginOf(modelCall.Failure.Cause) == NativeModelCallExecutor.FailureOrigin.ModelInvocation;
-
-                            inferenceError = invocationFailure
-                                ? BuildInferenceFailureMessage(lease, streamingMoveNextFailure) : PublicInferenceFailureMessage;
-
-                            if (failureObservation is not null && inferenceTypedError is null)
-                                inferenceTypedError = ObservedCallFailure(inferenceError, invocationFailure);
-
-                            classification.IsConnectivityFailure = invocationFailure && roundProtection?.Revocation.IsCancellationRequested != true
-                                && (modelCall.Failure.IsConnectivityFailure || IsConnectivityFailure(streamingMoveNextFailure, callerToken));
-                        }
-                        else
-                        {
-                            ModelCallResult bufferedCall = modelCall.Value;
-
-                            if (bufferedCall.ContextBreakdown is { } bufferedBreakdown)
-                            {
-                                contextBreakdownsByCall[bufferedCall.ModelCallId] = bufferedBreakdown;
-                            }
-
-                            bufferedRoundResponse = bufferedCall.Response;
-
-                            bufferedFinalResponse = bufferedRoundResponse;
-
-                            ChatCompletionUsage? bufferedUsage = MapUsageDetails(bufferedRoundResponse.Usage);
-
-                            await RecordProviderCallUsageAsync(
-                                    streamAccountingLocal,
-                                    bufferedUsage,
-                                    lease.Provider.Name,
-                                    targetModel,
-                                    streamPurpose,
-                                    CancellationToken.None, roundUsageCommit)
-                                .ConfigureAwait(false);
-
-                            string bufferedText = bufferedRoundResponse.Text ?? string.Empty;
-
-                            if (bufferedText.Length > 0)
-                            {
-                                _ = streamAccumulator.Append(bufferedText);
-
-                                if (ProviderAttemptCommitTracker.CommitsProviderAttempt(
-                                        new ModelCallTextDelta(streamPurpose, modelCall.Value.ModelCallId, bufferedText)))
-                                {
-                                    classification.ProviderCommitted = true;
-                                }
-                            }
-
-                            if (ProviderAttemptCommitTracker.CommitsProviderAttempt(bufferedCall.Reasoning))
-                            {
-                                // Buffered responses do not yield ModelCallUpdate instances, so commit
-                                // from the executor's normalized metadata before validation/projection.
-                                classification.ProviderCommitted = true;
-                            }
-
-                            if (bufferedCall.Reasoning.Segments.Count > 0)
-                            {
-                                foreach (ModelCallReasoningSegment segment in bufferedCall.Reasoning.Segments)
-                                {
-                                    ephemeralReasoningSegments.Append(segment);
-                                }
-                            }
-
-                            streamAccumulatedUsage = AccumulateUsage(streamAccumulatedUsage, bufferedUsage);
-                        }
+                        toolCalls = [hostAction.Decision.CreateCall()];
                     }
                     else
                     {
-                        IAsyncEnumerator<ModelCallUpdate> streamEnumerator = ExecuteWizardStreamingAsync(
-                                    chatClient,
-                                    chatMessages,
-                                    streamChatOptions,
-                                    streamAccountingLocal.Budget,
-                                    streamPurpose,
-                                    inferenceToken,
-                                    BuildModelCallContext(
-                                        lease,
-                                        request,
-                                        callBreakdown,
-                                        streamPromptCachePlan,
-                                        ResolveCallSensitivity(),
-                                        streamCachePrepared?.Bind(chatMessages, streamChatOptions),
-                                        selectedSystemPromptBuild.Attribution,
-                                            roundProtection,
-                                        CreateTapestryObservation(streamTapestrySelection, streamQueryEmbedding, streamRetrievedTapestry, streamTapestryContext)), failureObservation)
-                            .GetAsyncEnumerator(inferenceToken);
-
-                        try
+                        if (hostAction is not null)
                         {
-                            while (true)
-                            {
-                                bool hasNext;
+                            RecordDecision(MetamagicDisposition.StalePrerequisite);
 
-                                try
-                                {
-                                    hasNext = await streamEnumerator.MoveNextAsync().ConfigureAwait(false);
-                                }
-                                catch (ProviderWorkDeferredException)
-                                {
-                                    throw;
-                                }
-                                catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(callerToken))
-                                {
-                                    // Filtered on the caller's token, as ModelCallExecutor's buffered path
-                                    // is: a provider timeout surfaces as a cancellation while the caller is
-                                    // still listening, and it belongs in the generic catch below, which
-                                    // classifies it as connectivity so the turn defers to the next
-                                    // candidate instead of being finalized on the way out.
-                                    //
-                                    // Retain usage already reported by the provider before the client disconnected.
-                                    await RecordPartialRoundUsageAsync(
-                                            roundUpdates,
-                                            streamAccountingLocal,
-                                            lease.Provider.Name,
-                                            targetModel,
-                                            streamPurpose, roundUsageCommit)
-                                        .ConfigureAwait(false);
-
-                                    throw;
-                                }
-                                catch (Exception ex)
-                                {
-                                    // The same spend rule for a round the provider ended: a timeout or a
-                                    // dropped connection after usage arrived still cost what it reported.
-                                    await RecordPartialRoundUsageAsync(
-                                            roundUpdates,
-                                            streamAccountingLocal,
-                                            lease.Provider.Name,
-                                            targetModel,
-                                            streamPurpose, roundUsageCommit)
-                                        .ConfigureAwait(false);
-
-                                    streamingMoveNextFailure = ex;
-
-                                    if (failureObservation is null)
-                                    {
-                                        logger.LogError(
-                                            "Streaming read failed; exception type {ExceptionType}.",
-                                            ex.GetType().FullName);
-                                    }
-
-                                    bool invocationFailure = failureObservation is null
-                                        || failureObservation.OriginOf(ex) == NativeModelCallExecutor.FailureOrigin.ModelInvocation;
-
-                                    if (invocationFailure && ex is ChatClientFactory.IncompleteProviderResponseException)
-                                    {
-                                        inferenceTypedError = new Error(
-                                            ErrorCodes.Hub.IncompleteProviderResponse,
-                                            "The provider stream ended before reporting completion. The response is incomplete; retry explicitly if needed.");
-
-                                        inferenceError = inferenceTypedError.Value.Message;
-                                    }
-                                    else
-                                    {
-                                        inferenceError = invocationFailure ? BuildInferenceFailureMessage(lease, ex) : PublicInferenceFailureMessage;
-
-                                        if (failureObservation is not null && inferenceTypedError is null)
-                                            inferenceTypedError = ObservedCallFailure(inferenceError, invocationFailure);
-                                    }
-
-                                    // Only a genuine connectivity failure should trigger provider fallback.
-                                    classification.IsConnectivityFailure = invocationFailure
-                                        && roundProtection?.Revocation.IsCancellationRequested != true
-                                        && IsConnectivityFailure(ex, callerToken);
-
-                                    break;
-                                }
-
-                                if (!hasNext)
-                                {
-                                    break;
-                                }
-
-                                ModelCallUpdate modelUpdate = streamEnumerator.Current;
-
-                                if (modelUpdate is ModelCallContextUpdate contextUpdate)
-                                {
-                                    contextBreakdownsByCall[contextUpdate.ModelCallId] = contextUpdate.Breakdown;
-                                    if (streaming)
-                                    {
-                                        yield return new IntelligenceEvent(
-                                            IntelligenceEventType.Context,
-                                            "Context token accounting",
-                                            ContextBreakdown: contextUpdate.Breakdown);
-                                    }
-
-                                    continue;
-                                }
-
-                                if (streaming && modelUpdate is ModelCallProgressUpdate progressUpdate)
-                                {
-                                    if (progressUpdate.Progress.Phase == ProviderCallPhase.Completed)
-                                    {
-                                        completedProviderCall = progressUpdate.Progress;
-                                    }
-                                    else
-                                    {
-                                        yield return new IntelligenceEvent(IntelligenceEventType.ProviderCall, string.Empty)
-                                        {
-                                            ProviderCall = progressUpdate.Progress,
-                                        };
-                                    }
-
-                                    continue;
-                                }
-
-                                if (modelUpdate is ModelCallFailureUpdate failureUpdate)
-                                {
-                                    if (failureUpdate.HasUncertainProviderEffect)
-                                        streamAccountingLocal.RecordUncertainProviderEffect();
-
-                                    if (TrySelectOrdinaryCacheFallback(failureUpdate.RetryDirective))
-                                    {
-                                        restartWithOrdinaryCache = true;
-
-                                        break;
-                                    }
-
-                                    inferenceTypedError = failureUpdate.Error;
-                                    inferenceError = failureUpdate.Error.Message;
-                                    streamAccountingStatus = InferenceRunStatus.Failed;
-                                    break;
-                                }
-
-                                if (ProviderAttemptCommitTracker.CommitsProviderAttempt(modelUpdate))
-                                {
-                                    // Semantic updates precede their raw response update, so commitment always
-                                    // happens before any client-visible Token (including buffered guardrails).
-                                    classification.ProviderCommitted = true;
-                                }
-
-                                if (modelUpdate is ModelCallReasoningUpdate reasoningUpdate
-                                    && (reasoningUpdate.VisibleText.Length > 0 || reasoningUpdate.HasProtectedData))
-                                {
-                                    ephemeralReasoningSegments.Append(reasoningUpdate);
-
-                                    if (streaming
-                                        && TryProjectClientReasoning(
-                                            reasoningUpdate.VisibleText,
-                                            clientReasoningOutput,
-                                            out ReasoningContentSegment? projectedReasoning))
-                                    {
-                                        if (bufferTokens)
-                                        {
-                                            bufferedOutputFrames.AppendReasoning(
-                                                reasoningUpdate.ModelCallId,
-                                                projectedReasoning);
-                                        }
-                                        else
-                                        {
-                                            yield return new IntelligenceEvent(
-                                                IntelligenceEventType.Reasoning,
-                                                projectedReasoning.Text,
-                                                Reasoning: projectedReasoning);
-                                        }
-                                    }
-                                }
-
-                                if (modelUpdate is ModelCallTextDelta textDelta)
-                                {
-                                    _ = streamAccumulator.Append(textDelta.Text);
-
-                                    if (bufferTokens)
-                                    {
-                                        bufferedOutputFrames.AppendToken(
-                                            textDelta.ModelCallId,
-                                            textDelta.Text);
-                                    }
-                                    else
-                                    {
-                                        yield return new IntelligenceEvent(
-                                            IntelligenceEventType.Token,
-                                            string.Empty,
-                                            textDelta.Text);
-                                    }
-
-                                    continue;
-                                }
-
-                                if (modelUpdate is not ModelCallResponseUpdate responseUpdate)
-                                {
-                                    continue;
-                                }
-
-                                ChatResponseUpdate update = responseUpdate.Update;
-
-                                roundUpdates.Add(update);
-
-                                workAttempt?.ObserveProvider();
-                            }
+                            continuation?.Retire(logger, "inputChanged");
                         }
-                        finally
+
+                        hostAction = null;
+
+                        metamagic?.Prepare(streamMaterializationLedger, streamToolRoundCount);
+
+                        if (metamagic?.RetireDeclaration == true) providerChatOptions = metamagic.AfterProposal(streamChatOptions);
+
+                        if (correctingSequence && metamagic is not null)
                         {
-                            await streamEnumerator.DisposeAsync().ConfigureAwait(false);
+                            providerChatOptions = metamagic.DescribeToProvider(streamChatOptions);
+
+                            if (!ReferenceEquals(providerChatOptions, streamChatOptions))
+                                providerChatOptions.Instructions += "\n\n" + MetamagicManifest.CorrectionInstruction;
                         }
-                    }
 
-                    if (restartWithOrdinaryCache)
-                    {
-                        continue;
-                    }
+                        List<ChatResponseUpdate> roundUpdates = [];
 
-                    if (inferenceError is not null)
-                    {
-                        // An explicit SupportsTools=false declaration is handled before tool discovery
-                        // and before the first provider call. This compatibility restart is only for an
-                        // undeclared model whose provider rejects the advertised tools at runtime.
-                        bool providerRejectedTools = streamUsesTools
-                            && (failureObservation is null
-                                || failureObservation.OriginOf(streamingMoveNextFailure) == NativeModelCallExecutor.FailureOrigin.ModelInvocation)
-                            && streamingMoveNextFailure is { Message: var moveMsg }
-                            && LooksLikeModelDoesNotSupportTools(moveMsg)
-                            && !classification.ProviderCommitted
-                            && (streaming ? streamAccumulator.Length == 0 : true);
+                        ProviderCallProgress? completedProviderCall = null;
 
-                        bool requiredClientToolCall =
-                            ClientToolCapabilityValidator.RequiresToolCall(request);
+                        bool restartWithOrdinaryCache = false;
 
-                        bool allowNoToolsRestart = providerRejectedTools
-                            && !requiredClientToolCall
-                            && memoryDelegation is null;
+                        ChatResponse? bufferedRoundResponse = null;
 
-                        if (providerRejectedTools && memoryDelegation is not null)
+                        streamTurnAmbients.SetProviderRound(streamToolRoundCount - hostToolRoundCount);
+
+                        ReconcileSuppressedSemanticContext();
+
+                        // Scope substitutions to this physical provider pass, including cache binding,
+                        // budget attribution and disclosure. Restore on every exit, including retries.
+                        using var historyProjection = metamagic?.History?.Project(chatMessages, request.Prompt,
+                            metamagic.CanProjectHistory, inferenceToken);
+
+                        using var discoveryHint = metamagic is { RetireDeclaration: false }
+                            ? ToolStrategyRecovery.ProjectDiscovery(chatMessages, discovery) : null;
+
+                        discovery = null;
+
+                        await RefreshCacheLayoutAsync(providerChatOptions, inferenceToken).ConfigureAwait(false);
+
+                        Result AdmitProviderPass(out ContextTokenBreakdown breakdown) => EnsureContextBudgetWithMaterializations(
+                            chatMessages,
+                            providerChatOptions,
+                            lease,
+                            request,
+                            streamMaterializationLedger,
+                            RemoveSemanticMaterialization,
+                            out breakdown,
+                            systemPromptAttribution: () => selectedSystemPromptBuild.Attribution,
+                            progress: toolLoopProgressDetector,
+                            discloseWorkspaceMutations: CanDiscloseWorkspaceMutations(),
+                            strategyRecovery: strategyRecovery,
+                            discoveryHint: discoveryHint);
+
+                        Result streamContextGate = AdmitProviderPass(out ContextTokenBreakdown callBreakdown);
+
+                        // Eviction notices are cumulative. Only a change to this projection's
+                        // actual tool sequence can invalidate its ordinal references.
+                        if (historyProjection is { IsIntact: false })
                         {
-                            Error unavailable = MemoryDelegationNativeCandidates.Unavailable();
+                            discoveryHint?.Dispose();
 
-                            inferenceTypedError = unavailable;
+                            historyProjection.Dispose();
 
-                            inferenceError = unavailable.Message;
+                            // Prepare already retired the prior plan. No callback or new proposal
+                            // may rely on a lost observation. Rebind the surviving ordinary view.
+                            metamagic = null;
 
-                            classification.IsConnectivityFailure = false;
+                            providerChatOptions = streamChatOptions;
+
+                            await RefreshCacheLayoutAsync(providerChatOptions, inferenceToken).ConfigureAwait(false);
+
+                            streamContextGate = AdmitProviderPass(out callBreakdown);
                         }
-                        else if (providerRejectedTools && requiredClientToolCall)
+
+                        if (CaptureToolEvidenceEviction(callBreakdown) is { } evictionNotice && streaming)
+                            yield return new IntelligenceEvent(IntelligenceEventType.Status, evictionNotice.Message) { Notices = [evictionNotice] };
+
+                        if (streamContextGate.IsFailure)
                         {
-                            Error modelUnsupportedError = ClientToolCapabilityValidator.CreateModelUnsupportedError(
-                                lease.ResolvedModel,
-                                lease.Provider.Name);
+                            inferenceError = streamContextGate.Error.Message;
+                            inferenceTypedError = streamContextGate.Error;
 
-                            inferenceTypedError = modelUnsupportedError;
+                            streamAccountingStatus = InferenceRunStatus.Failed;
 
-                            inferenceError = modelUnsupportedError.Message;
-
-                            classification.IsConnectivityFailure = false;
-                        }
-                        else if (allowNoToolsRestart)
-                        {
-                            if (failureObservation is null)
-                            {
-                                logger.LogInformation(
-                                    "Model does not support tools; retrying without local tools (exception type {ExceptionType}).",
-                                    streamingMoveNextFailure!.GetType().FullName);
-                            }
-                            else
-                            {
-                                if (compatibilityAttempt?.TryReport() != false)
-                                {
-                                    LogObservedModelFailure(LogLevel.Warning, lease, failureObservation, streamingMoveNextFailure,
-                                        grimoireTurn.SessionId, streamAccountingLocal.RunId, restartingWithoutTools: true);
-                                }
-                            }
-
-                            InferenceNotice notice = new(InferenceNoticeCode.ToolCompatibilityRestart);
-
-                            if (!operationalNotices.Any(static existing => existing.Code == InferenceNoticeCode.ToolCompatibilityRestart))
-                            {
-                                operationalNotices.Add(notice);
-
-                                if (streaming)
-                                {
-                                    yield return new IntelligenceEvent(IntelligenceEventType.Status, notice.Message);
-                                }
-                            }
-
-                            streamUsesTools = false;
-
-                            streamToolCompatibilityRetry = true;
-
-                            inferenceError = null;
-
-                            streamingMoveNextFailure = null;
-
-                            classification.IsConnectivityFailure = false;
-
-                            streamOuterRestart = true;
-                        }
-                        else if (!streaming && streamingMoveNextFailure is not null)
-                        {
-                            if (failureObservation is null)
-                            {
-                                logger.LogError(
-                                    "Hub inference failed; exception type {ExceptionType}.",
-                                    streamingMoveNextFailure.GetType().FullName);
-                            }
-                            else
-                            {
-                                LogObservedModelFailure(
-                                    ShouldDeferTurnToNextCandidate(seed, canFallBack, classification, streamAccumulator.Length) ? LogLevel.Warning : LogLevel.Error,
-                                    lease, failureObservation, streamingMoveNextFailure,
-                                    grimoireTurn.SessionId, streamAccountingLocal.RunId, restartingWithoutTools: false);
-                            }
-
-                            if (!ShouldDeferTurnToNextCandidate(
-                                    seed,
-                                    canFallBack,
-                                    classification,
-                                    streamAccumulator.Length))
+                            if (!streaming)
                             {
                                 await grimoireTurnWriter
                                     .ResolveInterruptedAndMarkFinalizedAsync(
                                         grimoireTurn,
                                         null,
                                         CancellationToken.None,
-                        interruptionOutcome: RecordTerminal(inferenceTypedError ?? new Error(ErrorCodes.Hub.Error, inferenceError)))
+                            interruptionOutcome: RecordTerminal(streamContextGate.Error))
+                                    .ConfigureAwait(false);
+
+                                classification.BufferedTerminal = Result<PromptTurnResult>.Failure(streamContextGate.Error);
+                            }
+
+                            break;
+                        }
+
+                        // Disclosure precedes egress. Every physical dispatch that carries admitted
+                        // Covenant content or tainted history commits its own durable receipt here, before
+                        // the executor is reached; a receipt written afterwards could not record the one
+                        // case it exists for, a call that left the process and then crashed. A turn that
+                        // may stage also passes through, discloses nothing, and earns the admission its
+                        // proposal tool runs under — the two obligations are separate, and treating them
+                        // as one is what made a first proposal impossible to author.
+                        localReadContinuation = onlyLocalReads && streamToolRoundCount > 0 && !ProtectedInputs()
+                            && !streamTurnContext.ProtectedContent && covenantScope?.MayStage != true;
+
+                        Result<CovenantDispatchAdmission?> streamCovenantGate = await AcknowledgeCovenantDispatchAsync(
+                                covenantScope,
+                                streamCovenantDispatch,
+                                lease,
+                                targetModel,
+                                streaming,
+                                streamSystemPromptDocument,
+                                chatMessages,
+                                providerChatOptions,
+                                callBreakdown,
+                                inferenceToken, localReadContinuation)
+                            .ConfigureAwait(false);
+
+                        if (streamCovenantGate.IsFailure)
+                        {
+                            inferenceError = streamCovenantGate.Error.Message;
+                            inferenceTypedError = streamCovenantGate.Error;
+
+                            streamAccountingStatus = InferenceRunStatus.Failed;
+
+                            if (!streaming)
+                            {
+                                await grimoireTurnWriter
+                                    .ResolveInterruptedAndMarkFinalizedAsync(
+                                        grimoireTurn,
+                                        null,
+                                        CancellationToken.None,
+                            interruptionOutcome: RecordTerminal(streamCovenantGate.Error))
+                                    .ConfigureAwait(false);
+
+                                classification.BufferedTerminal = Result<PromptTurnResult>.Failure(streamCovenantGate.Error);
+                            }
+
+                            break;
+                        }
+
+                        // Staging material only for a dispatch that earned an admission receipt, because a
+                        // staging capability is minted from that receipt; a round that earned none
+                        // replaces the previous round's with nothing.
+                        streamTurnAmbients.StageCovenantRound(
+                            streamCovenantGate.Value is { Receipt: not null } streamAdmitted
+                            && covenantScope is { Collector: not null, HeadProbe: not null } stagingScope
+                            && invocationContext.Campaign is { } stagingCampaign
+                            && covenantToolCapabilities is not null
+                                ? new CovenantToolStagingContext(
+                                    stagingScope.Collector,
+                                    stagingCampaign,
+                                    streamAdmitted.Receipt,
+                                    streamAdmitted.Receipt.Materialization,
+                                    stagingScope.HeadProbe,
+                                    invocationContext.CanStageCovenantMutation,
+                                    covenantToolCapabilities,
+                                    inferenceToken)
+                                : null);
+
+                        ModelCallPurpose streamPurpose = correctingSequence || (streamToolRoundCount == 0 && streamToolCompatibilityRetry)
+                            ? ModelCallPurpose.ToolCompatibilityRetry
+                            : streamToolRoundCount == 0 ? ModelCallPurpose.MainInference : ModelCallPurpose.ToolContinuation;
+                        MemoryDelegationProtection? roundProtection = BindProtectedUsage(covenantScope, streamAccountingLocal,
+                            lease.Provider.Name, targetModel, streamPurpose, out MemoryDelegationUsageCommit? roundUsageCommit);
+
+                        PromptCachePlan streamPromptCachePlan = BuildPromptCachePlan(
+                            lease,
+                            streamSystemPromptDocument,
+                            providerChatOptions,
+                            PromptCacheSemanticNamespace.Main,
+                            streamCachePrepared);
+
+                        using NativeModelCallExecutor.FailureObservation? failureObservation =
+                            ModelCallExecutor is NativeModelCallExecutor ? new() : null;
+
+                        if (!streaming)
+                        {
+                            ModelCallOutcome modelCall;
+
+                            {
+                                modelCall = await ExecuteWizardBufferedAsync(
+                                        chatClient,
+                                        chatMessages,
+                                        providerChatOptions,
+                                        streamAccountingLocal.Budget,
+                                        streamPurpose,
+                                        inferenceToken,
+                                        BuildModelCallContext(
+                                            lease,
+                                            request,
+                                            callBreakdown,
+                                            streamPromptCachePlan,
+                                            ResolveCallSensitivity(),
+                                            streamCachePrepared?.Bind(chatMessages, providerChatOptions),
+                                            selectedSystemPromptBuild.Attribution,
+                                            roundProtection,
+                                            CreateTapestryObservation(streamTapestrySelection, streamQueryEmbedding, streamRetrievedTapestry, streamTapestryContext)), failureObservation, roundUsageCommit)
                                     .ConfigureAwait(false);
                             }
 
-                            classification.BufferedTerminal = Result<PromptTurnResult>.Failure(
-                                inferenceTypedError ?? new Error(
-                                    ErrorCodes.Hub.Error,
-                                    inferenceError));
-                        }
-                        else if (failureObservation is not null)
-                        {
-                            LogObservedModelFailure(
-                                    ShouldDeferTurnToNextCandidate(seed, canFallBack, classification, streamAccumulator.Length) ? LogLevel.Warning : LogLevel.Error,
-                                    lease, failureObservation, streamingMoveNextFailure,
-                                    grimoireTurn.SessionId, streamAccountingLocal.RunId, restartingWithoutTools: false);
-                        }
-
-                        break;
-                    }
-
-                    ChatResponse combinedRound = bufferedRoundResponse ?? roundUpdates.ToChatResponse();
-
-                    strategyRecovery.CompleteProviderRound(chatMessages);
-
-                    if (streaming)
-                    {
-                        ChatCompletionUsage? streamingUsage = MapUsageDetails(combinedRound.Usage);
-
-                        await RecordProviderCallUsageAsync(
-                                streamAccountingLocal,
-                                streamingUsage,
-                                lease.Provider.Name,
-                                targetModel,
-                                streamPurpose,
-                                CancellationToken.None, roundUsageCommit)
-                            .ConfigureAwait(false);
-
-                        streamAccumulatedUsage = AccumulateUsage(streamAccumulatedUsage, streamingUsage);
-
-                        if (completedProviderCall is not null)
-                        {
-                            yield return new IntelligenceEvent(IntelligenceEventType.ProviderCall, string.Empty)
+                            if (modelCall.IsFailure)
                             {
-                                ProviderCall = completedProviderCall with
+                                if (modelCall.Failure.HasUncertainProviderEffect)
+                                    streamAccountingLocal.RecordUncertainProviderEffect();
+
+                                if (TrySelectOrdinaryCacheFallback(modelCall.Failure.RetryDirective))
                                 {
-                                    FinishReason = ReadReportedFinishReason(combinedRound.FinishReason),
-                                    Usage = ReadReportedUsage(combinedRound.Usage),
-                                },
-                            };
-                        }
-                    }
+                                    continue;
+                                }
 
-                    List<FunctionCallContent> toolCalls = ToolExecutionPipeline.CollectActionableFunctionCalls(combinedRound);
+                                if (modelCall.Failure.Cause is null)
+                                {
+                                    inferenceTypedError = modelCall.Error;
+                                }
 
-                    Result toolCallAdmission = ToolExecutionPipeline.ValidateProviderToolCalls(toolCalls);
+                                // Do not break the tool-round loop yet — the inferenceError handler
+                                // below owns no-tools compatibility restart.
+                                streamingMoveNextFailure = modelCall.Failure.Cause
+                                    ?? new InvalidOperationException(modelCall.Error.Message);
 
-                    if (toolCallAdmission.IsFailure)
-                    {
-                        inferenceTypedError = toolCallAdmission.Error;
+                                bool invocationFailure = failureObservation is null
+                                    || failureObservation.OriginOf(modelCall.Failure.Cause) == NativeModelCallExecutor.FailureOrigin.ModelInvocation;
 
-                        inferenceError = toolCallAdmission.Error.Message;
+                                inferenceError = invocationFailure
+                                    ? BuildInferenceFailureMessage(lease, streamingMoveNextFailure) : PublicInferenceFailureMessage;
 
-                        streamAccountingStatus = InferenceRunStatus.Failed;
+                                if (failureObservation is not null && inferenceTypedError is null)
+                                    inferenceTypedError = ObservedCallFailure(inferenceError, invocationFailure);
 
-                        break;
-                    }
-
-                    IReadOnlyList<TextReasoningContent> rawRoundReasoning =
-                        CollectRawReasoningContent(combinedRound);
-
-                    bool roundHasText = streamAccumulator.Length > 0 || !string.IsNullOrEmpty(combinedRound.Text);
-
-                    if (ProviderAttemptCommitTracker.CommitsOnCompleteToolProposal(toolCalls.Count > 0))
-                    {
-                        // Commit before ToolCall yield / authorize.
-                        classification.ProviderCommitted = true;
-                    }
-                    else if (ProviderAttemptCommitTracker.CommitsOnEmptySuccessfulRound(roundHasText, hasToolCalls: false))
-                    {
-                        classification.ProviderCommitted = true;
-                    }
-
-                    if (toolCalls.Count == 0)
-                    {
-                        streamFinishReason = MapChatFinishReasonToOpenAi(combinedRound.FinishReason);
-
-                        streamFinalUsage = combinedRound.Usage;
-
-                        break;
-                    }
-
-                    if (request.ForwardClientTools)
-                    {
-                        int forwardToolCallIndex = 0;
-
-                        foreach (FunctionCallContent fcc in toolCalls)
-                        {
-                            string argsSnapshot = ToolExecutionPipeline.SerializeToolArgumentsForGrimoire(fcc);
-
-                            string toolCallData = ToolExecutionPipeline.FormatToolCallEventData(fcc, argsSnapshot);
-
-                            string callId = toolExecutionPipeline.ResolveCallId(fcc);
-
-                            (observedToolCalls ??= []).Add(new PromptToolCall(callId, fcc.Name ?? string.Empty, argsSnapshot));
-
-                            if (streaming)
+                                classification.IsConnectivityFailure = invocationFailure && roundProtection?.Revocation.IsCancellationRequested != true
+                                    && (modelCall.Failure.IsConnectivityFailure || IsConnectivityFailure(streamingMoveNextFailure, callerToken));
+                            }
+                            else
                             {
-                                yield return new IntelligenceEvent(
-                                    IntelligenceEventType.ToolCall,
-                                    fcc.Name ?? string.Empty,
-                                    toolCallData,
-                                    null,
-                                    new IntelligenceToolCallEvent(callId, fcc.Name ?? string.Empty, argsSnapshot, forwardToolCallIndex, PreserveProviderCallId: true));
+                                ModelCallResult bufferedCall = modelCall.Value;
+
+                                metamagicAuthor = bufferedCall.ModelCallId;
+
+                                if (bufferedCall.ContextBreakdown is { } bufferedBreakdown)
+                                {
+                                    contextBreakdownsByCall[bufferedCall.ModelCallId] = bufferedBreakdown;
+                                }
+
+                                bufferedRoundResponse = bufferedCall.Response;
+
+                                bufferedFinalResponse = bufferedRoundResponse;
+
+                                ChatCompletionUsage? bufferedUsage = MapUsageDetails(bufferedRoundResponse.Usage);
+
+                                await RecordProviderCallUsageAsync(
+                                        streamAccountingLocal,
+                                        bufferedUsage,
+                                        lease.Provider.Name,
+                                        targetModel,
+                                        streamPurpose,
+                                        CancellationToken.None, roundUsageCommit)
+                                    .ConfigureAwait(false);
+
+                                string bufferedText = bufferedRoundResponse.Text ?? string.Empty;
+
+                                if (bufferedText.Length > 0)
+                                {
+                                    _ = streamAccumulator.Append(bufferedText);
+
+                                    if (ProviderAttemptCommitTracker.CommitsProviderAttempt(
+                                            new ModelCallTextDelta(streamPurpose, modelCall.Value.ModelCallId, bufferedText)))
+                                    {
+                                        classification.ProviderCommitted = true;
+                                    }
+                                }
+
+                                if (ProviderAttemptCommitTracker.CommitsProviderAttempt(bufferedCall.Reasoning))
+                                {
+                                    // Buffered responses do not yield ModelCallUpdate instances, so commit
+                                    // from the executor's normalized metadata before validation/projection.
+                                    classification.ProviderCommitted = true;
+                                }
+
+                                if (bufferedCall.Reasoning.Segments.Count > 0)
+                                {
+                                    foreach (ModelCallReasoningSegment segment in bufferedCall.Reasoning.Segments)
+                                    {
+                                        ephemeralReasoningSegments.Append(segment);
+                                    }
+                                }
+
+                                streamAccumulatedUsage = AccumulateUsage(streamAccumulatedUsage, bufferedUsage);
+                            }
+                        }
+                        else
+                        {
+                            IAsyncEnumerator<ModelCallUpdate> streamEnumerator = ExecuteWizardStreamingAsync(
+                                        chatClient,
+                                        chatMessages,
+                                        providerChatOptions,
+                                        streamAccountingLocal.Budget,
+                                        streamPurpose,
+                                        inferenceToken,
+                                        BuildModelCallContext(
+                                            lease,
+                                            request,
+                                            callBreakdown,
+                                            streamPromptCachePlan,
+                                            ResolveCallSensitivity(),
+                                            streamCachePrepared?.Bind(chatMessages, providerChatOptions),
+                                            selectedSystemPromptBuild.Attribution,
+                                                roundProtection,
+                                            CreateTapestryObservation(streamTapestrySelection, streamQueryEmbedding, streamRetrievedTapestry, streamTapestryContext)), failureObservation)
+                                .GetAsyncEnumerator(inferenceToken);
+
+                            try
+                            {
+                                while (true)
+                                {
+                                    bool hasNext;
+
+                                    try
+                                    {
+                                        hasNext = await streamEnumerator.MoveNextAsync().ConfigureAwait(false);
+                                    }
+                                    catch (ProviderWorkDeferredException)
+                                    {
+                                        throw;
+                                    }
+                                    catch (OperationCanceledException) when (InferenceWorkAttempt.IsCancellationRequested(callerToken))
+                                    {
+                                        // Filtered on the caller's token, as ModelCallExecutor's buffered path
+                                        // is: a provider timeout surfaces as a cancellation while the caller is
+                                        // still listening, and it belongs in the generic catch below, which
+                                        // classifies it as connectivity so the turn defers to the next
+                                        // candidate instead of being finalized on the way out.
+                                        //
+                                        // Retain usage already reported by the provider before the client disconnected.
+                                        await RecordPartialRoundUsageAsync(
+                                                roundUpdates,
+                                                streamAccountingLocal,
+                                                lease.Provider.Name,
+                                                targetModel,
+                                                streamPurpose, roundUsageCommit)
+                                            .ConfigureAwait(false);
+
+                                        throw;
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        // The same spend rule for a round the provider ended: a timeout or a
+                                        // dropped connection after usage arrived still cost what it reported.
+                                        await RecordPartialRoundUsageAsync(
+                                                roundUpdates,
+                                                streamAccountingLocal,
+                                                lease.Provider.Name,
+                                                targetModel,
+                                                streamPurpose, roundUsageCommit)
+                                            .ConfigureAwait(false);
+
+                                        streamingMoveNextFailure = ex;
+
+                                        if (failureObservation is null)
+                                        {
+                                            logger.LogError(
+                                                "Streaming read failed; exception type {ExceptionType}.",
+                                                ex.GetType().FullName);
+                                        }
+
+                                        bool invocationFailure = failureObservation is null
+                                            || failureObservation.OriginOf(ex) == NativeModelCallExecutor.FailureOrigin.ModelInvocation;
+
+                                        if (invocationFailure && ex is ChatClientFactory.IncompleteProviderResponseException)
+                                        {
+                                            inferenceTypedError = new Error(
+                                                ErrorCodes.Hub.IncompleteProviderResponse,
+                                                "The provider stream ended before reporting completion. The response is incomplete; retry explicitly if needed.");
+
+                                            inferenceError = inferenceTypedError.Value.Message;
+                                        }
+                                        else
+                                        {
+                                            inferenceError = invocationFailure ? BuildInferenceFailureMessage(lease, ex) : PublicInferenceFailureMessage;
+
+                                            if (failureObservation is not null && inferenceTypedError is null)
+                                                inferenceTypedError = ObservedCallFailure(inferenceError, invocationFailure);
+                                        }
+
+                                        // Only a genuine connectivity failure should trigger provider fallback.
+                                        classification.IsConnectivityFailure = invocationFailure
+                                            && roundProtection?.Revocation.IsCancellationRequested != true
+                                            && IsConnectivityFailure(ex, callerToken);
+
+                                        break;
+                                    }
+
+                                    if (!hasNext)
+                                    {
+                                        break;
+                                    }
+
+                                    ModelCallUpdate modelUpdate = streamEnumerator.Current;
+
+                                    if (modelUpdate is ModelCallContextUpdate contextUpdate)
+                                    {
+                                        contextBreakdownsByCall[contextUpdate.ModelCallId] = contextUpdate.Breakdown;
+                                        if (streaming)
+                                        {
+                                            yield return new IntelligenceEvent(
+                                                IntelligenceEventType.Context,
+                                                "Context token accounting",
+                                                ContextBreakdown: contextUpdate.Breakdown);
+                                        }
+
+                                        continue;
+                                    }
+
+                                    if (streaming && modelUpdate is ModelCallProgressUpdate progressUpdate)
+                                    {
+                                        if (progressUpdate.Progress.Phase == ProviderCallPhase.Completed)
+                                        {
+                                            completedProviderCall = progressUpdate.Progress;
+
+                                            metamagicAuthor = completedProviderCall.ModelCallId;
+                                        }
+                                        else
+                                        {
+                                            yield return new IntelligenceEvent(IntelligenceEventType.ProviderCall, string.Empty)
+                                            {
+                                                ProviderCall = progressUpdate.Progress,
+                                            };
+                                        }
+
+                                        continue;
+                                    }
+
+                                    if (modelUpdate is ModelCallFailureUpdate failureUpdate)
+                                    {
+                                        if (failureUpdate.HasUncertainProviderEffect)
+                                            streamAccountingLocal.RecordUncertainProviderEffect();
+
+                                        if (TrySelectOrdinaryCacheFallback(failureUpdate.RetryDirective))
+                                        {
+                                            restartWithOrdinaryCache = true;
+
+                                            break;
+                                        }
+
+                                        inferenceTypedError = failureUpdate.Error;
+                                        inferenceError = failureUpdate.Error.Message;
+                                        streamAccountingStatus = InferenceRunStatus.Failed;
+                                        break;
+                                    }
+
+                                    if (ProviderAttemptCommitTracker.CommitsProviderAttempt(modelUpdate))
+                                    {
+                                        // Semantic updates precede their raw response update, so commitment always
+                                        // happens before any client-visible Token (including buffered guardrails).
+                                        classification.ProviderCommitted = true;
+                                    }
+
+                                    if (modelUpdate is ModelCallReasoningUpdate reasoningUpdate
+                                        && (reasoningUpdate.VisibleText.Length > 0 || reasoningUpdate.HasProtectedData))
+                                    {
+                                        ephemeralReasoningSegments.Append(reasoningUpdate);
+
+                                        if (streaming
+                                            && TryProjectClientReasoning(
+                                                reasoningUpdate.VisibleText,
+                                                clientReasoningOutput,
+                                                out ReasoningContentSegment? projectedReasoning))
+                                        {
+                                            if (bufferTokens)
+                                            {
+                                                bufferedOutputFrames.AppendReasoning(
+                                                    reasoningUpdate.ModelCallId,
+                                                    projectedReasoning);
+                                            }
+                                            else
+                                            {
+                                                yield return new IntelligenceEvent(
+                                                    IntelligenceEventType.Reasoning,
+                                                    projectedReasoning.Text,
+                                                    Reasoning: projectedReasoning);
+                                            }
+                                        }
+                                    }
+
+                                    if (modelUpdate is ModelCallTextDelta textDelta)
+                                    {
+                                        _ = streamAccumulator.Append(textDelta.Text);
+
+                                        if (bufferTokens)
+                                        {
+                                            bufferedOutputFrames.AppendToken(
+                                                textDelta.ModelCallId,
+                                                textDelta.Text);
+                                        }
+                                        else
+                                        {
+                                            yield return new IntelligenceEvent(
+                                                IntelligenceEventType.Token,
+                                                string.Empty,
+                                                textDelta.Text);
+                                        }
+
+                                        continue;
+                                    }
+
+                                    if (modelUpdate is not ModelCallResponseUpdate responseUpdate)
+                                    {
+                                        continue;
+                                    }
+
+                                    ChatResponseUpdate update = responseUpdate.Update;
+
+                                    roundUpdates.Add(update);
+
+                                    workAttempt?.ObserveProvider();
+                                }
+                            }
+                            finally
+                            {
+                                await streamEnumerator.DisposeAsync().ConfigureAwait(false);
+                            }
+                        }
+
+                        if (restartWithOrdinaryCache)
+                        {
+                            continue;
+                        }
+
+                        if (inferenceError is not null)
+                        {
+                            // An explicit SupportsTools=false declaration is handled before tool discovery
+                            // and before the first provider call. This compatibility restart is only for an
+                            // undeclared model whose provider rejects the advertised tools at runtime.
+                            bool providerRejectedTools = streamUsesTools
+                                && (failureObservation is null
+                                    || failureObservation.OriginOf(streamingMoveNextFailure) == NativeModelCallExecutor.FailureOrigin.ModelInvocation)
+                                && streamingMoveNextFailure is { Message: var moveMsg }
+                                && LooksLikeModelDoesNotSupportTools(moveMsg)
+                                && !classification.ProviderCommitted
+                                && (streaming ? streamAccumulator.Length == 0 : true);
+
+                            bool requiredClientToolCall =
+                                ClientToolCapabilityValidator.RequiresToolCall(request);
+
+                            bool allowNoToolsRestart = providerRejectedTools
+                                && !requiredClientToolCall
+                                && memoryDelegation is null;
+
+                            if (providerRejectedTools && memoryDelegation is not null)
+                            {
+                                Error unavailable = MemoryDelegationNativeCandidates.Unavailable();
+
+                                inferenceTypedError = unavailable;
+
+                                inferenceError = unavailable.Message;
+
+                                classification.IsConnectivityFailure = false;
+                            }
+                            else if (providerRejectedTools && requiredClientToolCall)
+                            {
+                                Error modelUnsupportedError = ClientToolCapabilityValidator.CreateModelUnsupportedError(
+                                    lease.ResolvedModel,
+                                    lease.Provider.Name);
+
+                                inferenceTypedError = modelUnsupportedError;
+
+                                inferenceError = modelUnsupportedError.Message;
+
+                                classification.IsConnectivityFailure = false;
+                            }
+                            else if (allowNoToolsRestart)
+                            {
+                                if (failureObservation is null)
+                                {
+                                    logger.LogInformation(
+                                        "Model does not support tools; retrying without local tools (exception type {ExceptionType}).",
+                                        streamingMoveNextFailure!.GetType().FullName);
+                                }
+                                else
+                                {
+                                    if (compatibilityAttempt?.TryReport() != false)
+                                    {
+                                        LogObservedModelFailure(LogLevel.Warning, lease, failureObservation, streamingMoveNextFailure,
+                                            grimoireTurn.SessionId, streamAccountingLocal.RunId, restartingWithoutTools: true);
+                                    }
+                                }
+
+                                InferenceNotice notice = new(InferenceNoticeCode.ToolCompatibilityRestart);
+
+                                if (!operationalNotices.Any(static existing => existing.Code == InferenceNoticeCode.ToolCompatibilityRestart))
+                                {
+                                    operationalNotices.Add(notice);
+
+                                    if (streaming)
+                                    {
+                                        yield return new IntelligenceEvent(IntelligenceEventType.Status, notice.Message);
+                                    }
+                                }
+
+                                streamUsesTools = false;
+
+                                streamToolCompatibilityRetry = true;
+
+                                inferenceError = null;
+
+                                streamingMoveNextFailure = null;
+
+                                classification.IsConnectivityFailure = false;
+
+                                streamOuterRestart = true;
+                            }
+                            else if (!streaming && streamingMoveNextFailure is not null)
+                            {
+                                if (failureObservation is null)
+                                {
+                                    logger.LogError(
+                                        "Hub inference failed; exception type {ExceptionType}.",
+                                        streamingMoveNextFailure.GetType().FullName);
+                                }
+                                else
+                                {
+                                    LogObservedModelFailure(
+                                        ShouldDeferTurnToNextCandidate(seed, canFallBack, classification, streamAccumulator.Length) ? LogLevel.Warning : LogLevel.Error,
+                                        lease, failureObservation, streamingMoveNextFailure,
+                                        grimoireTurn.SessionId, streamAccountingLocal.RunId, restartingWithoutTools: false);
+                                }
+
+                                if (!ShouldDeferTurnToNextCandidate(
+                                        seed,
+                                        canFallBack,
+                                        classification,
+                                        streamAccumulator.Length))
+                                {
+                                    await grimoireTurnWriter
+                                        .ResolveInterruptedAndMarkFinalizedAsync(
+                                            grimoireTurn,
+                                            null,
+                                            CancellationToken.None,
+                            interruptionOutcome: RecordTerminal(inferenceTypedError ?? new Error(ErrorCodes.Hub.Error, inferenceError)))
+                                        .ConfigureAwait(false);
+                                }
+
+                                classification.BufferedTerminal = Result<PromptTurnResult>.Failure(
+                                    inferenceTypedError ?? new Error(
+                                        ErrorCodes.Hub.Error,
+                                        inferenceError));
+                            }
+                            else if (failureObservation is not null)
+                            {
+                                LogObservedModelFailure(
+                                        ShouldDeferTurnToNextCandidate(seed, canFallBack, classification, streamAccumulator.Length) ? LogLevel.Warning : LogLevel.Error,
+                                        lease, failureObservation, streamingMoveNextFailure,
+                                        grimoireTurn.SessionId, streamAccountingLocal.RunId, restartingWithoutTools: false);
                             }
 
-                            forwardToolCallIndex++;
+                            break;
                         }
 
-                        streamFinishReason = "tool_calls";
+                        ChatResponse combinedRound = bufferedRoundResponse ?? roundUpdates.ToChatResponse();
 
-                        break;
+                        strategyRecovery.CompleteProviderRound(chatMessages);
+
+                        if (streaming)
+                        {
+                            ChatCompletionUsage? streamingUsage = MapUsageDetails(combinedRound.Usage);
+
+                            await RecordProviderCallUsageAsync(
+                                    streamAccountingLocal,
+                                    streamingUsage,
+                                    lease.Provider.Name,
+                                    targetModel,
+                                    streamPurpose,
+                                    CancellationToken.None, roundUsageCommit)
+                                .ConfigureAwait(false);
+
+                            streamAccumulatedUsage = AccumulateUsage(streamAccumulatedUsage, streamingUsage);
+
+                            if (completedProviderCall is not null)
+                            {
+                                yield return new IntelligenceEvent(IntelligenceEventType.ProviderCall, string.Empty)
+                                {
+                                    ProviderCall = completedProviderCall with
+                                    {
+                                        FinishReason = ReadReportedFinishReason(combinedRound.FinishReason),
+                                        Usage = ReadReportedUsage(combinedRound.Usage),
+                                    },
+                                };
+                            }
+                        }
+
+                        if (correctingSequence || (streamToolRoundCount == 0 && metamagic?.RequestedPair is not null))
+                        {
+                            correctingSequence = false;
+
+                            providerChatOptions = metamagic?.DescribeToProvider(streamChatOptions) ?? streamChatOptions;
+                        }
+
+                        toolCalls = ToolExecutionPipeline.CollectActionableFunctionCalls(combinedRound);
+
+                        Result toolCallAdmission = answerOnly && toolCalls.Count != 0
+                            ? Result.Failure(new Error(ErrorCodes.Hub.ProviderToolCallInvalid,
+                                "The requested prerequisite was not confirmed. Only a final answer is allowed.")
+                            {
+                                FailureEvidence = new(TurnFailurePhase.ToolPrecondition, TurnEffectState.NotDispatched,
+                                    TurnRecoveryAction.InspectSession, 0),
+                            })
+                            : ToolExecutionPipeline.ValidateProviderToolCalls(toolCalls);
+
+                        if (toolCallAdmission.IsFailure)
+                        {
+                            inferenceTypedError = toolCallAdmission.Error;
+
+                            inferenceError = toolCallAdmission.Error.Message;
+
+                            streamAccountingStatus = InferenceRunStatus.Failed;
+
+                            break;
+                        }
+
+                        if (metamagic is not null) sequenceMetrics?.ObserveActor(toolCalls);
+
+                        Result<MetamagicAttempt.Proposal?> proposal = metamagic is null
+                            ? Result<MetamagicAttempt.Proposal?>.Success(null)
+                            : metamagic.Decode(toolCalls, roundUpdates, streamToolRoundCount);
+
+                        if (metamagic is not null && toolCalls.Count != 0)
+                        {
+                            sequenceMetrics?.ObserveProposal(metamagic.ProposalOutcome);
+
+                            logger.LogInformation("Metamagic proposal {Attempt} {Round} {Outcome}",
+                                workAttempt!.Id, streamToolRoundCount, metamagic.ProposalOutcome);
+                        }
+
+                        if (metamagic?.IsUnplannedCall(toolCalls, roundUpdates) == true)
+                        {
+                            unplannedSequenceRead = metamagic.UsesSequence;
+
+                            if (sequenceMetrics is not null) sequenceMetrics.NoPlan++;
+
+                            RecordDecision(MetamagicDisposition.NoAuthoredPlan);
+                        }
+
+                        if (metamagic?.IsSearch == true && toolCalls.Count != 0)
+                            logger.LogInformation("Metamagic input {Attempt} {Round} {Outcome}",
+                                workAttempt!.Id, streamToolRoundCount, metamagic.InputOutcome);
+
+                        if (proposal.IsFailure)
+                        {
+                            if (streamAccumulator.Length == 0 && string.IsNullOrEmpty(combinedRound.Text)
+                                && metamagic?.TryCorrectSequence(proposal.Error) == true)
+                            {
+                                inferenceToken.ThrowIfCancellationRequested();
+
+                                correctingSequence = true;
+
+                                if (sequenceMetrics is not null) sequenceMetrics.Corrections++;
+
+                                logger.LogInformation("Metamagic correction {Attempt} {Round} invalidSequence",
+                                    workAttempt!.Id, streamToolRoundCount);
+
+                                continue;
+                            }
+
+                            inferenceTypedError = proposal.Error;
+
+                            inferenceError = proposal.Error.Message;
+
+                            streamAccountingStatus = InferenceRunStatus.Failed;
+
+                            break;
+                        }
+
+                        deferredAction = proposal.Value;
+
+                        rawRoundReasoning = CollectRawReasoningContent(combinedRound);
+
+                        roundText = combinedRound.Text;
+
+                        bool roundHasText = streamAccumulator.Length > 0 || !string.IsNullOrEmpty(combinedRound.Text);
+
+                        if (ProviderAttemptCommitTracker.CommitsOnCompleteToolProposal(toolCalls.Count > 0))
+                        {
+                            // Commit before ToolCall yield / authorize.
+                            classification.ProviderCommitted = true;
+                        }
+                        else if (ProviderAttemptCommitTracker.CommitsOnEmptySuccessfulRound(roundHasText, hasToolCalls: false))
+                        {
+                            classification.ProviderCommitted = true;
+                        }
+
+                        if (toolCalls.Count == 0)
+                        {
+                            streamFinishReason = MapChatFinishReasonToOpenAi(combinedRound.FinishReason);
+
+                            streamFinalUsage = combinedRound.Usage;
+
+                            break;
+                        }
+
+                        if (request.ForwardClientTools)
+                        {
+                            int forwardToolCallIndex = 0;
+
+                            foreach (FunctionCallContent fcc in toolCalls)
+                            {
+                                string argsSnapshot = ToolExecutionPipeline.SerializeToolArgumentsForGrimoire(fcc);
+
+                                string toolCallData = ToolExecutionPipeline.FormatToolCallEventData(fcc, argsSnapshot);
+
+                                string callId = toolExecutionPipeline.ResolveCallId(fcc);
+
+                                (observedToolCalls ??= []).Add(new PromptToolCall(callId, fcc.Name ?? string.Empty, argsSnapshot));
+
+                                if (streaming)
+                                {
+                                    yield return new IntelligenceEvent(
+                                        IntelligenceEventType.ToolCall,
+                                        fcc.Name ?? string.Empty,
+                                        toolCallData,
+                                        null,
+                                        new IntelligenceToolCallEvent(callId, fcc.Name ?? string.Empty, argsSnapshot, forwardToolCallIndex, PreserveProviderCallId: true));
+                                }
+
+                                forwardToolCallIndex++;
+                            }
+
+                            streamFinishReason = "tool_calls";
+
+                            break;
+                        }
                     }
 
                     // A cold Ollama model can become resident during the first provider response.
@@ -4374,9 +4672,18 @@ public sealed partial class WizardIntelligenceProvider(
 
                     bool roundCompletedSuccessfully = true;
 
+                    bool terminalReadFailure = false;
+
+                    ToolExecutionPipeline.ConfirmedNativeRead? confirmedRead = null;
+
+                    NativeCheckEvidence? confirmedCheck = null;
+
+                    if (sequenceMetrics is not null && metamagic is not null && toolCalls.Count > 1)
+                        sequenceMetrics.Batches++;
+
                     streamToolRoundCount++;
 
-                    streamTurnAmbients.SetProviderRound(streamToolRoundCount);
+                    streamTurnAmbients.SetProviderRound(streamToolRoundCount - hostToolRoundCount);
 
                     int toolCallIndex = 0;
 
@@ -4472,7 +4779,7 @@ public sealed partial class WizardIntelligenceProvider(
                                                 denied.CallId,
                                                 denied.ResultText,
                                                 toolCallIndex == 0 ? rawRoundReasoning : null,
-                                                toolCallIndex == 0 ? combinedRound.Text : null);
+                                                toolCallIndex == 0 ? roundText : null);
 
                                             // The model has been told it was denied; recording that
                                             // is bookkeeping and outlives the caller's token.
@@ -4495,7 +4802,7 @@ public sealed partial class WizardIntelligenceProvider(
                                                                targetModel,
                                                                auditContext,
                                                                toolCallIndex == 0 ? rawRoundReasoning : null,
-                                                               toolCallIndex == 0 ? combinedRound.Text : null,
+                                                               toolCallIndex == 0 ? roundText : null,
                                                                inferenceToken,
                                                                covenantScope)
                                                                .ConfigureAwait(false))
@@ -4559,6 +4866,21 @@ public sealed partial class WizardIntelligenceProvider(
                                     // together because they bound each other.
                                     streamTurnAmbients.Apply();
 
+                                    streamTurnContext.ReadObservation = hostAction?.Decision is MetamagicAttempt.ReadDecision read
+                                        ? new NativeReadFileObservation(read.Input, hostAction.Prerequisite!)
+                                        {
+                                            AllowTerminalEof = hostAction.TerminalSequenceRead,
+                                            CheckAuthority = metamagic!.CheckAuthority,
+                                            Ancestors = hostAction.Ancestors,
+                                        }
+                                        : deferredAction is MetamagicAttempt.ReadDecision or MetamagicAttempt.AuthoredPlan
+                                            || (invokeFcc.Name == "read_file"
+                                                && (unplannedSequenceRead || metamagic?.History is not null
+                                                    || (streamToolRoundCount == 1 && metamagic?.RequiresPrerequisite == true)))
+                                            ? new NativeReadFileObservation() : null;
+
+                                    streamTurnContext.CheckObservation = metamagic?.Observe(invokeFcc, deferredAction, hostAction);
+
                                     try
                                     {
                                         return await toolExecutionPipeline
@@ -4602,6 +4924,14 @@ public sealed partial class WizardIntelligenceProvider(
                                     }
                                     finally
                                     {
+                                        if (sequenceMetrics is not null && hostAction is not null
+                                            && streamTurnContext.ReadObservation?.Dispatched == true)
+                                            sequenceMetrics.Dispatched++;
+
+                                        streamTurnContext.ReadObservation = null;
+
+                                        streamTurnContext.CheckObservation = null;
+
                                         liveWards.Writer.TryComplete();
                                     }
                                 }
@@ -4635,6 +4965,23 @@ public sealed partial class WizardIntelligenceProvider(
 
                                 ToolExecutionPipeline.ProcessedToolCall processed = await processTask.ConfigureAwait(false);
 
+                                onlyLocalReads &= processed.ConfirmedReadFile;
+
+                                if (metamagic is not null && processed.Denied)
+                                    RecordDecision(MetamagicDisposition.DeniedOperation);
+
+                                confirmedRead = processed.NativeRead;
+
+                                confirmedCheck = processed.NativeCheck;
+
+                                if (confirmedCheck is { } check)
+                                {
+                                    logger.LogInformation(
+                                        "Metamagic check {Profile} receipt {Receipt} run {Run} sdk {Sdk} snapshot {Snapshot} status {Status} exit {Exit} tests {Total} passed {Passed} failed {Failed} skipped {Skipped} identity {Identity} configuration {Configuration} complete {Complete}",
+                                        check.Profile, check.Receipt, check.Run, check.Binding.Sdk.Version, check.Binding.Snapshot,
+                                        check.Status, check.Exit, check.Total, check.Passed, check.Failed, check.Skipped, check.Identity, check.Configuration, check.CompleteOutput);
+                                }
+
                                 if (askHumanReservation is not null) liveRecoveryQuestion = null;
 
                                 if (processed.Sensitivity is { } toolSensitivity)
@@ -4649,6 +4996,9 @@ public sealed partial class WizardIntelligenceProvider(
                                     : TurnFailureEvidence.FromToolOutcome(processed.ToolOutcome, processed.ToolName, streamToolRoundCount - 1, toolCallIndex);
 
                                 if (toolFailure is not null) (roundFailures ??= []).Add(toolFailure);
+
+                                terminalReadFailure = hostAction is null && toolCalls.Count == 1
+                                    && metamagic?.ShouldStopAfterMissing(processed, toolFailure) == true;
 
                                 roundCompletedSuccessfully &= !processed.Failed && !processed.Denied && toolFailure is null;
 
@@ -4685,7 +5035,10 @@ public sealed partial class WizardIntelligenceProvider(
                                     processed.CallId,
                                     processed.ModelResultText ?? processed.ResultText,
                                     toolCallIndex == 0 ? rawRoundReasoning : null,
-                                    toolCallIndex == 0 ? combinedRound.Text : null);
+                                    toolCallIndex == 0 ? roundText : null);
+
+                                if (confirmedRead is { Evidence.VerifiedLastLine: null } && roundCompletedSuccessfully)
+                                    metamagic?.History?.Observe(confirmedRead, chatMessages[^1]);
 
                                 if (CanDiscloseWorkspaceMutations())
                                     toolLoopProgressDetector.WorkspaceMutations.Associate(chatMessages[^1], processed.CommittedWorkspaceMutations);
@@ -4854,6 +5207,9 @@ public sealed partial class WizardIntelligenceProvider(
                         break;
                     }
 
+                    if (streamToolRoundCount == 1 && metamagic?.RequiresPrerequisite == true)
+                        answerOnly = !roundCompletedSuccessfully || !metamagic.ConfirmedPrerequisite(confirmedRead);
+
                     bool offeredGuidance = strategyRecovery.Offer(
                         chatMessages,
                         firstToolExchangeMessage,
@@ -4865,7 +5221,30 @@ public sealed partial class WizardIntelligenceProvider(
                         externalOperationErrors == toolCalls.Count,
                         roundCompletedSuccessfully,
                         repeatedRound,
-                        covenantScope?.Protection is not null || covenantScope?.DerivedSensitivity?.Level is ContentSensitivity.CovenantDerived);
+                        covenantScope?.Protection is not null || covenantScope?.DerivedSensitivity?.Level is ContentSensitivity.CovenantDerived,
+                        terminalReadFailure);
+
+                    if (hostAction is not null)
+                    {
+                        if ((confirmedRead?.ReceiptId ?? confirmedCheck?.Receipt) is { } successor)
+                        {
+                            continuation?.Confirm(logger, successor);
+
+                            if (sequenceMetrics is not null && confirmedRead is not null)
+                            {
+                                if (confirmedRead.Evidence.VerifiedLastLine.HasValue) sequenceMetrics.Eof++;
+                                else sequenceMetrics.Exact++;
+                            }
+
+                            RecordDecision(MetamagicDisposition.ExecutedCallback);
+                        }
+                        else
+                            continuation?.Retire(logger, "unconfirmed");
+
+                        if (metamagic?.IsSearch == true)
+                            logger.LogInformation("Metamagic dispatch {Attempt} {Round} {Outcome}",
+                                workAttempt!.Id, hostAction.Decision.Round, confirmedRead is not null ? "confirmed" : "retired");
+                    }
 
                     if (repeatedRound && !offeredGuidance)
                     {
@@ -4906,6 +5285,104 @@ public sealed partial class WizardIntelligenceProvider(
                         streamAccountingStatus = InferenceRunStatus.Failed;
 
                         break;
+                    }
+
+                    if (metamagic is not null)
+                    {
+                        int round = streamToolRoundCount - 1;
+
+                        bool mayReuse = !repeatedRound && !offeredGuidance && roundCompletedSuccessfully
+                            && workAttempt is { WasSteered: false };
+
+                        bool unprotected = !streamTurnContext.ProtectedContent
+                            && covenantScope?.Protection is null && covenantScope?.DerivedSensitivity is null;
+
+                        var page = mayReuse && unprotected && unplannedSequenceRead ? confirmedRead?.Evidence : null;
+
+                        MetamagicReadPair? paging = metamagic.ObservePaging(unplannedSequenceRead, page);
+
+                        // Keep ordinary tool results identical across sends. A transient rewrite can
+                        // invalidate the provider's cached prefix even after the hint has been removed.
+                        if (mayReuse && unprotected && (paging is not null || metamagic.IsSequenceDiscovery(streamChatOptions, toolCalls)))
+                        {
+                            MetamagicReadPair[] pairs = paging is not null ? [paging] : MetamagicAttempt.SearchPairs(chatMessages[^1]);
+
+                            var named = MetamagicReadPair.Named(pairs, request.Prompt);
+
+                            var candidate = named ?? pairs.FirstOrDefault();
+
+                            if (sequenceMetrics is not null) sequenceMetrics.Opportunities += pairs.Length;
+
+                            if (pairs.Length == 2 && named is null && metamagic.RanksDiscovery)
+                            {
+                                var budget = workAttempt!.Work.Metamagic!;
+
+                                MetamagicSelectorResult? ranking = null;
+
+                                try
+                                {
+                                    candidate = await metamagic.RankDiscoveryAsync(pairs,
+                                        (first, second, token) => MetamagicSelector.SelectAsync(ModelCallExecutor,
+                                            chatClientFactory, settings.Value, lease, first, second,
+                                            budget.DisplacedTokens, budget.FallbackTokens, token,
+                                            discoveryHits: (pairs[0].Hits, pairs[1].Hits)),
+                                        result => ranking = result, inferenceToken).ConfigureAwait(false);
+                                }
+                                finally
+                                {
+                                    if (sequenceMetrics is not null) sequenceMetrics.Selections += ranking?.Sends ?? 0;
+
+                                    if (ranking is not null && await RecordSelectionAsync(ranking, workAttempt.Id,
+                                        round, streamAccountingLocal, lease.Provider.Name).ConfigureAwait(false) is { } charged)
+                                        streamAccumulatedUsage = AccumulateUsage(streamAccumulatedUsage, charged);
+                                }
+                            }
+
+                            if (candidate is not null)
+                                discovery = (toolCalls[^1].CallId, chatMessages[^1], paging is not null, candidate);
+                        }
+
+                        if (metamagic.SupportsSelection)
+                        {
+                            var selection = workAttempt!.Work.Metamagic!;
+
+                            MetamagicSelectorResult? measurement = null;
+
+                            try
+                            {
+                                scheduledAction = await metamagic.SettleSelectionAsync(round, confirmedRead, mayReuse,
+                                    (first, second, token) => MetamagicSelector.SelectAsync(ModelCallExecutor,
+                                        chatClientFactory, settings.Value, lease, first, second,
+                                        selection.DisplacedTokens, selection.FallbackTokens, token),
+                                    result => measurement = result, inferenceToken,
+                                    () => logger.LogInformation("Metamagic boundary {Attempt} {Round} {Work} {Revision} {Author}",
+                                        workAttempt.Id, round, workAttempt.Work.Id, metamagic.Revision, metamagicAuthor))
+                                    .ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                if (measurement is not null && await RecordSelectionAsync(measurement, workAttempt.Id,
+                                    round, streamAccountingLocal, lease.Provider.Name).ConfigureAwait(false) is { } charged)
+                                    streamAccumulatedUsage = AccumulateUsage(streamAccumulatedUsage, charged);
+                            }
+                        }
+                        else
+                        {
+                            scheduledAction = metamagic.Settle(round, confirmedRead, mayReuse, confirmedCheck);
+                        }
+
+                        if (sequenceMetrics is not null && metamagic.GuardMissed) sequenceMetrics.GuardMisses++;
+
+                        metamagicMiss = metamagic.PlanOutcome
+                            ?? (deferredAction is not null && scheduledAction is null ? "guardMiss" : null);
+
+                        logger.LogInformation("Metamagic settlement {Attempt} {Round} {Eligible} {Outcome}",
+                            workAttempt!.Id, round, metamagic.EligibleCount ?? -1,
+                            scheduledAction is not null ? "reserved" : metamagicMiss ?? metamagic.FallbackReason);
+
+                        if (metamagic.IsSearch)
+                            logger.LogInformation("Metamagic guard {Attempt} {Round} {Outcome}", workAttempt!.Id, round,
+                                scheduledAction is not null ? "passed" : metamagic.GuardMissed ? "missed" : "notRequested");
                     }
                 }
 
@@ -5100,7 +5577,7 @@ public sealed partial class WizardIntelligenceProvider(
 
                                         Result<CovenantDispatchAdmission?> retryAdmission = await AcknowledgeCovenantDispatchAsync(
                                             covenantScope, streamCovenantDispatch, lease, targetModel, false,
-                                            streamSystemPromptDocument, chatMessages, retryOptions, retryContextBreakdown, ct)
+                                            streamSystemPromptDocument, chatMessages, retryOptions, retryContextBreakdown, ct, localReadContinuation)
                                             .ConfigureAwait(false);
 
                                         if (retryAdmission.IsFailure)
@@ -8446,13 +8923,13 @@ public sealed partial class WizardIntelligenceProvider(
         IReadOnlyList<MeAiChatMessage> messages,
         ChatOptions chatOptions,
         ContextTokenBreakdown breakdown,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool localReadContinuation)
     {
         if (covenantScope?.CampaignPreparation is { IsCompletedSuccessfully: true } prepared
             && prepared.Result.IsSuccess
             && prepared.Result.Value is { } campaign)
         {
-            Result valid = await campaign.ValidateAsync(cancellationToken).ConfigureAwait(false);
+            Result valid = await campaign.ValidateAsync(cancellationToken, localReadContinuation).ConfigureAwait(false);
 
             if (valid.IsFailure)
             {
@@ -8525,7 +9002,7 @@ public sealed partial class WizardIntelligenceProvider(
             && acknowledgedPreparation.Result.IsSuccess
             && acknowledgedPreparation.Result.Value is { } acknowledgedCampaign)
         {
-            Result valid = await acknowledgedCampaign.ValidateAsync(cancellationToken).ConfigureAwait(false);
+            Result valid = await acknowledgedCampaign.ValidateAsync(cancellationToken, localReadContinuation).ConfigureAwait(false);
 
             if (valid.IsFailure)
             {
@@ -8646,7 +9123,8 @@ public sealed partial class WizardIntelligenceProvider(
         Func<SystemPromptAttributionMap?>? systemPromptAttribution = null,
         ToolLoopProgressDetector? progress = null,
         bool discloseWorkspaceMutations = false,
-        ToolStrategyRecovery? strategyRecovery = null)
+        ToolStrategyRecovery? strategyRecovery = null,
+        ToolStrategyRecovery.DiscoveryHint? discoveryHint = null)
     {
         int contextWindowLimit = ArcanumSettingClamps.ContextWindowLimit(lease.Provider.ContextWindowLimit);
         ModelCallContext context = BuildModelCallContext(lease, request);
@@ -8678,7 +9156,15 @@ public sealed partial class WizardIntelligenceProvider(
         // Last call's optional facts must not evict fresh evidence or semantic materializations.
         progress?.WorkspaceMutations.RemoveProjection(chatMessages);
 
-        if (ledger is not null && onSemanticDropped is not null)
+        // Optional guidance must yield before any evidence or semantic material.
+        if (discoveryHint is not null && Count(chatMessages) > contextWindowLimit)
+        {
+            discoveryHint.Dispose();
+
+            latestFullBreakdown = null;
+        }
+
+        if (latestFullBreakdown is null && ledger is not null && onSemanticDropped is not null)
         {
             CascadeSemanticDrops(
                 ledger,
@@ -9263,6 +9749,34 @@ public sealed partial class WizardIntelligenceProvider(
         return protection?.WithUsageCommit(usageCommit);
     }
 
+    // A cancelled or declined selection can still incur a provider charge. Retain
+    // the fast role's own model for pricing, independently of Wizard's next call.
+    private async Task<ChatCompletionUsage?> RecordSelectionAsync(MetamagicSelectorResult result,
+        Guid attemptId, int round, TurnAccountingHandle accounting, string provider)
+    {
+        logger.LogInformation(
+            "Metamagic selection {Attempt} {Round} {Eligible} {Outcome} {Sends} {InputTokens} {OutputTokens} {Milliseconds} {Bound}",
+            attemptId, round, 2, result.Outcome, result.Sends, result.InputTokens ?? -1,
+            result.OutputTokens ?? -1, result.ElapsedMilliseconds, result.CostBound ?? -1);
+
+        if (result.Sends == 0) return null;
+
+        logger.LogInformation("Metamagic charge {Attempt} {Round} {Call}",
+            attemptId, round, result.ModelCallId ?? "unknown");
+
+        if (result.Model is not { } model || MapUsageDetails(result.Usage) is not { } usage)
+        {
+            accounting.RecordUncertainProviderEffect();
+
+            return null;
+        }
+
+        await RecordProviderCallUsageAsync(accounting, usage, provider, model, ModelCallPurpose.MetamagicSelection,
+            CancellationToken.None).ConfigureAwait(false);
+
+        return usage;
+    }
+
     private async Task RecordProviderCallUsageAsync(
         TurnAccountingHandle accounting,
         ChatCompletionUsage? usage,
@@ -9294,6 +9808,7 @@ public sealed partial class WizardIntelligenceProvider(
         string purpose = callPurpose switch
         {
             ModelCallPurpose.ToolContinuation => "tool-continuation",
+            ModelCallPurpose.MetamagicSelection => "metamagic-selection",
             ModelCallPurpose.StructuredOutputRetry => "structured-output-retry",
             ModelCallPurpose.ToolCompatibilityRetry => "tool-compatibility-retry",
             _ => "chat",

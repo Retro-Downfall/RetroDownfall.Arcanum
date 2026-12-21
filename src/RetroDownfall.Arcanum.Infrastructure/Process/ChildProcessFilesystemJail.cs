@@ -233,6 +233,9 @@ internal static class ChildProcessFilesystemJail
         return new BrokerExecutableScope(previous);
     }
 
+    internal static string? WindowsBrokerPath => WindowsBrokerExecutableForTests.Value
+        ?? (SandboxExecHelper.IsBrokerCapableHost ? Environment.ProcessPath : null);
+
     private static readonly AsyncLocal<string?> WindowsBrokerExecutableForTests = new();
 
     private sealed class BrokerExecutableScope(string? previous) : IDisposable

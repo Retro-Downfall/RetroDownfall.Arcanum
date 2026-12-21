@@ -127,6 +127,11 @@ printf '%s\0' \
   RetroDownfall.Arcanum.Tests.Guild.WorkspaceLeaseDirectoryCreationTests \
   RetroDownfall.Arcanum.Tests.Guild.WorkspaceLeaseDirectoryRemovalTests \
   RetroDownfall.Arcanum.Tests.Workspaces.WorkspaceMutationFenceWriterTests \
+  --required-case RetroDownfall.Arcanum.Tests.Build.AiReflectionProductionClosureTests.Every_compiled_production_project_is_free_of_unsafe_ai_reflection_entry_points \
+  --required-case RetroDownfall.Arcanum.Tests.Build.AiReflectionProductionClosureTests.Build_output_project_files_are_not_authored_production_projects \
+  --required-case RetroDownfall.Arcanum.Tests.Guild.GuildQuestStoreTests.Qualified_provider_wire_covers_closed_function_schema_call_and_result \
+  --required-case RetroDownfall.Arcanum.Tests.Cli.CliSurfaceTests.Committed_command_map_matches_the_live_tree \
+  --required-case RetroDownfall.Arcanum.Tests.Cli.CliSurfaceTests.Command_map_generation_is_byte_for_byte_stable \
   --required-case RetroDownfall.Arcanum.Tests.Guild.GuildLocalHostPolicyTests.Financial_off_mixed_cohort_uses_two_running_Arcanum_hosts_and_replays_after_restart \
   --required-case RetroDownfall.Arcanum.Tests.Guild.GuildLocalHostPolicyTests.Provider_informational_tool_reaches_the_authenticated_waiting_peer_once \
   --required-case RetroDownfall.Arcanum.Tests.Guild.GuildLocalHostPolicyTests.Lost_remote_portal_acknowledgement_survives_driver_replacement_without_resending_the_body \

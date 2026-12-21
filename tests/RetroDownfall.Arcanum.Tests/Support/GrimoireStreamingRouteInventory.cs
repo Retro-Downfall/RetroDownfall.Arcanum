@@ -22,7 +22,7 @@ internal enum StreamingConstructKind : byte
     /// <summary>A call to a streaming writer's response preparation helper.</summary>
     ResponsePreparationInvocation = 1,
 
-    /// <summary>A call to the shared NDJSON writer — one per native inference route.</summary>
+    /// <summary>A direct or wrapped call to the shared NDJSON writer.</summary>
     NdjsonWriterInvocation = 2,
 
     /// <summary>A response content type assigned from a streaming media-type literal.</summary>
@@ -51,6 +51,9 @@ internal enum StreamingEntryProofKind : byte
 
     /// <summary>Framed by a third-party package whose writer this codebase does not own.</summary>
     ThirdPartyFraming = 4,
+
+    /// <summary>A shared dispatch with its billable authority classified at each calling route.</summary>
+    SharedWriterDispatch = 5,
 }
 
 /// <summary>One authored streaming construct, normalized so a catalog can name it exactly.</summary>
@@ -191,7 +194,7 @@ internal static class GrimoireStreamingRouteScanner
                 {
                     "PrepareResponse" => StreamingConstructKind.ResponsePreparationInvocation,
 
-                    "WriteStreamAsync" => StreamingConstructKind.NdjsonWriterInvocation,
+                    "WriteStreamAsync" or "ExecuteAuthoredStreamAsync" => StreamingConstructKind.NdjsonWriterInvocation,
 
                     "Stream" when TerminalName(ReceiverOf(invocation.Expression)) == "Results" =>
                         StreamingConstructKind.ByteStreamResult,
@@ -326,9 +329,10 @@ internal static class GrimoireStreamingRouteScanner
     /// The catalog: every streaming construct this repository authors, and what it is.
     /// </summary>
     /// <remarks>
-    /// Nineteen entries cover fifteen surfaces and four constructs in shared writers. Shared response
-    /// framing carries no route pattern and opens no producer, so it is classified <c>FiniteDrain</c>.
-    /// Each route using the writer has its own entry and classification.
+    /// Twenty entries cover fifteen surfaces and five shared constructs. Shared response framing
+    /// carries no route pattern and opens no producer, so it is classified <c>FiniteDrain</c>.
+    /// The shared authored dispatch inherits the billable classification of its callers. Each route
+    /// using the writer has its own entry and classification.
     /// </remarks>
     internal static IReadOnlyList<StreamingCatalogEntry> Catalog() =>
     [
@@ -408,7 +412,7 @@ internal static class GrimoireStreamingRouteScanner
             StreamingEntryProofKind.ProviderAlreadyBilling),
 
         new(
-            new("src/RetroDownfall.Arcanum.Api/Tower/PromptEndpoints.cs", "PromptEndpoints", "MapPromptEndpoints(1)", StreamingConstructKind.NdjsonWriterInvocation, "/prompts/{id:guid}/execute-stream", "InferenceExecuteWriter.WriteStreamAsync(ctx,intelligence,resolvedPing.Value.Request,ctx.RequestAborted,auditContext:null,resolvedPing.Value.Campaign)"),
+            new("src/RetroDownfall.Arcanum.Api/Tower/PromptEndpoints.cs", "PromptEndpoints", "MapPromptEndpoints(1)", StreamingConstructKind.NdjsonWriterInvocation, "/prompts/{id:guid}/execute-stream", "InferenceWorkEndpoints.ExecuteAuthoredStreamAsync(ctx,workRegistry,newPingRequest(body.UserMessage,SessionId:body.SessionId),intelligence,ct=>PreparePromptExecuteAsync(id,workspace,body,repo,renderer,workspaceResolver,campaignRepository,ctx,ct))"),
             "/api/prompts/{id:guid}/execute-stream",
             "Prompt_ExecuteStream",
             "NDJSON",
@@ -417,13 +421,22 @@ internal static class GrimoireStreamingRouteScanner
             StreamingEntryProofKind.ProviderAlreadyBilling),
 
         new(
-            new("src/RetroDownfall.Arcanum.Api/Tower/SpellExecutionEndpoints.cs", "SpellExecutionEndpoints", "MapSpellExecutionEndpoints(1)", StreamingConstructKind.NdjsonWriterInvocation, "/spells/{name}/execute-stream", "InferenceExecuteWriter.WriteStreamAsync(ctx,intelligence,resolvedPing.Value.Request,ctx.RequestAborted,auditContext:null,resolvedPing.Value.Campaign)"),
+            new("src/RetroDownfall.Arcanum.Api/Tower/SpellExecutionEndpoints.cs", "SpellExecutionEndpoints", "MapSpellExecutionEndpoints(1)", StreamingConstructKind.NdjsonWriterInvocation, "/spells/{name}/execute-stream", "InferenceWorkEndpoints.ExecuteAuthoredStreamAsync(ctx,workRegistry,newPingRequest(body.Prompt,SessionId:body.SessionId),intelligence,ct=>PrepareSpellExecuteAsync(name,workspace,version,body,repo,workspaceResolver,campaignRepository,ctx,ct))"),
             "/api/spells/{name}/execute-stream",
             "Spell_ExecuteStream",
             "NDJSON",
             GrimoireStreamAuthority.LiveGrimoire,
             GrimoireStreamClass.BillableDrain,
             StreamingEntryProofKind.ProviderAlreadyBilling),
+
+        new(
+            new("src/RetroDownfall.Arcanum.Api/Intelligence/InferenceWorkEndpoints.cs", "InferenceWorkEndpoints", "ExecuteAuthoredStreamAsync(5)", StreamingConstructKind.NdjsonWriterInvocation, "<none>", "InferenceExecuteWriter.WriteStreamAsync(context,intelligence,canonical.Request,context.RequestAborted,campaign:canonical.Campaign)"),
+            "<shared writer>",
+            "<shared writer>",
+            "NDJSON",
+            GrimoireStreamAuthority.LiveGrimoire,
+            GrimoireStreamClass.BillableDrain,
+            StreamingEntryProofKind.SharedWriterDispatch),
 
         new(
             new("src/RetroDownfall.Arcanum.Api/Intelligence/WebWorkflowEndpoints.cs", "WebWorkflowEndpoints", "HandleResearchAsync(4)", StreamingConstructKind.StreamingContentTypeAssignment, "<none>", "httpContext.Response.ContentType=\"application/x-ndjson\""),

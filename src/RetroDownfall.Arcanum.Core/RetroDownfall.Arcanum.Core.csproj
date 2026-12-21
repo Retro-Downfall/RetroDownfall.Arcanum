@@ -50,6 +50,9 @@
 
     <InternalsVisibleTo Include="RetroDownfall.Arcanum.Tests" />
 
+    <!-- The offline Native AOT owner replays the same closed graph compiler as the host. -->
+    <InternalsVisibleTo Include="RetroDownfall.Arcanum.Metamagic" />
+
     <!-- Long Rest live capability issuance belongs to authenticated API composition. -->
     <InternalsVisibleTo Include="RetroDownfall.Arcanum.Api" />
 

@@ -20,6 +20,8 @@ internal sealed class ToolInvocationRecovery(IToolInvocationStore store, Grimoir
 
     internal bool CompletionRecorded { get; private set; }
 
+    internal bool ResultConfirmed { get; private set; }
+
     internal bool OwnerResultRecorded { get; private set; }
 
     internal ToolInvocationCompletion? OwnerCompletion =>
@@ -99,7 +101,7 @@ internal sealed class ToolInvocationRecovery(IToolInvocationStore store, Grimoir
                 return false;
         }
 
-        _ = await store.ConfirmAsync(key, key.Receipt.ResultEntryId, ct).ConfigureAwait(false);
+        ResultConfirmed = (await store.ConfirmAsync(key, key.Receipt.ResultEntryId, ct).ConfigureAwait(false)).IsSuccess;
 
         return true;
     }

@@ -1,4 +1,7 @@
+using System.Text.Json;
 using RetroDownfall.Arcanum.Api.Intelligence;
+using RetroDownfall.Arcanum.Infrastructure.Mcp;
+using RetroDownfall.Arcanum.Tests.Support;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Storage;
 
@@ -631,6 +634,50 @@ public sealed class ContextMaterializationLedgerTests
                 return AttachmentMemoryGateAmbient.TryResolve(attachmentId, out _);
             });
         }
+    }
+
+    [Fact]
+    public async Task Metamagic_compaction_preserves_the_best_workspace_chunk_and_non_workspace_materializations()
+    {
+        Guid session = Guid.NewGuid();
+
+        var ledger = CreateLedger(session);
+
+        foreach (var kind in new[] { ContextMaterializationSourceKind.ExplicitContextPin, ContextMaterializationSourceKind.AttachmentRag,
+            ContextMaterializationSourceKind.WorkspaceRag, ContextMaterializationSourceKind.WorkspaceRag })
+        {
+            string id = ledger.Entries.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            Assert.True(ledger.Accept(Candidate(session, kind, id, contentHash: id), materialized: true).Accepted);
+        }
+
+        await using ScriptedMcpClient client = new(1);
+
+        using var schema = JsonDocument.Parse("{}");
+
+        McpBridgeTool read = new("read_file", "read", schema.RootElement, client, 4096);
+
+        var root = Path.GetTempPath();
+
+        MetamagicAttempt baseline = new(read, root, new(MetamagicHarness.Baseline, root));
+
+        baseline.Prepare(ledger, 1);
+
+        Assert.Equal(4, ledger.Entries.Count);
+
+        MetamagicAttempt combined = new(read, root, new(MetamagicHarness.Combined, root));
+
+        combined.Prepare(ledger, 0);
+
+        Assert.Equal(4, ledger.Entries.Count);
+
+        combined.Prepare(ledger, 1);
+
+        Assert.False(ledger.CompactOptionalWorkspace());
+
+        Assert.Equal(["0", "1", "2"], ledger.Entries.Select(entry => entry.Identity.SourceId));
+
+        Assert.Equal(0, ledger.DroppedWorkspaceRagChunks);
     }
 
     private static ContextMaterializationLedger CreateLedger(Guid sessionId) =>

@@ -10,7 +10,7 @@ using RetroDownfall.Arcanum.Infrastructure.Security;
 namespace RetroDownfall.Arcanum.Api.Intelligence;
 
 /// <summary>Counts text using the pinned Qwen BPE vocabulary and merge order in an installed Ollama bundle.</summary>
-internal sealed partial class OllamaQwenTokenizer
+internal sealed partial class OllamaQwenTokenizer : IOllamaTokenizerCatalog
 {
     internal const string EncodingId = "qwen3.8-flash-next";
 
@@ -38,12 +38,18 @@ internal sealed partial class OllamaQwenTokenizer
 
     private ManifestProfile? _lastManifest;
 
-    internal string? FindQualifiedManifestDigest(string model) => FindQualifiedManifest(model)?.Digest;
+    public string? FindQualifiedManifestDigest(string model) => FindQualifiedManifest(model)?.Digest;
 
-    internal static bool SupportsRuntimeVersion(string digest, string version) =>
-        (digest is not (GgufManifestDigest or OrnithManifestDigest)) || version == "0.40.21";
+    internal static bool SupportsRuntimeVersion(string digest, string version) => digest switch
+    {
+        OrnithGgufManifestDigest => version is "0.40.22" or "0.40.23" or "0.40.24",
+        GgufManifestDigest => version is "0.40.21" or "0.40.23" or "0.40.25",
+        OrnithManifestDigest => version == "0.40.21",
+        Qwen4ManifestDigest => version == "0.40.25",
+        _ => true,
+    };
 
-    internal InferenceTextCounter? TryResolve(string model, string expectedDigest)
+    public InferenceTextCounter? TryResolve(string model, string expectedDigest)
     {
         if (FindQualifiedManifest(model) is not { } manifest || manifest.Digest != expectedDigest)
         {
@@ -65,6 +71,8 @@ internal sealed partial class OllamaQwenTokenizer
                 {
                     GgufEncodingId => LoadGguf(blobs),
                     OrnithEncodingId => LoadOrnith(blobs),
+                    Qwen4EncodingId => LoadQwen4(blobs),
+                    OrnithGgufEncodingId => LoadOrnithGguf(blobs),
                     _ => Load(blobs),
                 };
 
@@ -85,7 +93,7 @@ internal sealed partial class OllamaQwenTokenizer
 
     private static FileInfo? FindManifest(string model)
     {
-        if (!TryParseTag(model, out string modelNamespace, out string modelName, out string tag))
+        if (!TryParseTag(model, out string registryName, out string modelNamespace, out string modelName, out string tag))
         {
             return null;
         }
@@ -113,11 +121,22 @@ internal sealed partial class OllamaQwenTokenizer
         {
             string blobs = Path.GetFullPath(Path.Combine(root, "blobs"));
 
-            string registry = Path.Combine(root, "manifests-v2", "ollama.com");
+            string manifests = Path.Combine(root, "manifests-v2");
+
+            string registry = Path.Combine(manifests, registryName);
 
             string modelDirectory = Path.Combine(registry, modelNamespace, modelName);
 
             string name = Path.Combine(modelDirectory, tag);
+
+            if (registryName == "hf.co"
+                && (!IsExactDirectory(manifests, registryName)
+                    || !IsExactDirectory(registry, modelNamespace)
+                    || !IsExactDirectory(Path.Combine(registry, modelNamespace), modelName)
+                    || !HasExactEntry(modelDirectory, tag)))
+            {
+                return null;
+            }
 
             if (File.ResolveLinkTarget(name, returnFinalTarget: false) is FileInfo manifest
                 && manifest.DirectoryName == blobs
@@ -128,7 +147,7 @@ internal sealed partial class OllamaQwenTokenizer
                     ? HasExactEntry(registry, modelNamespace)
                         && HasExactEntry(Path.Combine(registry, modelNamespace), modelName)
                         && HasExactEntry(modelDirectory, tag)
-                    : model.All(static c => !char.IsAsciiLetterUpper(c))))
+                    : registryName == "hf.co" || model.All(static c => !char.IsAsciiLetterUpper(c))))
             {
                 return manifest;
             }
@@ -144,6 +163,14 @@ internal sealed partial class OllamaQwenTokenizer
     private static bool HasExactEntry(string directory, string name) =>
         Directory.EnumerateFileSystemEntries(directory, name)
             .Any(path => string.Equals(Path.GetFileName(path), name, StringComparison.Ordinal));
+
+    private static bool IsExactDirectory(string parent, string name)
+    {
+        string path = Path.Combine(parent, name);
+
+        return HasExactEntry(parent, name)
+            && (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
+    }
 
     private ManifestProfile? FindQualifiedManifest(string model)
     {
@@ -175,6 +202,8 @@ internal sealed partial class OllamaQwenTokenizer
 
                 ManifestProfile? profile = digest == GgufManifestDigest
                     ? UsesQualifiedGgufManifest(manifestBytes) ? new(manifest.FullName, digest, GgufEncodingId) : null
+                    : digest == OrnithGgufManifestDigest
+                        ? UsesQualifiedOrnithGgufManifest(manifestBytes) ? new(manifest.FullName, digest, OrnithGgufEncodingId) : null
                     : ReadMlxManifest(manifest, digest, manifestBytes);
 
                 if (profile is not null)
@@ -275,11 +304,13 @@ internal sealed partial class OllamaQwenTokenizer
     private static bool IsSha256Digest(ReadOnlySpan<char> digest) =>
         digest.Length == 64 && !digest.ContainsAnyExcept("0123456789abcdef");
 
-    private static bool TryParseTag(string model, out string modelNamespace, out string modelName, out string tag)
+    private static bool TryParseTag(string model, out string registryName, out string modelNamespace, out string modelName, out string tag)
     {
         string[] path = model.Split('/');
 
         string[] name = path[^1].Split(':');
+
+        registryName = path.Length == 3 ? path[0] : "ollama.com";
 
         modelNamespace = path.Length >= 2 ? path[^2] : "library";
 
@@ -287,7 +318,8 @@ internal sealed partial class OllamaQwenTokenizer
 
         tag = name.Length == 2 ? name[1] : "latest";
 
-        return path.Length <= 3 && (path.Length != 3 || path[0] == "ollama.com")
+        return path.Length <= 3 && (path.Length != 3 || registryName is "ollama.com" or "hf.co")
+            && !(path.Length != 3 && path[0] == "hf.co")
             && name.Length <= 2 && IsModelSegment(modelNamespace) && IsModelSegment(modelName) && IsModelSegment(tag);
     }
 
@@ -304,6 +336,9 @@ internal sealed partial class OllamaQwenTokenizer
         {
             return null;
         }
+
+        if (digest == Qwen4ManifestDigest)
+            return UsesQualifiedQwen4Manifest(root) ? new(path, digest, Qwen4EncodingId) : null;
 
         if (digest == OrnithManifestDigest)
         {
@@ -407,7 +442,10 @@ internal sealed partial class OllamaQwenTokenizer
 
         BpeTokenizer tokenizer = BpeTokenizer.Create(vocabulary, merges);
 
-        return new InferenceTextCounter(tokenizerId, text => CountText(tokenizer, text));
+        // The pinned Qwen4 vocabulary uses no normalization. Ordinary BPE without
+        // its optional whole-piece shortcut can only overcount those pieces.
+        return new InferenceTextCounter(tokenizerId,
+            text => CountText(tokenizer, text, countNonAsciiByBytes: tokenizerId == Qwen4EncodingId));
     }
 
     private static byte[]? ReadPinned(string path, int maxBytes, string digest)
@@ -436,7 +474,7 @@ internal sealed partial class OllamaQwenTokenizer
         }
     }
 
-    private static int CountText(BpeTokenizer tokenizer, string text, bool countNonAsciiByBytes = false)
+    internal static int CountText(BpeTokenizer tokenizer, string text, bool countNonAsciiByBytes = false)
     {
         if (!countNonAsciiByBytes)
         {

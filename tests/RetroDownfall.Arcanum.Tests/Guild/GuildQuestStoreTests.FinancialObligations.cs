@@ -196,6 +196,8 @@ public sealed partial class GuildQuestStoreTests
             ("empty reservation", row => row[1] = Guid.Empty.ToString("D"), false),
             ("malformed run", row => row[2] = "bad", false),
             ("empty run", row => row[2] = Guid.Empty.ToString("D"), false),
+            ("malformed actual reservation", row => row[7] = "bad", false),
+            ("malformed actual run", row => row[8] = "bad", false),
             ("wrong reservation", row => row[7] = other, false),
             ("wrong run", row => row[8] = other, false),
             ("missing bound", row => row[4] = DBNull.Value, false),
@@ -356,6 +358,15 @@ public sealed partial class GuildQuestStoreTests
         mutate.Parameters.AddWithValue("$alias", prepared.Value.Request.ReservationId.Value.ToString("D").ToUpperInvariant());
 
         mutate.Parameters.AddWithValue("$other", Guid.NewGuid().ToString("N"));
+
+        Assert.Equal(1, await mutate.ExecuteNonQueryAsync());
+
+        Assert.False(await GuildBudgetObligations.ReservationsClearWithinAsync(connection, transaction, row.AllocationAccountId, default));
+
+        // Both rows now pass the individual checks. Their shared normalized identity alone must block settlement.
+        mutate.CommandText = "UPDATE BudgetReservations SET RunId=$run WHERE Id=$alias";
+
+        mutate.Parameters.AddWithValue("$run", run.ToString("N"));
 
         Assert.Equal(1, await mutate.ExecuteNonQueryAsync());
 

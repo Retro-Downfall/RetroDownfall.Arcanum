@@ -60,7 +60,9 @@ internal sealed partial class ArcanumInternalToolServer
         }
 
         CancellationToken ownerCancellation =
-            GuildOperatorWorkspaceWrite.Call.CurrentCheck(_workspaceRoot!)?.CheckCallerCancellation ?? default;
+            GuildOperatorWorkspaceWrite.Call.CurrentCheck(_workspaceRoot!)?.CheckCallerCancellation
+            ?? PersistedToolInvocationAmbient.Current?.CheckObservation?.CallerCancellation
+            ?? default;
 
         using CancellationTokenSource? invocation = ownerCancellation.CanBeCanceled
             ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, ownerCancellation)

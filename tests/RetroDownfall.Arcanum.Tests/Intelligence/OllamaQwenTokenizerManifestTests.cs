@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.ML.Tokenizers;
 using RetroDownfall.Arcanum.Api.Intelligence;
 
 namespace RetroDownfall.Arcanum.Tests.Intelligence;
@@ -9,8 +10,6 @@ namespace RetroDownfall.Arcanum.Tests.Intelligence;
 public sealed class OllamaQwenTokenizerManifestTests
 {
     private const string Model = "local-fixtures/unrelated-name:local-tag";
-
-    private const string OrnithModel = "ornith1.5:122b";
 
     private const string OrnithDigest = "f0df8c3e9efc1c5a583b03d4885a55a9695fef5a96e5eebca1e6abeb65ae3e0a";
 
@@ -33,10 +32,19 @@ public sealed class OllamaQwenTokenizerManifestTests
 
         string child = store.AddBlob(DirectManifest);
 
-        store.SetTag(store.AddBlob(ListManifest(
-            Descriptor(new string('0', 64), runner: "llamacpp", format: "gguf"), Descriptor(child))));
+        string parent = store.AddBlob(ListManifest(
+            Descriptor(new string('0', 64), runner: "llamacpp", format: "gguf"), Descriptor(child)));
 
-        Assert.Equal(child, new OllamaQwenTokenizer().FindQualifiedManifestDigest(Model));
+        store.SetTag(parent);
+
+        OllamaQwenTokenizer tokenizer = new();
+
+        Assert.Equal(child, tokenizer.FindQualifiedManifestDigest(Model));
+
+        Assert.Null(tokenizer.TryResolve(Model, parent));
+
+        // The authenticated child alone supplies no vocabulary.
+        Assert.Null(tokenizer.TryResolve(Model, child));
     }
 
     [SkippableFact]
@@ -117,54 +125,88 @@ public sealed class OllamaQwenTokenizerManifestTests
     }
 
     [SkippableFact]
-    public void InstalledOrnithTokenizerRequiresTheLoadedChildDigestAndQualifiedRuntime()
+    public void HfTagRequiresExactPathAndAuthenticatesTheTarget()
     {
-        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_TOKENIZER") == "1",
-            "Set ARCANUM_TEST_OLLAMA_TOKENIZER=1 to qualify the actual installed Ollama tokenizer bundle.");
+        Skip.If(OperatingSystem.IsWindows(), "Creating synthetic Ollama tag symlinks requires a Windows developer setting.");
 
-        const string parent = "bb7acf2613bbf78b76d3c336ce46d46ef261eeee3e822d37aeb6f8dc1a9ab085";
+        using ModelStore store = new();
 
-        OllamaQwenTokenizer tokenizer = new();
+        string digest = store.AddBlob(DirectManifest);
 
-        Assert.Equal(OrnithDigest, tokenizer.FindQualifiedManifestDigest(OrnithModel));
+        store.SetHfTag(digest);
 
-        Assert.Null(tokenizer.TryResolve(OrnithModel, parent));
+        const string model = "hf.co/fixture-org/Sample-GGUF:Q6_K";
 
-        Assert.True(OllamaQwenTokenizer.SupportsRuntimeVersion(OrnithDigest, "0.40.21"));
+        Assert.Equal(digest, new OllamaQwenTokenizer().FindQualifiedManifestDigest(model));
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest("hf.co/fixture-org/sample-gguf:Q6_K"));
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest("hf.co/fixture-org/Sample-GGUF:q6_k"));
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest("other.example/fixture-org/Sample-GGUF:Q6_K"));
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest("hf.co/../fixture-org/Sample-GGUF:Q6_K"));
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest("hf.co/fixture-org/Sample-GGUF/extra:Q6_K"));
 
-        Assert.False(OllamaQwenTokenizer.SupportsRuntimeVersion(OrnithDigest, "0.40.22"));
+        File.AppendAllText(store.BlobPath(digest), " ");
 
-        InferenceTextCounter counter = Assert.IsType<InferenceTextCounter>(tokenizer.TryResolve(OrnithModel, OrnithDigest));
-
-        Assert.Equal("ornith1.5-mlx", counter.TokenizerId);
-
-        Assert.Equal(7, counter.CountTokens("1234567"));
-
-        Assert.Equal(counter.CountTokens("café"), counter.CountTokens("cafe\u0301"));
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest(model));
     }
 
     [SkippableFact]
-    public void InstalledOrnithTokenizerUsesUnicodeScalarBoundaries()
+    public void HfTagRejectsSymlinkedNamespace()
     {
-        Skip.IfNot(global::System.Environment.GetEnvironmentVariable("ARCANUM_TEST_OLLAMA_TOKENIZER") == "1",
-            "Set ARCANUM_TEST_OLLAMA_TOKENIZER=1 to qualify the actual installed Ollama tokenizer bundle.");
+        Skip.If(OperatingSystem.IsWindows(), "Creating synthetic Ollama tag symlinks requires a Windows developer setting.");
 
-        OllamaQwenTokenizer tokenizer = new();
+        using ModelStore store = new();
 
-        InferenceTextCounter counter = Assert.IsType<InferenceTextCounter>(tokenizer.TryResolve(OrnithModel, OrnithDigest));
+        string digest = store.AddBlob(DirectManifest);
 
-        // Counts come from applying the pinned merge order to the scalar-regex spans.
-        Assert.Equal(17, counter.CountTokens("    var label = string.Join(\", \", items) + \" café e\u0301 😀\";\n"));
+        store.SetHfTag(digest);
 
-        Assert.Equal(2, counter.CountTokens("😀word"));
+        store.SymlinkHfNamespace();
 
-        Assert.Equal(6, counter.CountTokens(" \U00010400live"));
+        Assert.Null(new OllamaQwenTokenizer().FindQualifiedManifestDigest("hf.co/fixture-org/Sample-GGUF:Q6_K"));
+    }
 
-        Assert.Equal(4, counter.CountTokens("x\U0001d17b"));
+    [Fact]
+    public void Mlx_profile_requires_its_qualified_renderer_version()
+    {
+        Assert.True(OllamaQwenTokenizer.SupportsRuntimeVersion(OrnithDigest, "0.40.21"));
 
-        Assert.Equal(12, counter.CountTokens("\U00010400\U0001d7e05\U00010401"));
+        Assert.False(OllamaQwenTokenizer.SupportsRuntimeVersion(OrnithDigest, "0.40.22"));
+    }
 
-        Assert.Equal(3, counter.CountTokens(new string('\ud800', 1)));
+    [Fact]
+    public void Pretokenization_respects_digits_normalization_and_scalar_boundaries()
+    {
+        // The small vocabulary makes a forbidden merge visible. The first UTF-8 byte
+        // of each supplementary scalar maps to ð. Only one span can merge a with ð.
+        using MemoryStream vocabulary = new("""
+            {"a":0,"1":1,"2":2,"ð":3,"Ĳ":4,"Ģ":5,"Ŀ":6,"Ł":7,"ł":8,"ħ":9,"»":10,"ĺ":11,"Ã":12,"©":13,"að":14,"12":15,"Ã©":16}
+            """u8.ToArray());
+
+        using MemoryStream merges = new("#version: 0.2\na ð\n1 2\nÃ ©\n"u8.ToArray());
+
+        BpeTokenizer tokenizer = BpeTokenizer.Create(vocabulary, merges);
+
+        int Count(string text) => OllamaQwenTokenizer.CountText(tokenizer, text);
+
+        Assert.Equal(2, Count("12"));
+
+        Assert.Equal(1, Count("é"));
+
+        Assert.Equal(Count("é"), Count("e\u0301"));
+
+        Assert.Equal(Encoding.UTF8.GetByteCount("é"), OllamaQwenTokenizer.CountText(tokenizer, "é", countNonAsciiByBytes: true));
+
+        // Letters and combining marks share the preceding letter's span.
+        foreach (string value in new[] { "a\U00010400", "a\U0001D17B" })
+        {
+            Assert.Equal(Encoding.UTF8.GetByteCount(value) - 1, Count(value));
+        }
+
+        // Numbers and symbols start separate spans. Malformed text falls back to bytes.
+        foreach (string value in new[] { "a\U0001D7E0", "a😀", new string('\ud800', 1) })
+        {
+            Assert.Equal(Encoding.UTF8.GetByteCount(value), Count(value));
+        }
     }
 
     private static string ListManifest(params string[] descriptors) =>
@@ -214,6 +256,25 @@ public sealed class OllamaQwenTokenizerManifestTests
 
         public void SetTag(string digest) => File.CreateSymbolicLink(
             Path.Combine(_root, "manifests-v2", "ollama.com", "local-fixtures", "unrelated-name", "local-tag"), BlobPath(digest));
+
+        public void SetHfTag(string digest)
+        {
+            string modelDirectory = Path.Combine(_root, "manifests-v2", "hf.co", "fixture-org", "Sample-GGUF");
+
+            Directory.CreateDirectory(modelDirectory);
+
+            File.CreateSymbolicLink(Path.Combine(modelDirectory, "Q6_K"), BlobPath(digest));
+        }
+
+        public void SymlinkHfNamespace()
+        {
+            string registry = Path.Combine(_root, "manifests-v2", "hf.co");
+            string namespacePath = Path.Combine(registry, "fixture-org");
+            string moved = Path.Combine(_root, "relocated-namespace");
+
+            Directory.Move(namespacePath, moved);
+            Directory.CreateSymbolicLink(namespacePath, moved);
+        }
 
         public void Dispose()
         {
