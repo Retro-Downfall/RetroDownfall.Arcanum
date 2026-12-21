@@ -905,6 +905,8 @@ When a result determines the next target, the model should omit the control and 
 
 Ollama can reuse a stable prefix on this path through its own cache. The sequence declaration changes the native schema, so it has no proof for the explicit V2 cache layout. The Wizard uses its ordinary layout and preserves tool history when it fits. A provider's cached input count measures reuse. On requests eligible for V2, changing from a cold estimate to a verified tokenizer changes the scope marker. Compare consecutive warm sends to evaluate reuse after that transition.
 
+For local Qwen4 MLX, compare the context frame’s tokenizer ID, fallback reason and estimated input with provider-reported input after the first tool call. The verified profile is `qwen4-mlx`. An unverified or cold runtime retains conservative admission. The [estimator contract](Arcanum.DESIGN.md) requires matching runtime and model evidence. A cache hit still occupies context and the output reserve remains separate.
+
 For a paired check on macOS, run the Native AOT [qualification tool](#native-aot-qualification-tool) with the retained host and the digest of the installed model.
 
 ```bash

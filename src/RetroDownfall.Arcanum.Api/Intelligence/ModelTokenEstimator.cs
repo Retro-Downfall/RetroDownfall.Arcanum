@@ -405,7 +405,8 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
             ? _tokenizerResolver.TryResolveInstalledOllama(provider, model) : null;
         // The OpenAI adapter may rewrite schema leaves and required fields for Boolean strict mode.
         bool unsupportedRequest = installed is not null
-            && ((installed.TokenizerId == OllamaQwenTokenizer.OrnithGgufEncodingId && toolSchemasMayBeRewritten)
+            && ((installed.TokenizerId is OllamaQwenTokenizer.OrnithGgufEncodingId or OllamaQwenTokenizer.Qwen4EncodingId
+                    && toolSchemasMayBeRewritten)
                 || (UsesNativeToolFraming(installed.TokenizerId)
                     && messages is not null && !NativeToolArgumentsSupported(messages)));
 
@@ -422,6 +423,7 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
                 Type = ModelTokenizationProfileType.CalibratedApproximation,
                 TokenizerId = installed.TokenizerId,
                 SafetyMarginPercent = installed.TokenizerId is OllamaQwenTokenizer.GgufEncodingId or OllamaQwenTokenizer.OrnithGgufEncodingId
+                    or OllamaQwenTokenizer.Qwen4EncodingId
                     ? 25 : ArcanumRuntimeDefaults.Intelligence.EstimatedTokenSafetyMarginPercent,
                 PerMessageOverheadTokens = nativeToolFraming ? 16 : 10,
                 PerToolOverheadTokens = installed.TokenizerId == OllamaQwenTokenizer.OrnithGgufEncodingId
@@ -447,7 +449,8 @@ public sealed partial class ModelTokenEstimator : IModelTokenEstimator
         profile.TokenizerId == OllamaQwenTokenizer.EncodingId || UsesNativeToolFraming(profile.TokenizerId);
 
     private static bool UsesNativeToolFraming(string tokenizerId) =>
-        tokenizerId is OllamaQwenTokenizer.GgufEncodingId or OllamaQwenTokenizer.OrnithEncodingId or OllamaQwenTokenizer.OrnithGgufEncodingId;
+        tokenizerId is OllamaQwenTokenizer.GgufEncodingId or OllamaQwenTokenizer.OrnithEncodingId
+            or OllamaQwenTokenizer.OrnithGgufEncodingId or OllamaQwenTokenizer.Qwen4EncodingId;
 
     // The qualified native Ollama renderers use an outer tool_call/function block,
     // one parameter block per argument, and a tool_response block per tool result. The

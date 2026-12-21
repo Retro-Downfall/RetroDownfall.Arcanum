@@ -42,10 +42,16 @@ public sealed class ModelTokenEstimatorTests
     [InlineData(49162, 49162, "0.40.25", true)]
     [InlineData(49162, 49163, "0.40.25", false)]
     [InlineData(49162, 49162, "0.40.26", false)]
+    [InlineData(49162, 49162, "0.40.25", true, true)]
+    [InlineData(11434, 11434, "0.40.25", true, true)]
+    [InlineData(49162, 49163, "0.40.25", false, true)]
+    [InlineData(11434, 11434, "0.40.26", false, true)]
     public async Task QwenGguf_preserves_the_tool_prefix_only_for_a_verified_loaded_model(
-        int port, int managementPort, string version, bool qualified)
+        int port, int managementPort, string version, bool qualified, bool mlx = false)
     {
-        const string model = "fixture:gguf";
+        string model = mlx ? "fixture:mlx" : "fixture:gguf";
+
+        string digest = mlx ? "c5356a2c1340901f1b0b5a72eb0db2137bae3b1cf8334967891f43bba684f405" : QwenGgufDigest;
 
         ProviderSettings provider = Provider(model) with
         {
@@ -65,13 +71,14 @@ public sealed class ModelTokenEstimatorTests
             }],
         };
 
-        InferenceTokenizerResolver resolver = OfflineOllamaTokenizer.Create(model, QwenGgufDigest, OllamaQwenTokenizer.GgufEncodingId);
+        InferenceTokenizerResolver resolver = OfflineOllamaTokenizer.Create(model, digest,
+            mlx ? "qwen4-mlx" : OllamaQwenTokenizer.GgufEncodingId);
 
-        Assert.Equal(QwenGgufDigest, resolver.FindQualifiedOllamaManifestDigest(model));
+        Assert.Equal(digest, resolver.FindQualifiedOllamaManifestDigest(model));
 
         using ServiceProvider services = new ServiceCollection().AddHttpClient().BuildServiceProvider();
 
-        ObservedOllamaRuntime runtime = new(model, QwenGgufDigest, version: version);
+        ObservedOllamaRuntime runtime = new(model, digest, version: version);
 
         ChatClientFactory factory = new(services.GetRequiredService<IHttpClientFactory>(), new TestOptionsMonitor<ArcanumSettings>(settings),
             null, null, null, null, null, new LocalRuntimeInspector([runtime]), resolver);
@@ -105,6 +112,15 @@ public sealed class ModelTokenEstimatorTests
         Assert.Equal(qualified, prefix.SequenceEqual(messages));
 
         Assert.Equal(!qualified, Measure(messages).Profile.UsesUtf8ByteFloor);
+
+        if (mlx && qualified)
+        {
+            var profile = Measure(messages).Profile;
+
+            Assert.Equal(25, profile.SafetyMarginPercent);
+
+            Assert.Equal(48, profile.PerToolOverheadTokens);
+        }
 
         Assert.Equal(port == managementPort ? 1 : 0, runtime.InspectionCount);
     }

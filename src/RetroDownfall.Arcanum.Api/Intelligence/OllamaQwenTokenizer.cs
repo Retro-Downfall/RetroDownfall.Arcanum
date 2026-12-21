@@ -45,6 +45,7 @@ internal sealed partial class OllamaQwenTokenizer : IOllamaTokenizerCatalog
         OrnithGgufManifestDigest => version is "0.40.22" or "0.40.23" or "0.40.24",
         GgufManifestDigest => version is "0.40.21" or "0.40.23" or "0.40.25",
         OrnithManifestDigest => version == "0.40.21",
+        Qwen4ManifestDigest => version == "0.40.25",
         _ => true,
     };
 
@@ -70,6 +71,7 @@ internal sealed partial class OllamaQwenTokenizer : IOllamaTokenizerCatalog
                 {
                     GgufEncodingId => LoadGguf(blobs),
                     OrnithEncodingId => LoadOrnith(blobs),
+                    Qwen4EncodingId => LoadQwen4(blobs),
                     OrnithGgufEncodingId => LoadOrnithGguf(blobs),
                     _ => Load(blobs),
                 };
@@ -335,6 +337,9 @@ internal sealed partial class OllamaQwenTokenizer : IOllamaTokenizerCatalog
             return null;
         }
 
+        if (digest == Qwen4ManifestDigest)
+            return UsesQualifiedQwen4Manifest(root) ? new(path, digest, Qwen4EncodingId) : null;
+
         if (digest == OrnithManifestDigest)
         {
             return UsesQualifiedOrnithManifest(root) ? new(path, digest, OrnithEncodingId) : null;
@@ -437,7 +442,10 @@ internal sealed partial class OllamaQwenTokenizer : IOllamaTokenizerCatalog
 
         BpeTokenizer tokenizer = BpeTokenizer.Create(vocabulary, merges);
 
-        return new InferenceTextCounter(tokenizerId, text => CountText(tokenizer, text));
+        // The pinned Qwen4 vocabulary uses no normalization. Ordinary BPE without
+        // its optional whole-piece shortcut can only overcount those pieces.
+        return new InferenceTextCounter(tokenizerId,
+            text => CountText(tokenizer, text, countNonAsciiByBytes: tokenizerId == Qwen4EncodingId));
     }
 
     private static byte[]? ReadPinned(string path, int maxBytes, string digest)
