@@ -69,9 +69,12 @@ internal static class InferenceWorkEndpoints
                     return await owner.SelectionAsync(ct).ConfigureAwait(false) == publication;
                 }
 
-                // A first operator turn may create its Session after admission. The attempt
-                // still requires a Session-backed invocation, active claim and native tool.
-                selected = new(local, request.WorkingDirectory, recheck: StillSelected);
+                // Preparation can populate SessionId. Remember the original request only
+                // for the built-in graph, without changing the operator's authority.
+                selected = new(local, request.WorkingDirectory, recheck: StillSelected)
+                {
+                    LocalFirstTurn = request.SessionId is null,
+                };
             }
             else if (request.SessionId is not null && publication.Active is { } id
                 && await store.PinAsync(id, context.RequestAborted).ConfigureAwait(false) is { } binding

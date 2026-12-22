@@ -10,6 +10,7 @@ using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
 using RetroDownfall.Arcanum.Core.Primitives;
+using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Mcp;
 using RetroDownfall.Arcanum.Infrastructure.Security;
 using static RetroDownfall.Arcanum.Core.Intelligence.MetamagicOutcome;
@@ -34,6 +35,8 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
     internal string Workspace { get; } = workspace;
 
     internal bool ObserveChecks { get; } = observeChecks;
+
+    internal bool LocalFirstTurn { get; init; }
 
     internal int? DisplacedTokens { get; private init; }
 
@@ -480,7 +483,12 @@ internal sealed partial class MetamagicAttempt(McpBridgeTool nativeTool, string 
                     && !owner.Work.StopToken.IsCancellationRequested && !owner.Token.IsCancellationRequested,
                 ClaimCurrent: ReferenceEquals(claim, context.ClaimLease) && claim is { IsExecutable: true, HoldsActiveExecution: true },
                 ReadAvailable: registered && native.OwnsNativeReadFile,
-                CheckAvailable: registered && native.OwnsWorkspaceCheckResult && context.WorkspaceWrite is null);
+                CheckAvailable: registered && native.OwnsWorkspaceCheckResult && context.WorkspaceWrite is null,
+                LocalSessionCreated: selection.LocalFirstTurn && context.Invocation is { HasAuthenticatedWorkspaceTurn: true } actor
+                    && actor.Campaign == CanonicalCampaignContext.GlobalOnly
+                    && context.PersistedSessionId is { } session && session != Guid.Empty && session == request.SessionId
+                    && context.AssistantEntryId is { } assistant && assistant != Guid.Empty
+                    && claim is not null && session == claim.Claim.SessionId && assistant == claim.FutureAssistantEntryId);
 
             return facts.Decide(action);
         }
