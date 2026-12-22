@@ -404,6 +404,7 @@ internal static class CliSurfaceExamples
     /// </summary>
     private static readonly Dictionary<string, string> NoSafeExample = new(StringComparer.Ordinal)
     {
+        ["metamagic local"] = "Selects the built-in read sequence and requires a fresh command ID for the current generation.",
         ["metamagic activate"] = "Requires an approved qualification, the current generation and a fresh command ID.",
         ["metamagic rollback"] = "Changes the selected revision and requires a fresh command ID for the current generation.",
         ["metamagic ordinary"] = "Changes selection for new work and requires a fresh command ID for the current generation.",

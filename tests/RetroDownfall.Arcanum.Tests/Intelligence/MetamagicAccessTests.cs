@@ -31,6 +31,38 @@ public sealed class MetamagicAccessTests
     }
 
     [Fact]
+    public void First_turn_requires_an_authenticated_local_session_and_cannot_acquire_build_rights()
+    {
+        var first = Local with { Surface = ArcanumExecutionSurface.StatelessOperatorTurn };
+
+        Assert.Equal(UnsupportedRequest, first.Decide(Read));
+
+        Assert.Equal(UnsupportedRequest, first.Decide(History));
+
+        var claimed = first with { LocalSessionCreated = true };
+
+        Assert.Equal(Eligible, claimed.Decide(Read));
+
+        Assert.Equal(Eligible, claimed.Decide(History));
+
+        Assert.Equal(UnsupportedRequest, claimed.Decide(WorkspaceCheck));
+
+        Assert.Equal(UnsupportedRequest, (claimed with { Surface = ArcanumExecutionSurface.InternalBackground }).Decide(Read));
+
+        Assert.Equal(StalePrerequisite, (claimed with { ClaimCurrent = false }).Decide(Read));
+
+        Assert.Equal(StalePrerequisite, (claimed with { WorkCurrent = false }).Decide(Read));
+
+        Assert.Equal(DeniedOperation, (claimed with { ReadAvailable = false }).Decide(Read));
+
+        Assert.Equal(DeniedOperation, (claimed with { Protected = true }).Decide(Read));
+
+        Assert.Equal(DeniedOperation, (claimed with { RestrictedWorkspace = true }).Decide(Read));
+
+        Assert.Equal(DeniedOperation, (claimed with { Delegated = true }).Decide(Read));
+    }
+
+    [Fact]
     public void Scoped_inputs_and_current_ownership_are_required_on_every_pass()
     {
         foreach (var operation in new[] { Read, WorkspaceCheck, History })

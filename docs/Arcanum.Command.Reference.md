@@ -1171,17 +1171,22 @@ Manages session-bound snapshot and live-reference attachments. `list [session] -
 
 ### `arcanum metamagic`
 
-Inspect and change the running host's selection for future Wizard work. Use the host's generation and a new UUID for each intended change. If a response is lost, repeat the identical command including its ID.
+Inspect and change the running host's selection for future Wizard work.
 
 ```text
 arcanum metamagic status --json
+arcanum metamagic local --expected-generation <n> --command-id <uuid>
 arcanum metamagic activate --qualification <uuid> --expected-generation <n> --command-id <uuid>
 arcanum metamagic rollback --expected-generation <n> --command-id <uuid>
 arcanum metamagic ordinary --expected-generation <n> --command-id <uuid>
 arcanum metamagic revoke --qualification <uuid> --expected-generation <n> --command-id <uuid>
 ```
 
-Use `--json` for the typed [status result](Arcanum.API.md#metamagic-qualification-and-selection). Check `qualifications` for independently approved revisions. Copy the current generation from status and generate a fresh command UUID for each change. Reuse the UUID only to retry the identical command. Help offers a runnable status example and leaves changes to the operator. Rollback requires an eligible previous revision. Ordinary Wizard is always available. Revocation removes the selected evidence, invalidates its pending actions and clears retained command responses. It leaves a record that the workload was consumed. The CLI has no authority to certify a revision.
+Run `status --json` against each running host. Copy `generation` from the [status result](Arcanum.API.md#metamagic-qualification-and-selection) and generate a fresh UUID for each change. Use `uuidgen` on macOS or `[guid]::NewGuid()` in PowerShell. Reuse the command ID only to retry the identical request.
+
+Use `local` to enable the [built-in guarded read sequence](Arcanum.METAMAGIC.md#local-guarded-reads) on this installation. It needs no verifier key or qualification ID. When `status` reports `local` in `reason` and a digest in `effectiveRevision`, the local graph is already selected. Actual reuse depends on the Session, provider, tools and plan.
+
+Use `ordinary` to switch off Metamagic and stop pending local shortcuts. Use `rollback` to return to an eligible previous local or signed revision. For `activate` choose an independently approved record from `qualifications`. The CLI cannot certify a revision. Revocation removes the selected evidence, invalidates its pending actions and clears retained command responses. It leaves a record that the workload was consumed.
 
 ### `arcanum operation`
 

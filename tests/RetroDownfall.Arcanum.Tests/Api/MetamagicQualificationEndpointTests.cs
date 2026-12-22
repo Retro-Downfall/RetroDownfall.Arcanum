@@ -1801,12 +1801,36 @@ public sealed class MetamagicQualificationEndpointTests
         Assert.DoesNotContain(run.Entries, entry => entry.Content.Contains(pair, StringComparison.Ordinal));
     }
 
+    [SkippableTheory]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    public async Task Local_selection_uses_native_reads_without_grader_or_fixture_overrides(bool streaming, bool ready, bool fresh)
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        string marker = Guid.NewGuid().ToString("N");
+
+        var run = await RunAsync("local", streaming, marker, writeReady: ready, scenario: ready ? "chain" : "failed", fresh: fresh);
+
+        Assert.Equal(ready ? 2 : 0, run.Decisions.Count(decision => decision == "ExecutedCallback"));
+
+        Assert.Equal(ready ? [0, 3] : new[] { 0, 1 }, run.Requests.Select(r => r.ReadPaths.Length));
+
+        Assert.Equal(ready ? marker : "predecessor failed", run.Answer);
+
+        Assert.Equal(ready ? [ReadyPath, MiddlePath, ResultPath] : new[] { ReadyPath }, run.Requests[^1].ReadPaths);
+    }
+
     private static async Task<RunObservation> RunAsync(string? mode, bool streaming, string marker,
         bool writeReady = true, int predecessorEndLine = 1, string? proposalFault = null,
         ConfirmationBoundary? confirmation = null, bool capPredecessor = false, bool writeResult = true, string? scenario = null,
         string? selection = null, bool? scoped = null, bool conditional = false,
         string? manifest = null, string? task = null, bool? parallel = null,
-        bool guild = false, bool covenant = false, OptionalContext? optional = null, string? terminalSuffix = null)
+        bool guild = false, bool covenant = false, OptionalContext? optional = null, string? terminalSuffix = null,
+        bool fresh = false)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(60));
 
@@ -1900,7 +1924,7 @@ public sealed class MetamagicQualificationEndpointTests
                         sp.GetRequiredService<TimeProvider>()), confirmation, ct));
             }
 
-            if (mode is not null)
+            if (mode is not null and not "local")
             {
                 ServiceDescriptor descriptor = services.Last(d => d.ServiceType == typeof(IConfiguration));
 
@@ -1984,14 +2008,27 @@ public sealed class MetamagicQualificationEndpointTests
 
         using HttpClient client = factory.CreateAuthenticatedClient();
 
+        if (mode == "local")
+        {
+            using var activation = await client.PostAsync("/api/metamagic/selection", JsonContent.Create(
+                new MetamagicCommand(Guid.NewGuid(), 0, "local"), ArcanumJsonContext.Default.MetamagicCommand), ct);
+
+            Assert.Equal(HttpStatusCode.OK, activation.StatusCode);
+        }
+
         if (scenario is "ranked" or "long") await WizardIntelligenceProviderTests.SeedRankedSearchFixturesAsync(factory.Services, workspace);
 
-        using HttpResponseMessage created = await client.PostAsync("/api/sessions", JsonContent.Create(
-            new CreateSessionRequest(null, "Guarded native read"), ArcanumJsonContext.Default.CreateSessionRequest), ct);
+        Guid? sessionId = null;
 
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        if (!fresh)
+        {
+            using HttpResponseMessage created = await client.PostAsync("/api/sessions", JsonContent.Create(
+                new CreateSessionRequest(null, "Guarded native read"), ArcanumJsonContext.Default.CreateSessionRequest), ct);
 
-        Guid sessionId = (await created.Content.ReadFromJsonAsync(ArcanumJsonContext.Default.ApiResponseSessionDetailDto, ct))!.Data!.Id;
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+
+            sessionId = (await created.Content.ReadFromJsonAsync(ArcanumJsonContext.Default.ApiResponseSessionDetailDto, ct))!.Data!.Id;
+        }
 
         string prompt = scenario switch
         {
@@ -2133,6 +2170,9 @@ public sealed class MetamagicQualificationEndpointTests
         {
             var frames = response.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(line => JsonSerializer.Deserialize(line, ArcanumJsonContext.Default.IntelligenceEvent)!).ToArray();
+
+            if (fresh)
+                sessionId = Guid.Parse(Assert.Single(frames, frame => frame.Type == IntelligenceEventType.SessionBound).Data!);
 
             var terminal = Assert.Single(frames, frame => frame.Type is IntelligenceEventType.Result or IntelligenceEventType.Error);
 
@@ -2699,7 +2739,20 @@ public sealed class MetamagicQualificationEndpointTests
                     };
                 }
 
-                if (scenario is "chain" or "shortMiddle" or "noProgress" && AdvertisedProposal)
+                if (scenario is "chain" or "failed" && AdvertisedProposal && tool.GetProperty("parameters")
+                    .GetProperty("properties").GetProperty("metamagic").GetProperty("properties").TryGetProperty("reads", out _))
+                {
+                    var arguments = ReadArguments(ReadyPath);
+
+                    arguments["metamagic"] = new JsonObject
+                    {
+                        ["version"] = 3,
+                        ["reads"] = new JsonArray(ReadArguments(MiddlePath), ReadArguments(ResultPath)),
+                    };
+
+                    predecessor["function"]!["arguments"] = arguments.ToJsonString();
+                }
+                else if (scenario is "chain" or "shortMiddle" or "noProgress" && AdvertisedProposal)
                 {
                     predecessor = PlanCall(ReadyPath, "first", scenario == "noProgress" ? ReadyPath : MiddlePath, ResultPath);
                 }

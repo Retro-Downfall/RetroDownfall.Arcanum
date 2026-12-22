@@ -10214,7 +10214,7 @@
     {
       "path": "metamagic",
       "name": "metamagic",
-      "description": "Inspect or select a qualified Wizard execution graph.",
+      "description": "Inspect or select a Wizard execution graph.",
       "runnable": false,
       "aliases": [],
       "arguments": [],
@@ -10232,6 +10232,36 @@
           "examples": [
             "arcanum metamagic status --json"
           ],
+          "commands": []
+        },
+        {
+          "path": "metamagic local",
+          "name": "local",
+          "description": "Select the built-in guarded read sequence for eligible local Sessions.",
+          "runnable": true,
+          "aliases": [],
+          "arguments": [],
+          "options": [
+            {
+              "name": "--expected-generation",
+              "aliases": [],
+              "description": "Generation reported by status.",
+              "recursive": false,
+              "takesValue": true,
+              "repeatable": false,
+              "values": []
+            },
+            {
+              "name": "--command-id",
+              "aliases": [],
+              "description": "Unique command ID. Reuse only for an exact retry.",
+              "recursive": false,
+              "takesValue": true,
+              "repeatable": false,
+              "values": []
+            }
+          ],
+          "examples": [],
           "commands": []
         },
         {

@@ -52,23 +52,47 @@ internal static class InferenceWorkEndpoints
 
         MetamagicSelection? selected = null;
 
-        if (request.SessionId is not null && !request.ForwardClientTools && !InferenceContextBuilder.HasStatelessMessages(request)
-            && services.GetService<MetamagicVerifier>() is { Enabled: true }
-            && await services.GetRequiredService<MetamagicStore>().PinAsync(null, context.RequestAborted).ConfigureAwait(false) is { } binding
-            && MetamagicVerifier.Resolve(binding) is { } harness)
+        if (!request.ForwardClientTools && !InferenceContextBuilder.HasStatelessMessages(request)
+            && services.GetService<MetamagicStore>() is { } store
+            && await store.SelectionAsync(context.RequestAborted).ConfigureAwait(false) is { } publication)
         {
-            var scopes = services.GetRequiredService<IServiceScopeFactory>();
-
-            async Task<bool> Recheck(CancellationToken ct)
+            if (publication.SelectedLocal is { } local)
             {
-                await using var scope = scopes.CreateAsyncScope();
+                var scopes = services.GetRequiredService<IServiceScopeFactory>();
 
-                var owner = scope.ServiceProvider.GetRequiredService<MetamagicStore>();
+                async Task<bool> StillSelected(CancellationToken ct)
+                {
+                    await using var scope = scopes.CreateAsyncScope();
 
-                return await owner.PinAsync(binding.Id, ct).ConfigureAwait(false) == binding;
+                    var owner = scope.ServiceProvider.GetRequiredService<MetamagicStore>();
+
+                    return await owner.SelectionAsync(ct).ConfigureAwait(false) == publication;
+                }
+
+                // Preparation can populate SessionId. Remember the original request only
+                // for the built-in graph, without changing the operator's authority.
+                selected = new(local, request.WorkingDirectory, recheck: StillSelected)
+                {
+                    LocalFirstTurn = request.SessionId is null,
+                };
             }
+            else if (request.SessionId is not null && publication.Active is { } id
+                && await store.PinAsync(id, context.RequestAborted).ConfigureAwait(false) is { } binding
+                && MetamagicVerifier.Resolve(binding) is { } harness)
+            {
+                var scopes = services.GetRequiredService<IServiceScopeFactory>();
 
-            selected = new(harness, request.WorkingDirectory, binding: binding, recheck: Recheck);
+                async Task<bool> Recheck(CancellationToken ct)
+                {
+                    await using var scope = scopes.CreateAsyncScope();
+
+                    var owner = scope.ServiceProvider.GetRequiredService<MetamagicStore>();
+
+                    return await owner.PinAsync(binding.Id, ct).ConfigureAwait(false) == binding;
+                }
+
+                selected = new(harness, request.WorkingDirectory, binding: binding, recheck: Recheck);
+            }
         }
 
         return Begin(context, registry, request, supportsMessages, selected);

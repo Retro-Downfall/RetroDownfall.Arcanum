@@ -180,6 +180,16 @@ internal sealed partial class MetamagicStore(ICovenantConnectionSource connectio
             return saved.Response;
         }, ct);
 
+    // Read just the operator's selection. Local reads never load an evidence attachment
+    // or use the qualification verifier. A failed read cannot enable either mode.
+    internal async Task<MetamagicPublication?> SelectionAsync(CancellationToken ct)
+    {
+        var result = await RunAsync<MetamagicPublication>(false, async transaction =>
+            await CurrentAsync(transaction, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+
+        return result.IsSuccess ? result.Value : null;
+    }
+
     internal async Task<MetamagicBinding?> PinAsync(Guid? pinned, CancellationToken ct)
     {
         if (!verifier.Enabled) return null;
