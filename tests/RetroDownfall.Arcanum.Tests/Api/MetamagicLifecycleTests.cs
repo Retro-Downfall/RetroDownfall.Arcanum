@@ -14,6 +14,7 @@ using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Infrastructure.Data;
 using RetroDownfall.Arcanum.Infrastructure.Mcp;
 using RetroDownfall.Arcanum.Tests.Fixtures;
+using RetroDownfall.Arcanum.Tests.Intelligence;
 using RetroDownfall.Arcanum.Tests.Support;
 
 namespace RetroDownfall.Arcanum.Tests.Api;
@@ -21,6 +22,124 @@ namespace RetroDownfall.Arcanum.Tests.Api;
 [Collection("ApiHost")]
 public sealed class MetamagicLifecycleTests
 {
+    [SkippableFact]
+    public async Task Local_selection_is_explicit_persistent_and_stale_after_ordinary_even_if_restored()
+    {
+        Skip.IfNot(GrimoireFixture.SqlCipherAvailable, GrimoireFixture.SqlCipherUnavailableReason);
+
+        await using var factory = new ArcanumWebApplicationFactory();
+
+        using var client = factory.CreateAuthenticatedClient();
+
+        await using var scope = factory.Services.CreateAsyncScope();
+
+        var store = scope.ServiceProvider.GetRequiredService<MetamagicStore>();
+
+        var registry = scope.ServiceProvider.GetRequiredService<InferenceWorkRegistry>();
+
+        Task<InferenceWorkRegistry.Work> Begin(bool forward = false) =>
+            InferenceWorkEndpoints.BeginAsync(new Microsoft.AspNetCore.Http.DefaultHttpContext
+            {
+                RequestServices = scope.ServiceProvider,
+            }, registry, new("Inspect the source", WorkingDirectory: factory.TempHome, SessionId: Guid.NewGuid(),
+                ForwardClientTools: forward));
+
+        var prior = await Begin();
+
+        Assert.Null(prior.Metamagic);
+
+        Assert.True((await store.ExecuteAsync(new(Guid.NewGuid(), 0, "local", Guid.NewGuid()), default)).IsFailure);
+
+        var enable = new MetamagicCommand(Guid.NewGuid(), 0, "local");
+
+        var result = await store.ExecuteAsync(enable, default);
+
+        Assert.True(result.IsSuccess);
+
+        var digest = MetamagicManifest.Decode(MetamagicChainTests.SequenceManifest).Value.Compile().Value.Digest;
+
+        Assert.Equal("local", result.Value.Reason);
+
+        Assert.Equal(digest, result.Value.EffectiveRevision);
+
+        Assert.Empty(result.Value.Qualifications);
+
+        Assert.Null(result.Value.Contract);
+
+        Assert.Null(await store.PinAsync(null, default));
+
+        Assert.Null(prior.Metamagic);
+
+        await prior.SettleAsync();
+
+        Assert.Equal(1, (await store.ExecuteAsync(enable, default)).Value.Generation);
+
+        Assert.True((await store.ExecuteAsync(new(Guid.NewGuid(), 0, "ordinary"), default)).IsFailure);
+
+        var firstTurn = await InferenceWorkEndpoints.BeginAsync(new Microsoft.AspNetCore.Http.DefaultHttpContext
+        {
+            RequestServices = scope.ServiceProvider,
+        }, registry, new("New session", WorkingDirectory: factory.TempHome));
+
+        Assert.Equal(digest, firstTurn.Metamagic?.Harness.Digest);
+
+        await firstTurn.SettleAsync();
+
+        var forwarded = await Begin(true);
+
+        Assert.Null(forwarded.Metamagic);
+
+        await forwarded.SettleAsync();
+
+        var active = await Begin();
+
+        var selected = Assert.IsType<MetamagicSelection>(active.Metamagic);
+
+        Assert.Equal(digest, selected.Harness.Digest);
+
+        Assert.True(await selected.CheckAuthority!(default));
+
+        var ordinary = (await store.ExecuteAsync(new(Guid.NewGuid(), 1, "ordinary"), default)).Value;
+
+        Assert.Equal("ordinary", ordinary.EffectiveRevision);
+
+        Assert.Equal(digest, ordinary.PreviousRevision);
+
+        Assert.False(await selected.CheckAuthority!(default));
+
+        var restored = (await store.ExecuteAsync(new(Guid.NewGuid(), 2, "rollback"), default)).Value;
+
+        Assert.Equal("local", restored.Reason);
+
+        Assert.False(await selected.CheckAuthority!(default));
+
+        await active.SettleAsync();
+    }
+
+    [Fact]
+    public void Local_selection_rejects_changed_programs_and_preserves_legacy_ordinary_records()
+    {
+        var json = MetamagicJson.Default.MetamagicPublication;
+
+        const string legacy = """{"generation":1,"active":null,"previous":null}""";
+
+        var state = JsonSerializer.Deserialize(legacy, json)!;
+
+        Assert.Equal(legacy, JsonSerializer.Serialize(state, json));
+
+        var records = new Dictionary<Guid, MetamagicAttestation?>();
+
+        var stale = state with { LocalRevision = new string('a', 64) };
+
+        Assert.Equal("ineligible", stale.Describe(null, records).Reason);
+
+        Assert.Null(stale.SelectedLocal);
+
+        var stopped = stale.Select(new(Guid.NewGuid(), 1, "ordinary"), records).Value;
+
+        Assert.True(stopped.Select(new(Guid.NewGuid(), 2, "rollback"), records).IsFailure);
+    }
+
     [Fact]
     public void Metamagic_settings_survive_reload_and_restart_without_rewriting_feature_requests()
     {
@@ -400,6 +519,22 @@ public sealed class MetamagicLifecycleTests
         Assert.Equal(HttpStatusCode.OK, await Step(failed, "complete", result with { Decision = "inconclusive" }));
 
         Assert.Null(await Select("activate", 4, failed.Id));
+
+        string local = MetamagicManifest.Decode(MetamagicChainTests.SequenceManifest).Value.Compile().Value.Digest;
+
+        Assert.Equal(local, await Select("local", 4));
+
+        Assert.Null(await Pin());
+
+        Assert.Equal(combined.Digest, await Select("activate", 5, second.Id));
+
+        Assert.Equal(local, await Select("rollback", 6));
+
+        Assert.Equal(combined.Digest, await Select("rollback", 7));
+
+        Assert.Equal("ordinary", await Select("revoke", 8, second.Id));
+
+        Assert.Null(await Pin());
 
         string status = await client.GetStringAsync(path);
 

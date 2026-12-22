@@ -14,6 +14,7 @@ public sealed class MetamagicCommandTests
 {
     [Theory]
     [InlineData("status")]
+    [InlineData("local")]
     [InlineData("ordinary")]
     [InlineData("activate")]
     [InlineData("revoke")]
@@ -47,6 +48,14 @@ public sealed class MetamagicCommandTests
         Assert.Equal(verb, command.RootElement.GetProperty("action").GetString());
 
         Assert.Equal(id, command.RootElement.GetProperty("commandId").GetString());
+
+        if (verb == "local")
+        {
+            Assert.Equal(1, command.RootElement.GetProperty("expectedGeneration").GetInt64());
+
+            Assert.False(command.RootElement.TryGetProperty("qualification", out var qualification)
+                && qualification.ValueKind != JsonValueKind.Null);
+        }
     }
 
     private static Task<CliTestResult> RunCommand(RecordingHandler handler, string[] args)

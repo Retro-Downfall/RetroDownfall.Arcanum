@@ -51,7 +51,9 @@ The navigation is intentionally limited to:
 
 ## Metamagic verification
 
-The host reads `ARCANUM_METAMAGIC_GRADER_PUBLIC_KEY` at startup. It is the independent verifier's public P-256 key in base64 DER SubjectPublicKeyInfo format. Keep the private signing key outside the host, tool workspaces and model processes. A missing key leaves ordinary Wizard active. Changing the key invalidates existing qualifications. The [qualification protocol](Arcanum.METAMAGIC.md#qualification-and-activation) and [operator controls](Arcanum.Command.Reference.md#arcanum-metamagic) govern activation. The fast model cannot approve a candidate. The isolated experiment overrides require a Testing host using in-memory test credentials.
+Ordinary Wizard is the default. Use the authenticated [`arcanum metamagic local` command](Arcanum.Command.Reference.md#arcanum-metamagic) on each host to select the [built-in guarded read sequence](Arcanum.METAMAGIC.md#local-guarded-reads). The host stores the selection in the Grimoire. No `arcanum.json` change or verifier key is needed.
+
+For [independently qualified revisions](Arcanum.METAMAGIC.md#qualification-and-activation), the host reads `ARCANUM_METAMAGIC_GRADER_PUBLIC_KEY` at startup. It is the independent verifier's public P-256 key in base64 DER SubjectPublicKeyInfo format. Keep the private signing key outside the host, tool workspaces and model processes. A missing or changed key makes the affected signed selection ineligible. Wizard then uses ordinary execution. The fast model cannot approve a candidate. The isolated experiment overrides require a Testing host using in-memory test credentials.
 
 `features.guild` and `features.covenant` retain their saved values independently of the selected Metamagic revision. Enabling either service leaves an otherwise eligible local read available. Actual delegation, protected input and changes to relevant authority still restrict reuse. See [per-operation eligibility](Arcanum.METAMAGIC.md#per-operation-eligibility) for the shared Session behavior.
 

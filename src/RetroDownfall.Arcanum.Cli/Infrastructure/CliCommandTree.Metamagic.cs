@@ -11,7 +11,7 @@ internal static partial class CliCommandTree
     {
         DeferredHandler<MetamagicCommands> handler = new(serviceProvider);
 
-        Command root = new("metamagic", "Inspect or select a qualified Wizard execution graph.");
+        Command root = new("metamagic", "Inspect or select a Wizard execution graph.");
 
         Command status = new("status", "Inspect the effective revision and generation.");
 
@@ -21,6 +21,7 @@ internal static partial class CliCommandTree
 
         foreach (var (action, description) in new[]
         {
+            ("local", "Select the built-in guarded read sequence for eligible local Sessions."),
             ("activate", "Select an exact qualified revision for new work."),
             ("rollback", "Return new work to the previous eligible revision."),
             ("ordinary", "Select ordinary Wizard for new work."),

@@ -44,7 +44,7 @@ internal sealed class MetamagicSelection(MetamagicHarness harness, string worksp
     internal async Task<bool> IsValidAsync(ChatClientLease lease, LocalRuntimeInspector? inspector,
         ArcanumSettings settings, CancellationToken ct)
     {
-        if (binding is null) return true;
+        if (binding is null) return recheck is null || await recheck(ct).ConfigureAwait(false);
 
         return inspector is not null && recheck is not null
             && await MatchesRuntimeAsync(inspector, settings, lease.Provider, lease.ResolvedModel, binding.Model, binding.Lease, ct).ConfigureAwait(false)
