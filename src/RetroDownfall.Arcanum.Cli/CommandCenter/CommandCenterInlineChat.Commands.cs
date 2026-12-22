@@ -18,7 +18,7 @@ internal sealed partial class CommandCenterInlineChat
             return;
         }
 
-        WriteLine(Paint(Prompt, _colors.Accent) + TerminalTextSanitizer.SanitizeBlock(command));
+        WriteUser(command);
 
         if (parsed.Kind is ShellCommandKind.Keys or ShellCommandKind.Help)
         {
@@ -75,7 +75,7 @@ internal sealed partial class CommandCenterInlineChat
         {
             state.PendingAlternativePrompt = null;
 
-            WriteLine(Paint(Prompt, _colors.Accent) + TerminalTextSanitizer.SanitizeBlock(prompt));
+            WriteUser(prompt);
 
             await RunTurnAsync(prompt, token, replay: true).ConfigureAwait(false);
         }

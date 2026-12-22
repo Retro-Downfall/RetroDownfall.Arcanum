@@ -418,6 +418,10 @@ public sealed partial class CommandCenterInlineChatTests
 
         Terminal terminal = await MenuAsync(api, "/help\n/keys\n");
 
+        Assert.Contains("You › /help\n\n", terminal.Transcript);
+
+        Assert.Contains("\n\nYou › /keys\n\n", terminal.Transcript);
+
         Assert.Contains("/clear", terminal.Transcript);
 
         Assert.Contains("scrollback", terminal.Transcript);

@@ -450,6 +450,11 @@ internal sealed partial class CommandCenterInlineChat
     {
         SyncQuestion();
 
+        if (idle)
+        {
+            SeparateTranscript();
+        }
+
         _lastWork = state.GetSteeringWorkId();
 
         _lastStatus = Hint;
@@ -545,13 +550,17 @@ internal sealed partial class CommandCenterInlineChat
             model = resolved;
         }
 
-        string suffix = (provider.Length > 0 ? " · " : "") + TerminalTextSanitizer.SanitizeLine(model);
+        model = TerminalTextSanitizer.SanitizeLine(model);
+
+        string suffix = (provider.Length > 0 ? " · " : "") + model;
 
         string[] bindings = Bindings(idle);
 
         string hints = string.Join("  ", bindings);
 
-        int gap = width - TerminalCellMetrics.MeasureWidth(provider + suffix) - hints.Length;
+        int identityWidth = TerminalCellMetrics.MeasureWidth(provider + suffix);
+
+        int gap = width - identityWidth - hints.Length;
 
         if (gap >= 2)
         {
@@ -574,7 +583,10 @@ internal sealed partial class CommandCenterInlineChat
             return rows;
         }
 
-        rows.Add(Paint(TerminalCellMetrics.TruncateToCells(provider + suffix, width), _colors.Muted));
+        // Keep the model visible even when a long provider would crowd it out.
+        string identity = identityWidth <= width ? provider + suffix : model;
+
+        rows.Add(Paint(TerminalCellMetrics.TruncateToCells(identity, width), _colors.Muted));
 
         string line = "";
 

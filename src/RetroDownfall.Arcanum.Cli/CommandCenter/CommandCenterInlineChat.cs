@@ -117,7 +117,7 @@ internal sealed partial class CommandCenterInlineChat(
 
         if (state.FooterHint is { } hint)
         {
-            WriteLine(TerminalTextSanitizer.SanitizeLine(hint));
+            WriteActivity(TerminalTextSanitizer.SanitizeLine(hint));
         }
 
         // On Unix the first Console.KeyAvailable poll puts the TTY into intercepted
@@ -158,8 +158,6 @@ internal sealed partial class CommandCenterInlineChat(
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            terminal.WriteLine();
-
             CliLineReadResult input = await ReadPromptAsync(cancellationToken).ConfigureAwait(false);
 
             if (input.Outcome == CliLineReadOutcome.EndOfInput)
@@ -192,7 +190,7 @@ internal sealed partial class CommandCenterInlineChat(
             }
             else
             {
-                WriteLine(Paint(Prompt, _colors.Accent) + TerminalTextSanitizer.SanitizeBlock(input.Line));
+                WriteUser(payload);
 
                 await RunTurnAsync(payload, cancellationToken).ConfigureAwait(false);
             }

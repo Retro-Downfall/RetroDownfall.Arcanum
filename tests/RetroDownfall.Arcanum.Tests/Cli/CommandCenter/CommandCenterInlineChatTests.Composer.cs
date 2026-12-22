@@ -34,6 +34,24 @@ public sealed partial class CommandCenterInlineChatTests
     }
 
     [Fact]
+    public async Task Launch_keeps_the_full_model_when_the_provider_and_model_cannot_share_a_row()
+    {
+        using HostApi api = new();
+
+        Terminal terminal = new(12, "/quit\n");
+
+        const string model = "organization/long-context-instruct-model-for-local-development:quantized-4bit";
+
+        Assert.Equal(0, await LaunchAsync(api, terminal, model: model));
+
+        Assert.Contains(model, terminal.FirstScreen);
+
+        Assert.Contains("Enter send", terminal.FirstScreen);
+
+        Assert.Contains(Logo, terminal.FirstScreen);
+    }
+
+    [Fact]
     public async Task Bracketed_paste_and_modified_enters_keep_one_editable_message()
     {
         using HostApi api = new();
@@ -55,7 +73,7 @@ public sealed partial class CommandCenterInlineChatTests
 
         Assert.Equal(expected, Assert.Single(api.Requests).Prompt);
 
-        Assert.Contains("You › " + expected, terminal.Transcript);
+        Assert.Contains($"You › {expected}\n\nArcanum › three", terminal.Transcript);
     }
 
     [Fact]

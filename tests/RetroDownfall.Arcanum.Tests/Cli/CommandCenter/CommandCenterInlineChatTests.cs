@@ -210,11 +210,11 @@ public sealed partial class CommandCenterInlineChatTests
 
         string history = terminal.Transcript;
 
-        Assert.Contains($"You › {first}\n  ✓ Read Arcanum.Command.Reference.md\n" +
+        Assert.Contains($"You › {first}\n\n  ✓ Read Arcanum.Command.Reference.md\n\n" +
             "Arcanum › Run arcanum --continue in your terminal. It reopens your most recent\n" +
             "          Session.", history);
 
-        Assert.Contains($"You › {second}\nArcanum › Run arcanum --resume and pick this Session from the list. If you’re\n" +
+        Assert.Contains($"Session.\n\nYou › {second}\n\nArcanum › Run arcanum --resume and pick this Session from the list. If you’re\n" +
             "          already in Arcanum, press Ctrl+O to open Sessions.", history);
 
         Assert.Equal(1, history.Split("✓").Length - 1);
@@ -249,6 +249,25 @@ public sealed partial class CommandCenterInlineChatTests
         }
 
         Assert.Equal(color, raw.Contains("\e[38;2;", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Trailing_newlines_do_not_double_the_gap_around_a_status_and_reply(bool color)
+    {
+        using HostApi api = new()
+        {
+            Frames = _ => [new(IntelligenceEventType.Status, "Reading files\n"), Token("Done.\n\n")],
+        };
+
+        Terminal terminal = new(12, "\e[200~first\n\e[201~\n/quit\n");
+
+        Assert.Equal(0, await LaunchAsync(api, terminal, color));
+
+        Assert.Equal("first\n", Assert.Single(api.Requests).Prompt);
+
+        Assert.Contains("You › first\n\nReading files\n\nArcanum › Done.\n\nYou › /quit", terminal.Transcript);
     }
 
     [Fact]
@@ -290,7 +309,7 @@ public sealed partial class CommandCenterInlineChatTests
 
         Assert.DoesNotContain("do not print", raw);
 
-        Assert.Contains("Arcanum › before\n  ✗ write_file failed\nRetrying safely\nArcanum › after\nError › upstream failed", terminal.Transcript);
+        Assert.Contains("Arcanum › before\n\n  ✗ write_file failed\nRetrying safely\n\nArcanum › after\n\nError › upstream failed", terminal.Transcript);
 
         Assert.Equal(1, terminal.Transcript.Split("write_file").Length - 1);
     }
@@ -341,7 +360,7 @@ public sealed partial class CommandCenterInlineChatTests
         Assert.Equal(1, terminal.Transcript.Split(Logo).Length - 1);
 
         Assert.Contains("Arcanum › Here\n          ```cs\n          " + block.Replace("\n", "\n          ") +
-            "\n          ```\nResized\nArcanum › 123456789012\n          界e\u0301 end", terminal.Transcript);
+            "\n          ```\n\nResized\n\nArcanum › 123456789012\n          界e\u0301 end", terminal.Transcript);
 
         Assert.DoesNotContain("saved", terminal.Transcript);
 
@@ -434,7 +453,7 @@ public sealed partial class CommandCenterInlineChatTests
 
         Assert.DoesNotContain("✓", terminal.Transcript);
 
-        Assert.Contains("Ward recorded: read_file\n  Ward record resolved (denied): read_file\n  ✗ read_file failed\nArcanum › I could not read it.", terminal.Transcript);
+        Assert.Contains("Ward recorded: read_file\n  Ward record resolved (denied): read_file\n  ✗ read_file failed\n\nArcanum › I could not read it.", terminal.Transcript);
     }
 
     [Fact]
@@ -541,7 +560,7 @@ public sealed partial class CommandCenterInlineChatTests
 
         if (!detach)
         {
-            Assert.Contains("You › help\n  ✓ Read guide.md\nArcanum › café 界", terminal.Transcript);
+            Assert.Contains("You › help\n\n  ✓ Read guide.md\n\nArcanum › café 界", terminal.Transcript);
         }
     }
 
@@ -606,6 +625,8 @@ public sealed partial class CommandCenterInlineChatTests
 
         Assert.Contains("Session › Which folder contains the command reference?", terminal.FirstScreen);
 
+        Assert.Contains("Local · fixture-model", terminal.FirstScreen);
+
         Assert.DoesNotContain("fixture-model  Which", terminal.FirstScreen);
     }
 
@@ -638,7 +659,7 @@ public sealed partial class CommandCenterInlineChatTests
 
         string transcript = terminal.Transcript;
 
-        Assert.Matches(@"(?s)^shell\n▄▀█.*You › earlier.*Arcanum › saved.*You › third.*Arcanum › three", transcript);
+        Assert.Matches(@"(?s)^shell\n▄▀█.*You › earlier\n\nArcanum › saved\n\nYou › third\n\nArcanum › three", transcript);
 
         Assert.Equal(api.SessionId, Assert.Single(api.Requests).SessionId);
     }

@@ -49,24 +49,71 @@ internal sealed partial class CommandCenterInlineChat
 
     private bool _commandContinues;
 
+    // Only committed rows count. Redrawing the composer or replacing progress
+    // must never add another blank line to scrollback.
+    private enum TranscriptRow { Blank, Message, Activity }
+
+    private TranscriptRow _lastRow = TranscriptRow.Activity;
+
+    private void SeparateTranscript()
+    {
+        if (_lastRow != TranscriptRow.Blank)
+        {
+            terminal.WriteLine();
+
+            _lastRow = TranscriptRow.Blank;
+        }
+    }
+
+    private void WriteUser(string text)
+    {
+        EndBlock();
+
+        SeparateTranscript();
+
+        string message = TerminalTextSanitizer.SanitizeBlock(text);
+
+        WriteLine(Paint(Prompt, _colors.Accent) + message);
+
+        _lastRow = message.EndsWith('\n') ? TranscriptRow.Blank : TranscriptRow.Message;
+
+        SeparateTranscript();
+    }
+
+    private void WriteActivity(string text, string? color = null)
+    {
+        EndBlock();
+
+        if (_lastRow == TranscriptRow.Message)
+        {
+            SeparateTranscript();
+        }
+
+        WriteLine(color is null ? text : Paint(text, color));
+
+        _lastRow = text.EndsWith('\n') ? TranscriptRow.Blank : TranscriptRow.Activity;
+    }
+
     public void WriteNotice(SessionLogEntry entry)
     {
-        EndBlock();
-
-        WriteLine(entry.Kind switch
+        switch (entry.Kind)
         {
-            SessionLogEntryKind.User => Paint(Prompt, _colors.Accent) + entry.Text,
-            SessionLogEntryKind.Error => "Error › " + entry.Text,
-            _ => Paint(entry.Text, _colors.Muted),
-        });
+            case SessionLogEntryKind.User:
+                WriteUser(entry.Text);
+                break;
+
+            case SessionLogEntryKind.Error:
+                WriteActivity("Error › " + entry.Text);
+                break;
+
+            default:
+                WriteActivity(entry.Text, _colors.Muted);
+                break;
+        }
     }
 
-    public void WriteWard(string note)
-    {
-        EndBlock();
-
-        WriteLine(Paint("  " + TerminalTextSanitizer.SanitizeLine(note), _colors.Muted));
-    }
+    public void WriteWard(string note) =>
+        WriteActivity("  " + TerminalTextSanitizer.SanitizeLine(note), _colors.Muted);
 
     public void ShowProgress(string? text)
     {
@@ -105,8 +152,6 @@ internal sealed partial class CommandCenterInlineChat
             return;
         }
 
-        EndBlock();
-
         _outcomes.Add(record.CallId);
 
         bool success = record.State == IncantationState.Succeeded;
@@ -115,7 +160,7 @@ internal sealed partial class CommandCenterInlineChat
 
         string result = success ? label : label + " failed";
 
-        WriteLine("  " + mark + " " + Paint(TerminalCellMetrics.TruncateToCells(result, terminal.Width - 5), _colors.Muted));
+        WriteActivity("  " + mark + " " + Paint(TerminalCellMetrics.TruncateToCells(result, terminal.Width - 5), _colors.Muted));
     }
 
     private void ClearProgress()
@@ -260,6 +305,11 @@ internal sealed partial class CommandCenterInlineChat
 
                 terminal.WriteLine();
 
+                if (_column == 0)
+                {
+                    _lastRow = TranscriptRow.Blank;
+                }
+
                 _column = 0;
 
                 _lastGlyphChars = 0;
@@ -277,6 +327,13 @@ internal sealed partial class CommandCenterInlineChat
 
             if (_column == 0)
             {
+                if (!_started)
+                {
+                    SeparateTranscript();
+                }
+
+                _lastRow = TranscriptRow.Message;
+
                 string prefix = !_started ? Assistant : new string(' ', indent);
 
                 _started = true;

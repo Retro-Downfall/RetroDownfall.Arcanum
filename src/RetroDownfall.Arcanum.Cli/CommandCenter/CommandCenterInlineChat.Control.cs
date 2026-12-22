@@ -43,9 +43,7 @@ internal sealed partial class CommandCenterInlineChat
     {
         EraseComposer();
 
-        EndBlock();
-
-        WriteLine(Paint(TerminalTextSanitizer.SanitizeBlock(text), _colors.Muted));
+        WriteActivity(TerminalTextSanitizer.SanitizeBlock(text), _colors.Muted);
     }
 
     private void SyncQuestion()

@@ -164,7 +164,7 @@ Run `arcanum` in an interactive terminal with ANSI support and at least 80 colum
 
 `arcanum center` and `arcanum open center` open the same chat even with `ARCANUM_NO_COMMAND_CENTER=1`. Both require an interactive ANSI terminal. All three launch forms accept `-c`/`--continue` for the most recent Session or `-r`/`--resume [<id>]` for a named Session. Omit the value after `--resume` to choose from a list.
 
-Each Command Center launch prints the three-line ARCANUM graphic and rights line once, above any restored history. The banner adapts to light and dark terminal backgrounds. Messages from `You ›` and `Arcanum ›` follow one another in the normal terminal buffer. Use the terminal's own scrolling, selection and copy controls. Completed turns stay in scrollback subject to the terminal's retention settings, even after `/clear` or exit. One-shot commands and redirected usage output omit the banner.
+Each Command Center launch prints the three-line ARCANUM graphic and rights line once, above any restored history. The banner adapts to light and dark terminal backgrounds. A blank line separates your messages, tool activity and Arcanum’s replies in the normal terminal buffer. Restored Sessions use the same spacing. Use the terminal's own scrolling, selection and copy controls. Completed turns stay in scrollback subject to the terminal's retention settings, even after `/clear` or exit. One-shot commands and redirected usage output omit the banner.
 
 Interactive auto-start uses short connection/readiness observation only: two seconds per nonce-bound local presence proof, three seconds for an already-listening host whose proof is not ready, and 20 seconds after spawn. It validates the responder before reading a credential, tries the encrypted local mirror before the OS credential store, and shares one short-lived process capability plus fixed-size key digest across the launcher and API clients; it never caches or sends the reusable master key. Capability renewal is single-flight before expiry, and the shared authenticated sender performs at most one refresh-and-replay after a `401` for requests whose bodies are explicitly replayable. A second `401` evicts only that rejected capability without another request or credential-store read; the next call renews it through the same single-flight path. A launcher timeout never kills the spawned host; retry, run `arcanum doctor`, verify `arcanum key show`, or inspect `~/.config/arcanum/logs/auto-serve-bootstrap.log`.
 
@@ -172,7 +172,7 @@ On a fresh installation, the foreground command explains before the operating sy
 
 ### Keys
 
-Use the `You ›` prompt to compose a message. The status row shows the active model and provider information. Hints below the prompt change during work. Commands and pickers are available while idle.
+Use the `You ›` prompt to compose a message. The status row shows the active model from launch. It includes the provider when both names fit. Hints below the prompt change during work. Commands and pickers are available while idle.
 
 | Key or command | Action |
 |---|---|
