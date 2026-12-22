@@ -106,8 +106,6 @@ public sealed class SessionForkRecoveryGuidanceTests
 
     private sealed class Store(string failure, CancellationTokenSource cancellation) : ILastSessionStore
     {
-        public Guid? GetLastSessionId() => Harness.Source;
-
         public Task<ArcanumClientMutationResult<CliContextDocument>> SaveSessionIdAsync(Guid id,
             Func<Guid, CancellationToken, Task<Result<bool>>> revalidateAsync, CancellationToken cancellationToken)
         {

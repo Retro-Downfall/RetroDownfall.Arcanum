@@ -336,8 +336,6 @@ public sealed class CommandCenterModelSelectionDispatchTests
 
     private sealed class NoopLastSessionStore : ILastSessionStore
     {
-        public Guid? GetLastSessionId() => null;
-
         public Task<ArcanumClientMutationResult<CliContextDocument>> SaveSessionIdAsync(
             Guid id,
             Func<Guid, CancellationToken, Task<Result<bool>>> revalidateAsync,

@@ -169,7 +169,7 @@ internal sealed class CommandCenterHost(
 
     /// <summary>
     /// Everything that happens before the terminal UI opens: the auto-serve launch, the MCP refresh and
-    /// the session restore. Returns an exit code when start-up ends the run (the server cannot be used),
+    /// any explicit session restore. Returns an exit code when start-up ends the run (the server cannot be used),
     /// and <see langword="null"/> when the UI should open.
     /// </summary>
     /// <remarks>
@@ -210,6 +210,7 @@ internal sealed class CommandCenterHost(
             }
 
             await dispatcher.RefreshMcpAsync(state, cancellationToken).ConfigureAwait(false);
+
             if (startupSessionId is { } sessionId)
             {
                 _ = await sessionWorkspace
@@ -218,9 +219,7 @@ internal sealed class CommandCenterHost(
             }
             else
             {
-                await sessionWorkspace
-                    .RestoreStartupSessionAsync(state, cancellationToken)
-                    .ConfigureAwait(false);
+                sessionWorkspace.StartNewSession(state);
             }
 
             return null;

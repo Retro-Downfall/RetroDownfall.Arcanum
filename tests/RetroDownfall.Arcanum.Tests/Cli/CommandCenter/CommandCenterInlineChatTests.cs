@@ -749,6 +749,34 @@ public sealed partial class CommandCenterInlineChatTests
     }
 
     [Fact]
+    public async Task Bare_launch_leaves_the_saved_session_for_explicit_resume_and_sends_a_fresh_first_turn()
+    {
+        using HostApi api = new();
+
+        SavedContext context = new(api.SessionId);
+
+        Terminal unopened = new(24, "/quit\n");
+
+        Assert.Equal(0, await LaunchAsync(api, unopened, context: context));
+
+        Assert.Equal(0, api.EntryReads);
+
+        Assert.Equal(0, context.Writes);
+
+        Assert.Contains("What's New", unopened.Transcript);
+
+        Terminal terminal = new(24, "first\n/quit\n");
+
+        Assert.Equal(0, await LaunchAsync(api, terminal, context: context));
+
+        Assert.Null(Assert.Single(api.Requests).SessionId);
+
+        Assert.DoesNotContain("You › earlier", terminal.Transcript);
+
+        Assert.Equal(1, context.Writes);
+    }
+
+    [Fact]
     public async Task Resume_prints_the_banner_before_saved_history_and_binds_the_next_request()
     {
         using HostApi api = new();
@@ -888,7 +916,8 @@ public sealed partial class CommandCenterInlineChatTests
     }
 
     private static async Task<int> LaunchAsync(HostApi api, Terminal terminal, bool color = false,
-        bool resume = false, CancellationToken cancellationToken = default, string model = "fixture-model")
+        bool resume = false, CancellationToken cancellationToken = default, string model = "fixture-model",
+        ICliContextStore? context = null)
     {
         ServiceCollection services = new();
 
@@ -898,7 +927,16 @@ public sealed partial class CommandCenterInlineChatTests
 
         services.AddSingleton<IArcanumServeLauncher>(api);
 
-        services.AddSingleton<ILastSessionStore>(api);
+        if (context is null)
+        {
+            services.AddSingleton<ILastSessionStore>(api);
+        }
+        else
+        {
+            services.AddSingleton(context);
+
+            services.AddSingleton<IArcanumClientMutationBoundary>(new RecordingArcanumClientMutationBoundary());
+        }
 
         services.AddSingleton<ICliEnvironment>(new EnvironmentStub(color));
 
@@ -918,6 +956,24 @@ public sealed partial class CommandCenterInlineChatTests
         return resume
             ? await host.RunAsync(api.SessionId, cancellationToken)
             : await host.RunAsync(cancellationToken);
+    }
+
+    private sealed class SavedContext(Guid sessionId) : ICliContextStore, ICliContextExclusiveWriter
+    {
+        private CliContextDocument _context = CliContextDocument.Empty with { SessionId = sessionId };
+
+        public string FilePath => string.Empty;
+
+        public int Writes { get; private set; }
+
+        public CliContextDocument Load() => _context;
+
+        public void SaveUnderExclusive(CliContextDocument document)
+        {
+            Writes++;
+
+            _context = document;
+        }
     }
 
     private sealed record EnvironmentStub(bool ColorEnabled) : ICliEnvironment
@@ -1180,8 +1236,6 @@ public sealed partial class CommandCenterInlineChatTests
                 ? ServeLaunchStatus.Failed
                 : OwnsHost ? ServeLaunchStatus.Started : ServeLaunchStatus.AlreadyRunning, HealthProbeState.Healthy, TimeSpan.Zero, null, null));
         }
-
-        public Guid? GetLastSessionId() => null;
 
         public Task<ArcanumClientMutationResult<CliContextDocument>> SaveSessionIdAsync(
             Guid id, Func<Guid, CancellationToken, Task<Result<bool>>> revalidateAsync, CancellationToken cancellationToken) =>

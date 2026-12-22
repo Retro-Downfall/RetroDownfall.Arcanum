@@ -735,8 +735,6 @@ public sealed class CommandCenterReasoningTests
         ArcanumClientMutationDisposition? refusalDisposition = null) :
         ILastSessionStore
     {
-        public Guid? GetLastSessionId() => null;
-
         public Task<ArcanumClientMutationResult<CliContextDocument>>
             SaveSessionIdAsync(
                 Guid id,

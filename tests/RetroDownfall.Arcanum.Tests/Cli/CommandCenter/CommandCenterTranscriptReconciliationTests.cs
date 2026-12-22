@@ -377,7 +377,6 @@ public sealed class CommandCenterTranscriptReconciliationTests
     private sealed class SessionStore : ILastSessionStore
     {
         public bool Refuse { get; set; }
-        public Guid? GetLastSessionId() => null;
         public Task<ArcanumClientMutationResult<CliContextDocument>> SaveSessionIdAsync(Guid id, Func<Guid, CancellationToken, Task<Result<bool>>> revalidateAsync, CancellationToken cancellationToken) =>
             Task.FromResult(Refuse
                 ? ArcanumClientMutationResult<CliContextDocument>.Blocked(new Error(ErrorCodes.Data.ResetInProgress, "binding refusal"))

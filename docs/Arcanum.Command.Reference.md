@@ -162,7 +162,7 @@ Some options are nullable in the generated parser so handlers can resolve saved 
 
 Run `arcanum` in an interactive terminal with ANSI support and at least 80 columns by 12 rows to launch Command Center. An unsupported or undersized interactive terminal exits with code `1`. Redirecting stdin or stdout, or setting `ARCANUM_NO_COMMAND_CENTER=1`, makes a bare invocation print usage. Use `arcanum run` for a one-shot turn. `ARCANUM_NO_AUTO_SERVE=1` disables interactive host auto-start. Set `NO_COLOR` or `ARCANUM_NO_COLOR` to any nonempty value for monochrome chat.
 
-`arcanum center` and `arcanum open center` open the same chat even with `ARCANUM_NO_COMMAND_CENTER=1`. Both require an interactive ANSI terminal. All three launch forms accept `-c`/`--continue` for the most recent Session or `-r`/`--resume [<id>]` for a named Session. Omit the value after `--resume` to choose from a list.
+`arcanum center` and `arcanum open center` open the same chat even with `ARCANUM_NO_COMMAND_CENTER=1`. Both require an interactive ANSI terminal. All three launch forms start a fresh chat by default, even when you have a saved Session. If you quit before sending a message, your previous Session remains available. Use `-c`/`--continue` for the most recent Session or `-r`/`--resume [<id>]` for a named Session. Omit the value after `--resume` to choose from a list.
 
 Each Command Center launch centers the original three-line ARCANUM graphic, build version and rights line above the conversation. The banner adapts to light and dark backgrounds and scrolls away with earlier messages. Fresh chats show a shortcut tip at 16 rows and a “What's New” section at 22 rows. Restored Sessions skip both so you can see more of your history.
 

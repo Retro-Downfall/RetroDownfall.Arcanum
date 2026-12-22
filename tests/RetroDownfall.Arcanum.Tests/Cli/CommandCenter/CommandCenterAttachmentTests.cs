@@ -1674,8 +1674,6 @@ public sealed class CommandCenterTurnStartThreadingTests : IDisposable
 
     private sealed class NoopLastSessionStore : ILastSessionStore
     {
-        public Guid? GetLastSessionId() => null;
-
         public Task<ArcanumClientMutationResult<CliContextDocument>>
             SaveSessionIdAsync(
                 Guid id,
@@ -2503,8 +2501,6 @@ public sealed class ShellCommandDispatcherAttachmentsTests
 
     private sealed class NoopLastSessionStore : ILastSessionStore
     {
-        public Guid? GetLastSessionId() => null;
-
         public Task<ArcanumClientMutationResult<CliContextDocument>>
             SaveSessionIdAsync(
                 Guid id,

@@ -43,8 +43,6 @@ public sealed class CommandCenterNewSessionTests
     /// <summary>Starting a session reaches neither the host nor the stored last session.</summary>
     private sealed class NoLastSessionStore : ILastSessionStore
     {
-        public Guid? GetLastSessionId() => null;
-
         public Task<ArcanumClientMutationResult<CliContextDocument>> SaveSessionIdAsync(
             Guid id,
             Func<Guid, CancellationToken, Task<Result<bool>>> revalidateAsync,

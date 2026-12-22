@@ -954,8 +954,6 @@ public sealed class ShellCommandDispatcherTests
 
     private sealed class NoopLastSessionStore : ILastSessionStore
     {
-        public Guid? GetLastSessionId() => null;
-
         public Task<ArcanumClientMutationResult<CliContextDocument>>
             SaveSessionIdAsync(
                 Guid id,

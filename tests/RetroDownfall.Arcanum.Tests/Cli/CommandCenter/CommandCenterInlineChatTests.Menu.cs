@@ -139,14 +139,14 @@ public sealed partial class CommandCenterInlineChatTests
             SessionId = chosen,
             Intercept = (request, _) => Task.FromResult<HttpResponseMessage?>(request.RequestUri!.AbsolutePath switch
             {
-                "/api/sessions" => MenuResult($$"""{"summaries":[{{(++query <= 2 ? a + "," + b : b + "," + a)}}],"hasMore":false}"""),
+                "/api/sessions" => MenuResult($$"""{"summaries":[{{(++query == 1 ? a + "," + b : b + "," + a)}}],"hasMore":false}"""),
                 _ => null,
             }),
         };
 
         Terminal terminal = await MenuAsync(api, "\u000f\e[B\u0012\nfollow up\n");
 
-        Assert.True(query >= 3);
+        Assert.True(query >= 2);
 
         Assert.Equal(chosen, Assert.Single(api.Requests).SessionId);
 
@@ -377,7 +377,7 @@ public sealed partial class CommandCenterInlineChatTests
                     return null;
                 }
 
-                if (++query == 3)
+                if (++query == 2)
                 {
                     await Task.WhenAny(opened.Task, Task.Delay(TimeSpan.FromSeconds(2), token));
 

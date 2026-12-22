@@ -218,8 +218,6 @@ public sealed class CommandCenterWardRecordTests
 
     private sealed class NoopLastSessionStore : ILastSessionStore
     {
-        public Guid? GetLastSessionId() => null;
-
         public Task<ArcanumClientMutationResult<CliContextDocument>>
             SaveSessionIdAsync(
                 Guid id,

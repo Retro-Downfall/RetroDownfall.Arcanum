@@ -733,26 +733,6 @@ public sealed class SessionWorkspaceServiceTests
             UpdatedAt: updatedAt,
             ForkedFromSessionId: null);
 
-    [Fact]
-    public async Task Startup_stale_falls_back_to_new_session_without_clearing_store()
-    {
-        RecordingLastSessionStore store = new() { LastId = Guid.Parse("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee") };
-        FakeSessionHttp handler = new(failDetail: true);
-        ArcanumApiClient client = new(
-            new FakeHttpClientFactory(handler),
-            ArcanumApiCredentialLeaseTestFactory.Create("test-key"));
-        SessionWorkspaceService workspace = new(client, store, NullLogger<SessionWorkspaceService>.Instance);
-        CommandCenterState state = new(new SessionLogBuffer());
-
-        await workspace.RestoreStartupSessionAsync(state, CancellationToken.None);
-
-        Assert.Null(state.SessionId);
-        Assert.NotNull(store.LastId); // not cleared
-        Assert.False(store.Cleared);
-        Assert.Empty(state.Log.Snapshot());
-        Assert.Contains("Last session unavailable", state.FooterHint ?? "", StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData((byte)ArcanumClientMutationDisposition.Blocked)]
     [InlineData((byte)ArcanumClientMutationDisposition.Unsafe)]
@@ -1079,19 +1059,13 @@ public sealed class SessionWorkspaceServiceTests
 
     private sealed class RecordingLastSessionStore : ILastSessionStore
     {
-        public Guid? LastId { get; set; }
-
         public Guid? LastSaved { get; private set; }
-
-        public bool Cleared { get; private set; }
 
         public bool ThrowOnSave { get; set; }
 
         public Action? BeforeSave { get; set; }
 
         public ArcanumClientMutationDisposition? RefusalDisposition { get; set; }
-
-        public Guid? GetLastSessionId() => LastId;
 
         public Task<ArcanumClientMutationResult<CliContextDocument>>
             SaveSessionIdAsync(
@@ -1131,7 +1105,6 @@ public sealed class SessionWorkspaceServiceTests
             }
 
             LastSaved = id;
-            LastId = id;
 
             return Task.FromResult(
                 ArcanumClientMutationResult<CliContextDocument>.Completed(

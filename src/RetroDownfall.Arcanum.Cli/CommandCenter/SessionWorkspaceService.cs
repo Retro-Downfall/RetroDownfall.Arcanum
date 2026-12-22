@@ -9,8 +9,6 @@ namespace RetroDownfall.Arcanum.Cli.CommandCenter;
 /// <summary>Persists the CLI last-session id without Spectre (Command Center quiet path).</summary>
 internal interface ILastSessionStore
 {
-    Guid? GetLastSessionId();
-
     Task<ArcanumClientMutationResult<CliContextDocument>> SaveSessionIdAsync(
         Guid id,
         Func<Guid, CancellationToken, Task<Result<bool>>> revalidateAsync,
@@ -20,8 +18,6 @@ internal interface ILastSessionStore
 /// <summary>Adapts <see cref="CliSessionManager"/> for Command Center (quiet — no Spectre).</summary>
 internal sealed class CliLastSessionStore(CliSessionManager sessionManager) : ILastSessionStore
 {
-    public Guid? GetLastSessionId() => sessionManager.GetLastSessionId(quiet: true);
-
     public Task<ArcanumClientMutationResult<CliContextDocument>>
         SaveSessionIdAsync(
             Guid id,
@@ -60,7 +56,7 @@ internal sealed record SessionForkResult(
     SessionForkPreviewDto? Preview = null);
 
 /// <summary>
-/// Session list / resume / new / startup restore for Command Center.
+/// Lists, resumes and starts Sessions in Command Center.
 /// Mutates <see cref="CommandCenterState"/> and log buffer.
 /// </summary>
 internal sealed class SessionWorkspaceService(
@@ -677,37 +673,6 @@ internal sealed class SessionWorkspaceService(
 
             state.Incantations.Clear();
         }
-    }
-
-    /// <summary>
-    /// Startup restore. On stale/missing/archived/load failure → New Session with non-fatal hint.
-    /// Does not ClearSession on the store.
-    /// </summary>
-    public async Task RestoreStartupSessionAsync(CommandCenterState state, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(state);
-
-        await RefreshSessionsAsync(state, cancellationToken).ConfigureAwait(false);
-
-        Guid? lastId = lastSessionStore.GetLastSessionId();
-        if (lastId is null)
-        {
-            StartNewSession(state);
-            return;
-        }
-
-        SessionResumeResult resume = await ResumeSessionAsync(state, lastId.Value, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (resume.Outcome == SessionResumeOutcome.Success)
-        {
-            return;
-        }
-
-        // Failure path may have appended an error to the prior (empty) log — reset to New Session.
-        StartNewSession(state);
-        state.FooterHint = $"Last session unavailable — started New Session. ({resume.ErrorMessage ?? "not found"})";
-        state.LastError = null;
     }
 
     public async Task<bool> PersistBoundSessionAsync(
