@@ -370,7 +370,8 @@ public sealed partial class CommandCenterInlineChatTests
 
         Assert.Equal(draft, Assert.Single(api.Requests).Prompt);
 
-        Assert.DoesNotContain("────", terminal.Transcript);
+        // The two 99-cell welcome rules belong to scrollback. No editor rules may survive.
+        Assert.Equal(2 * 99, terminal.Transcript.Count(c => c == '─'));
 
         Assert.Equal(1, terminal.Transcript.Split("You › x").Length - 1);
     }

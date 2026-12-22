@@ -27,16 +27,20 @@ internal sealed partial class CommandCenterInlineChat(
 {
     // SGR 39 follows the terminal's configured foreground when it cannot report a
     // reliable background. Do not send a color query that could race the first keystroke.
-    private sealed record Palette(string Text, string Muted, string Accent, string Rule, string Success)
+    private sealed record Palette(string Text, string Muted, string Accent, string Rule, string Success,
+        string Pink, string Violet, string Cyan, string Gold)
     {
         public static Palette For(ConsoleColor? background) => background switch
         {
             ConsoleColor.White or ConsoleColor.Gray or ConsoleColor.Yellow or ConsoleColor.Cyan or ConsoleColor.Green =>
-                new("38;2;31;41;55", "38;2;71;85;105", "38;2;30;64;175", "38;2;148;163;184", "38;2;12;105;70"),
+                new("38;2;31;41;55", "38;2;71;85;105", "38;2;30;64;175", "38;2;148;163;184", "38;2;12;105;70",
+                    "38;2;178;25;117", "38;2;109;52;190", "38;2;0;102;140", "38;2;137;83;0"),
             ConsoleColor.Black or ConsoleColor.DarkBlue or ConsoleColor.DarkGreen or ConsoleColor.DarkRed
                 or ConsoleColor.DarkMagenta or ConsoleColor.Blue =>
-                new("38;2;220;220;225", "38;2;173;177;189", "38;2;96;165;250", "38;2;72;74;83", "38;2;126;220;182"),
-            _ => new("39", "39", "38;2;53;118;201", "38;2;120;120;125", "38;2;28;145;100"),
+                new("38;2;220;220;225", "38;2;173;177;189", "38;2;96;165;250", "38;2;72;74;83", "38;2;126;220;182",
+                    "38;2;248;85;195", "38;2;163;120;255", "38;2;46;198;243", "38;2;229;192;102"),
+            _ => new("39", "39", "38;2;53;118;201", "38;2;120;120;125", "38;2;28;145;100",
+                "38;2;207;58;142", "38;2;137;93;214", "38;2;0;129;164", "38;2;165;109;14"),
         };
     }
 
@@ -101,15 +105,12 @@ internal sealed partial class CommandCenterInlineChat(
     {
         using IDisposable? inputMode = terminal.BeginVirtualTerminalInput();
 
-        foreach (string row in CommandCenterBrandBanner.Lines)
-        {
-            WriteLine(Paint(row, _colors.Text));
-        }
-
-        WriteLine(Paint(CommandCenterBrandBanner.RightsBlurb, _colors.Muted));
+        WriteWelcome();
 
         if (state.SessionId is not null)
         {
+            SeparateTranscript();
+
             WriteDestination();
         }
 
@@ -150,6 +151,96 @@ internal sealed partial class CommandCenterInlineChat(
 
             terminal.Write("\e[?2004l");
         }
+    }
+
+    private void WriteWelcome()
+    {
+        // Snapshot the width once. The terminal owns these rows after launch.
+        int columns = terminal.Width;
+
+        int rows = terminal.Height;
+
+        bool spacious = rows >= 16 && columns >= CommandCenterHost.MinCols;
+
+        string Padding(string text, int extra = 0) =>
+            new(' ', Math.Max(0, (columns - TerminalCellMetrics.MeasureWidth(text) - extra) / 2));
+
+        if (spacious)
+        {
+            terminal.WriteLine();
+        }
+
+        foreach (string row in CommandCenterBrandBanner.Lines)
+        {
+            WriteLine(Padding(row) + Paint(row, _colors.Text));
+        }
+
+        string version = CommandCenterBrandBanner.Version;
+
+        if (spacious && !state.MonochromeTheme)
+        {
+            const string segment = "━━";
+
+            const string gap = "  ";
+
+            int side = 3 * TerminalCellMetrics.MeasureWidth(segment) + gap.Length;
+
+            string pink = Paint(segment, _colors.Pink);
+
+            string violet = Paint(segment, _colors.Violet);
+
+            string cyan = Paint(segment, _colors.Cyan);
+
+            WriteLine(Padding(version, 2 * side) + pink + violet + cyan + gap + Paint(version, _colors.Muted)
+                + gap + cyan + violet + pink);
+        }
+        else
+        {
+            WriteLine(Padding(version) + Paint(version, _colors.Muted));
+        }
+
+        string rights = CommandCenterBrandBanner.RightsBlurb;
+
+        WriteLine(Padding(rights) + Paint(rights, _colors.Muted));
+
+        if (!spacious || state.SessionId is not null)
+        {
+            return;
+        }
+
+        const string label = "Tip  ";
+
+        const string hint = "Press Shift+Tab to change models or Ctrl+O to reopen a Session.";
+
+        terminal.WriteLine();
+
+        WriteLine(Padding(label + hint) + Paint(label, "3;" + _colors.Gold) + Paint(hint, "3;" + _colors.Muted));
+
+        // Leave space for the entire composer, including a second row of bindings.
+        if (rows >= 22)
+        {
+            WriteWhatsNew(columns);
+        }
+    }
+
+    private void WriteWhatsNew(int columns)
+    {
+        string rule = Paint(new string('─', columns - 1), _colors.Rule);
+
+        terminal.WriteLine();
+
+        WriteLine(rule);
+
+        WriteLine(Paint(" What's New", "1;" + _colors.Cyan));
+
+        terminal.WriteLine();
+
+        WriteLine(" Replies now stream directly into your terminal’s scrollback.");
+
+        WriteLine(" Type a correction and press " + Paint("Enter", "1;" + _colors.Text)
+            + " to steer a reply, or " + Paint("Esc", "1;" + _colors.Text) + " to stop.");
+
+        WriteLine(rule);
     }
 
     private async Task<int> ReadTurnsAsync(CancellationToken cancellationToken)

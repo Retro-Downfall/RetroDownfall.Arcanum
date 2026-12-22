@@ -8,6 +8,7 @@ using RetroDownfall.Arcanum.Cli.CommandCenter;
 using RetroDownfall.Arcanum.Cli.Infrastructure;
 using RetroDownfall.Arcanum.Cli.Services;
 using RetroDownfall.Arcanum.Cli.UX;
+using RetroDownfall.Arcanum.Core;
 using RetroDownfall.Arcanum.Core.Configuration;
 using RetroDownfall.Arcanum.Core.Intelligence;
 using RetroDownfall.Arcanum.Core.Intelligence.Models;
@@ -21,10 +22,15 @@ namespace RetroDownfall.Arcanum.Tests.Cli.CommandCenter;
 
 public sealed partial class CommandCenterInlineChatTests
 {
-    private const string Logo =
+    private const string Artwork =
         "▄▀█ █▀█ █▀▀ ▄▀█ █▄ █ █ █ █▀▄▀█\n" +
         "█▀█ █▀▄ █   █▀█ █ ▀█ █ █ █ ▀ █\n" +
         "▀ █ ▀ ▀ ▀▀▀ ▀ █ ▀  ▀ ▀▀▀ ▀   ▀";
+
+    private static readonly string Logo = CenteredArtwork(25);
+
+    private static string CenteredArtwork(int padding) =>
+        string.Join('\n', Artwork.Split('\n').Select(row => new string(' ', padding) + row));
 
     [Theory]
     [InlineData(12, false)]
@@ -42,7 +48,18 @@ public sealed partial class CommandCenterInlineChatTests
 
         string plain = TerminalTextSanitizer.SanitizeBlock(output);
 
-        Assert.StartsWith($"shell\n{Logo}\nAll rights reserved by Retro Downfall, {DateTime.UtcNow.Year}.\n\n", plain);
+        Assert.StartsWith("shell\n", plain);
+
+        Assert.Contains($"\n{new string(' ', 18)}All rights reserved by Retro Downfall, {DateTime.UtcNow.Year}.\n", plain);
+
+        Assert.Contains($"v{ArcanumBuildInfo.InformationalVersion}", terminal.FirstScreen);
+
+        if (color)
+        {
+            Assert.Contains("\e[3;38;2;229;192;102mTip", output);
+
+            Assert.Contains("\e[1;38;2;46;198;243m What's New", output);
+        }
 
         Assert.Equal(1, plain.Split(Logo).Length - 1);
 
@@ -54,7 +71,7 @@ public sealed partial class CommandCenterInlineChatTests
 
         Assert.EndsWith("/ commands  Ctrl+J newline  Enter send", terminal.FirstScreen);
 
-        Assert.DoesNotContain(rule, terminal.Transcript);
+        Assert.Equal(rows == 12 ? 0 : 2, terminal.Transcript.Split(rule).Length - 1);
 
         Assert.DoesNotContain("Enter send", terminal.Transcript);
 
@@ -84,6 +101,89 @@ public sealed partial class CommandCenterInlineChatTests
     }
 
     [Theory]
+    [InlineData(80, 12, 25, 18, false, false)]
+    [InlineData(81, 16, 25, 18, true, false)]
+    [InlineData(120, 24, 45, 38, true, true)]
+    [InlineData(197, 32, 83, 76, true, true)]
+    public async Task Startup_centers_the_brand_and_fits_the_welcome_above_the_model(
+        int columns, int rows, int artPadding, int rightsPadding, bool tip, bool news)
+    {
+        using HostApi api = new();
+
+        Terminal terminal = new(rows, "first\n/quit\n") { Width = columns };
+
+        Assert.Equal(0, await LaunchAsync(api, terminal));
+
+        string screen = Assert.IsType<string>(terminal.FirstScreen);
+
+        Assert.Contains(CenteredArtwork(artPadding), screen);
+
+        Assert.Contains("\n" + new string(' ', rightsPadding) + CommandCenterBrandBanner.RightsBlurb, screen);
+
+        string version = "v" + ArcanumBuildInfo.InformationalVersion;
+
+        Assert.Contains("\n" + new string(' ', (columns - version.Length) / 2) + version + "\n", screen);
+
+        Assert.Contains("Local · fixture-model", screen);
+
+        Assert.Contains("Enter send", screen);
+
+        Assert.All(screen.Split('\n'), row => Assert.True(row.Length < columns, row));
+
+        Assert.Equal(tip, screen.Contains("Tip", StringComparison.Ordinal));
+
+        if (tip)
+        {
+            string hint = Assert.Single(screen.Split('\n'), row => row.Contains("Shift+Tab", StringComparison.Ordinal));
+
+            Assert.Equal((columns - hint.Trim().Length) / 2, hint.Length - hint.TrimStart().Length);
+        }
+
+        Assert.Equal(news, screen.Contains("What's New", StringComparison.Ordinal));
+
+        if (news)
+        {
+            string rule = new('─', columns - 1);
+
+            Assert.Contains(rule + "\n What's New\n\n", screen);
+
+            Assert.Contains("Esc", screen);
+
+            Assert.Equal(1, terminal.Transcript.Split("What's New").Length - 1);
+        }
+
+        Assert.Contains("\nYou › first\n\nArcanum › one", terminal.Transcript);
+
+        Assert.DoesNotContain("\e[38;", terminal.Output.ToString());
+    }
+
+    [Fact]
+    public async Task Resume_keeps_the_centered_header_and_skips_the_fresh_chat_welcome()
+    {
+        using HostApi api = new();
+
+        Terminal terminal = new(24, "/quit\n") { Width = 120 };
+
+        Assert.Equal(0, await LaunchAsync(api, terminal, color: true, resume: true));
+
+        string screen = Assert.IsType<string>(terminal.FirstScreen);
+
+        Assert.Contains(CenteredArtwork(45), screen);
+
+        Assert.DoesNotContain("What's New", screen);
+
+        Assert.DoesNotContain("Tip", screen);
+
+        Assert.Contains(CommandCenterBrandBanner.RightsBlurb + "\n\nSession › ", screen);
+
+        Assert.Contains("━━━━━━  v" + ArcanumBuildInfo.InformationalVersion + "  ━━━━━━", screen);
+
+        Assert.Matches(@"Session › .+\n\nYou › earlier\n\nArcanum › saved", screen);
+
+        Assert.Contains("Local · fixture-model", screen);
+    }
+
+    [Theory]
     [InlineData(ConsoleColor.White, "38;2;31;41;55", "38;2;71;85;105")]
     [InlineData(ConsoleColor.Gray, "38;2;31;41;55", "38;2;71;85;105")]
     [InlineData(ConsoleColor.Black, "38;2;220;220;225", "38;2;173;177;189")]
@@ -99,7 +199,7 @@ public sealed partial class CommandCenterInlineChatTests
 
         string output = terminal.Output.ToString();
 
-        foreach (string row in Logo.Split('\n'))
+        foreach (string row in Artwork.Split('\n'))
         {
             Assert.Contains($"\e[{foreground}m{row}\e[0m", output);
         }
@@ -659,7 +759,7 @@ public sealed partial class CommandCenterInlineChatTests
 
         string transcript = terminal.Transcript;
 
-        Assert.Matches(@"(?s)^shell\n▄▀█.*You › earlier\n\nArcanum › saved\n\nYou › third\n\nArcanum › three", transcript);
+        Assert.Matches(@"(?s)^shell\n {25}▄▀█.*You › earlier\n\nArcanum › saved\n\nYou › third\n\nArcanum › three", transcript);
 
         Assert.Equal(api.SessionId, Assert.Single(api.Requests).SessionId);
     }
