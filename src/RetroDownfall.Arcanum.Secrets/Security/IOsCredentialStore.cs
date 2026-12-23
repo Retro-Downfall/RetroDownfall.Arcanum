@@ -10,6 +10,10 @@ public interface IOsCredentialStore
 
     OsCredentialStoreResult TryGet(string service, string account);
 
+    // Only the macOS host selects a silent read. Other stores keep their normal read contract.
+    internal OsCredentialStoreResult TryGet(string service, string account, bool silent) =>
+        TryGet(service, account);
+
     OsCredentialStoreResult Set(string service, string account, string secret);
 
     OsCredentialStoreResult Delete(string service, string account);

@@ -54,6 +54,112 @@ public sealed class OsKeychainSecretStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Mac_startup_authorizes_the_canonical_server_key_and_silently_validates_existing_files()
+    {
+        using CancellationTokenSource ready = new();
+
+        MacOsKeychainAccessTests.Keychain keychain = new();
+
+        OsCredentialStore os = new(new InMemoryOsCredentialStore(), keychain.Create(ready.Token));
+
+        DataProtectionSecretStore mirrors = CreateDataProtectionStore();
+
+        await mirrors.SaveApiKeyAsync("superseded");
+
+        await mirrors.SaveFileEncryptionSecretAsync(Convert.ToBase64String(new byte[32]));
+
+        using OsKeychainSecretStore store = CreateStore(os, mirrors);
+
+        Assert.Equal("authorized", (await store.ReadMasterApiKeyAtStartupAsync(default)).Value);
+
+        Assert.False(store.ServesMasterApiKeyFromMirrorDuringOsFailure);
+
+        Assert.Equal("authorized", await mirrors.GetApiKeyAsync());
+
+        string attachments = Directory.CreateDirectory(Path.Combine(_storeDir, "attachments")).FullName;
+
+        File.WriteAllBytes(Path.Combine(attachments, "attachment.bin"), [.. "ARCABLOB"u8, 2, 1, 0, 0]);
+
+        FileEncryptionRuntimeStatus status = new();
+
+        using FileEncryptionKeyProvider files = new(
+            store, new EncryptedBlobPresenceInspector(attachments, Path.Combine(_storeDir, "files")), status);
+
+        await files.ValidateStartupStateAsync();
+
+        Assert.Equal(FileEncryptionRuntimeState.Ready, status.Current.State);
+
+        Assert.Equal([ArcanumCredentialIdentity.MasterApiKeyAccount], keychain.Prompts);
+
+        const string service = ArcanumCredentialIdentity.Service;
+
+        Assert.Equal("authorized", os.TryGet(service, ArcanumCredentialIdentity.CampaignRootIdentityKeyAccount).Value);
+
+        Assert.Equal(2, keychain.Prompts.Count);
+
+        ready.Cancel();
+
+        // A later authoritative read still observes a credential changed outside this process.
+        keychain.AuthorizedValue = "rotated";
+
+        Assert.Equal("rotated", (await store.PeekApiKeyReadResultAsync()).Value);
+    }
+
+    [Fact]
+    public async Task Mac_startup_silent_keychain_success_replaces_an_outdated_file_key_mirror()
+    {
+        using CancellationTokenSource ready = new();
+
+        MacOsKeychainAccessTests.Keychain keychain = new() { TrustedFileKey = "current" };
+
+        OsCredentialStore os = new(new InMemoryOsCredentialStore(), keychain.Create(ready.Token));
+
+        DataProtectionSecretStore mirrors = CreateDataProtectionStore();
+
+        await mirrors.SaveFileEncryptionSecretAsync("superseded");
+
+        using OsKeychainSecretStore store = CreateStore(os, mirrors);
+
+        Assert.Equal("current", (await store.GetFileEncryptionSecretReadResultAsync()).Value);
+
+        Assert.Equal("current", (await mirrors.GetFileEncryptionSecretReadResultAsync()).Value);
+
+        Assert.Empty(keychain.Prompts);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("corrupt")]
+    [InlineData("stale")]
+    public async Task Mac_startup_can_authorize_the_canonical_key_when_the_mirror_cannot_be_used(string state)
+    {
+        using CancellationTokenSource ready = new();
+
+        MacOsKeychainAccessTests.Keychain keychain = new();
+
+        OsCredentialStore os = new(new InMemoryOsCredentialStore(), keychain.Create(ready.Token));
+
+        DataProtectionSecretStore mirrors = CreateDataProtectionStore();
+
+        if (state != "missing")
+        {
+            await mirrors.SaveFileEncryptionSecretAsync("old");
+
+            await File.WriteAllTextAsync(ArcanumPaths.FileEncryptionKeyStoreFile + (state == "stale" ? ".stale" : ""), "bad");
+        }
+
+        using OsKeychainSecretStore store = CreateStore(os, mirrors);
+
+        Assert.Equal("authorized", (await store.GetFileEncryptionSecretReadResultAsync()).Value);
+
+        Assert.Equal([ArcanumCredentialIdentity.FileEncryptionKeyAccount], keychain.Prompts);
+
+        Assert.Equal("authorized", (await mirrors.GetFileEncryptionSecretReadResultAsync()).Value);
+
+        Assert.False(File.Exists(ArcanumPaths.FileEncryptionKeyStoreFile + ".stale"));
+    }
+
+    [Fact]
     public async Task SaveAndGet_RoundTripThroughOsStore()
     {
         InMemoryOsCredentialStore os = new();

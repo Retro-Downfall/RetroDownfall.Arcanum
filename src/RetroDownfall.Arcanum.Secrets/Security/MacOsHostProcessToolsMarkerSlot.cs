@@ -25,6 +25,8 @@ internal sealed partial class MacOsHostProcessToolsMarkerSlot
 
     public HostProcessToolsMarkerCredentialOpenResult OpenFixedSlot()
     {
+        using MacOsKeychainAccess.OrdinaryAccess access = new();
+
         byte[] serviceBytes = Encoding.UTF8.GetBytes(HostProcessToolsMarkerSlotIdentity.Service);
 
         byte[] accountBytes = Encoding.UTF8.GetBytes(HostProcessToolsMarkerSlotIdentity.Account);
@@ -92,6 +94,8 @@ internal sealed partial class MacOsHostProcessToolsMarkerSlot
 
     public HostProcessToolsMarkerCredentialAbsenceResult ProveFixedSlotDurablyAbsent()
     {
+        using MacOsKeychainAccess.OrdinaryAccess access = new();
+
         SlotObservation first = Observe();
 
         if (first is SlotObservation.Unavailable)
@@ -195,6 +199,8 @@ internal sealed partial class MacOsHostProcessToolsMarkerSlot
         public HostProcessToolsMarkerCredentialDeleteStatus CompareDeleteExact(
             ReadOnlySpan<byte> expectedEncodedSecretUtf8)
         {
+            using MacOsKeychainAccess.OrdinaryAccess access = new();
+
             if (_itemRef == nint.Zero)
             {
                 return HostProcessToolsMarkerCredentialDeleteStatus.Unavailable;

@@ -21,6 +21,41 @@ public sealed class TestCredentialStorePolicyTests
     private const string AspNetCoreEnvironmentVariable = "ASPNETCORE_ENVIRONMENT";
 
     [Fact]
+    public async Task Only_the_Mac_host_uses_the_startup_policy_and_it_ends_at_readiness()
+    {
+        string? optIn = global::System.Environment.GetEnvironmentVariable(OptInVariable);
+
+        try
+        {
+            global::System.Environment.SetEnvironmentVariable(OptInVariable, null);
+
+            HostApplicationBuilder builder = Host.CreateEmptyApplicationBuilder(null);
+
+            builder.Services.AddArcanumSecretStore();
+
+            using IHost host = builder.Build();
+
+            OsCredentialStore credentials = Assert.IsType<OsCredentialStore>(
+                host.Services.GetRequiredService<IOsCredentialStore>());
+
+            Assert.Equal(OperatingSystem.IsMacOS(), credentials.IsMacOsHostStarting);
+
+            Assert.False(Assert.IsType<OsCredentialStore>(
+                TestCredentialStorePolicy.CreateForCurrentProcess()).IsMacOsHostStarting);
+
+            await host.StartAsync();
+
+            Assert.False(credentials.IsMacOsHostStarting);
+
+            await host.StopAsync();
+        }
+        finally
+        {
+            global::System.Environment.SetEnvironmentVariable(OptInVariable, optIn);
+        }
+    }
+
+    [Fact]
     public async Task Api_test_factory_restores_the_in_memory_credential_opt_in()
     {
         string? originalOptIn =

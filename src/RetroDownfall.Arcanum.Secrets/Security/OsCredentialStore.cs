@@ -22,12 +22,29 @@ public sealed class OsCredentialStore :
 
     private readonly IOsCredentialStore _inner;
 
+    private readonly MacOsKeychainAccess? _hostKeychain;
+
     private int _observed = Unknown;
 
     public OsCredentialStore()
     {
         _inner = CreatePlatformStore();
     }
+
+    internal OsCredentialStore(CancellationToken applicationStarted) : this()
+    {
+        if (OperatingSystem.IsMacOS() && applicationStarted.CanBeCanceled)
+        {
+            _hostKeychain = MacOsCredentialStore.ForHost(applicationStarted);
+        }
+    }
+
+    internal OsCredentialStore(IOsCredentialStore inner, MacOsKeychainAccess hostKeychain) : this(inner)
+    {
+        _hostKeychain = hostKeychain;
+    }
+
+    internal bool IsMacOsHostStarting => _hostKeychain?.IsStarting == true;
 
     /// <summary>Test seam: wrap an arbitrary store (e.g. <see cref="InMemoryOsCredentialStore"/>).</summary>
     public OsCredentialStore(IOsCredentialStore inner)
@@ -59,7 +76,22 @@ public sealed class OsCredentialStore :
     }
 
     public OsCredentialStoreResult TryGet(string service, string account) =>
-        Observe(_inner.TryGet(service, account));
+        Read(service, account, silent: false);
+
+    OsCredentialStoreResult IOsCredentialStore.TryGet(string service, string account, bool silent) =>
+        Read(service, account, silent);
+
+    private OsCredentialStoreResult Read(string service, string account, bool silent)
+    {
+        if (_hostKeychain is not null && service == ArcanumCredentialIdentity.Service)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(account);
+
+            return Observe(_hostKeychain.Read(account, silent));
+        }
+
+        return Observe(_inner.TryGet(service, account));
+    }
 
     public OsCredentialStoreStatus ProbePresence(string service, string account)
     {
@@ -126,7 +158,7 @@ public sealed class OsCredentialStore :
             return new PlatformOsCredentialStore(
                 reachable: static () => true,
                 probePresence: MacOsCredentialStore.ProbePresence,
-                get: MacOsCredentialStore.TryGet,
+                get: MacOsCredentialStore.Read,
                 set: MacOsCredentialStore.Set,
                 delete: MacOsCredentialStore.Delete);
         }

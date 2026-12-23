@@ -181,9 +181,13 @@ require_local_signing_identity() {
 CODESIGN_TIMESTAMP_ARG="--timestamp"
 
 codesign_item() {
-  local target="$1"
-  local entitlements="${2:-}"
-  local options="${3:-runtime}"
+  codesign_items "${2:-}" "${3:-runtime}" "$1"
+}
+
+codesign_items() {
+  local entitlements="$1"
+  local options="$2"
+  shift 2
   local -a args=(
     --force
     --options "$options"
@@ -193,7 +197,24 @@ codesign_item() {
   if [[ -n "$entitlements" ]]; then
     args+=(--entitlements "$entitlements")
   fi
-  codesign "${args[@]}" "$target"
+  codesign "${args[@]}" "$@"
+}
+
+local_signature_team() {
+  local target="$1"
+  local signature team
+  if ! signature="$(codesign --display --verbose=4 "$target" 2>&1)"; then
+    echo "error: could not inspect the locally signed Mach-O's TeamIdentifier: $target" >&2
+    return 1
+  fi
+  team="$(sed -n 's/^TeamIdentifier=//p' <<<"$signature")"
+  if [[ "$team" =~ ^[A-Z0-9]{10}$ || ( "$team" == "not set" && "$LOCAL_SIGNING_IDENTITY_EXPLICIT" -eq 1 ) ]]; then
+    printf '%s\n' "$team"
+  else
+    echo "error: locally signed Mach-O has no valid TeamIdentifier: $target" >&2
+    echo "  Explicitly select a custom local identity with APPLE_SIGNING_IDENTITY." >&2
+    return 1
+  fi
 }
 
 # Reorders MACHO_PATHS deepest-first into MACHO_PATHS_ORDERED. Globals rather than parameters because
@@ -333,31 +354,48 @@ sign_publish_dir() {
   # Deepest paths first so nested dylibs are signed before dependents / main.
   order_macho_paths_deepest_first sign_publish_dir
 
+  local nested_count="${#MACHO_PATHS_ORDERED[@]}"
+  if [[ "$local_sign" -eq 1 && "$nested_count" -gt 0 ]]; then
+    # Reuse the signer process for sibling Mach-Os to reduce private-key authorizations.
+    echo "==> Signing $nested_count nested Mach-O item(s)"
+    codesign_items "$entitlements" runtime "${MACHO_PATHS_ORDERED[@]}" || return
+  fi
+
   local path
   for path in "${MACHO_PATHS_ORDERED[@]+"${MACHO_PATHS_ORDERED[@]}"}"; do
-    echo "==> Signing nested Mach-O: $path"
-    codesign_item "$path" "$entitlements"
-    codesign --verify --strict --verbose=2 "$path"
+    if [[ "$local_sign" -ne 1 ]]; then
+      echo "==> Signing nested Mach-O: $path"
+      codesign_item "$path" "$entitlements" || return
+    fi
+    codesign --verify --strict --verbose=2 "$path" || return
   done
 
+  local sibling_team="" main_options=runtime
+  if [[ "$local_sign" -eq 1 && "$nested_count" -gt 0 ]]; then
+    # The same identity signs the whole publish. Inspect a signed sibling before
+    # selecting the main options so the executable only needs to be signed once.
+    sibling_team="$(local_signature_team "${MACHO_PATHS_ORDERED[0]}")" || return
+    if [[ "$sibling_team" == "not set" ]]; then
+      # Hardened library validation requires an Apple TeamIdentifier for third-party dylibs.
+      echo "==> Signing teamless local executable without the hardened runtime"
+      main_options=0x0
+    fi
+  fi
+
   echo "==> Signing main executable: $main_path"
-  codesign_item "$main_path" "$entitlements"
+  codesign_item "$main_path" "$entitlements" "$main_options" || return
 
   if [[ "$local_sign" -eq 1 ]]; then
-    local signature team
-    if ! signature="$(codesign --display --verbose=4 "$main_path" 2>&1)"; then
-      echo "error: could not inspect the locally signed executable's TeamIdentifier" >&2
-      exit 1
+    local main_team
+    main_team="$(local_signature_team "$main_path")" || return
+    if [[ -n "$sibling_team" && "$main_team" != "$sibling_team" ]]; then
+      echo "error: locally signed executable's TeamIdentifier differs from the signed sibling: $main_path" >&2
+      return 1
     fi
-    team="$(sed -n 's/^TeamIdentifier=//p' <<<"$signature")"
-    if [[ "$team" == "not set" && "$LOCAL_SIGNING_IDENTITY_EXPLICIT" -eq 1 ]]; then
-      # Hardened library validation requires an Apple TeamIdentifier for third-party
-      # dylibs. An explicitly selected custom certificate still binds the local signature.
+    if [[ -z "$sibling_team" && "$main_team" == "not set" ]]; then
+      # With no sibling to inspect, the first main signature supplies the team.
       echo "==> Signing teamless local executable without the hardened runtime"
-      codesign_item "$main_path" "$entitlements" 0x0
-    elif [[ ! "$team" =~ ^[A-Z0-9]{10}$ ]]; then
-      echo "error: locally signed executable has no valid TeamIdentifier; explicitly select a custom local identity with APPLE_SIGNING_IDENTITY" >&2
-      exit 1
+      codesign_item "$main_path" "$entitlements" 0x0 || return
     fi
   fi
 

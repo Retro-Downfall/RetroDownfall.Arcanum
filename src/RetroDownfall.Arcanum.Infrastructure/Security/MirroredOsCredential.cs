@@ -141,7 +141,15 @@ internal sealed class MirroredOsCredential(
 
         try
         {
-            OsCredentialStoreResult os = await ReadOsAsync(cancellationToken).ConfigureAwait(false);
+            // Always give the server authentication key a chance to observe an external rotation.
+            // Secondary credentials can use their existing locked-Keychain fallback at startup.
+            // The OS still wins, and fallback reopens the mirror and rechecks its stale marker.
+            bool silent = account != ArcanumCredentialIdentity.MasterApiKeyAccount
+                && osStore is OsCredentialStore { IsMacOsHostStarting: true }
+                && !MirrorIsMarkedStale()
+                && (await mirror.ReadAsync(cancellationToken).ConfigureAwait(false)).Status == SecretStoreReadStatus.Ok;
+
+            OsCredentialStoreResult os = await ReadOsAsync(cancellationToken, silent).ConfigureAwait(false);
 
             NoteOsAnswer(os);
 
@@ -410,7 +418,9 @@ internal sealed class MirroredOsCredential(
     /// One bounded OS read. Joins the outstanding read when there is one, so a parked call is never
     /// stacked with another; a read already older than the timeout fails at once.
     /// </summary>
-    private async Task<OsCredentialStoreResult> ReadOsAsync(CancellationToken cancellationToken)
+    private async Task<OsCredentialStoreResult> ReadOsAsync(
+        CancellationToken cancellationToken,
+        bool silent = false)
     {
         Task<OsCredentialStoreResult> read;
 
@@ -423,7 +433,7 @@ internal sealed class MirroredOsCredential(
                 _osReadStartedAt = Stopwatch.GetTimestamp();
 
                 _osRead = Task.Run(
-                    () => osStore.TryGet(ArcanumCredentialIdentity.Service, account),
+                    () => osStore.TryGet(ArcanumCredentialIdentity.Service, account, silent),
                     CancellationToken.None);
             }
 

@@ -50,6 +50,14 @@ printf '%s\n' "$*" >> "$FIXTURE/codesign"
 [[ "${FAIL_SIGNATURE:-0}" != 1 ]]
 STUB
 
+for command in sudo security; do
+  cat > "$temp/stubs/$command" <<'STUB'
+#!/bin/bash
+touch "$FIXTURE/unexpected-authorization"
+exit 1
+STUB
+done
+
 chmod +x "$temp/stubs/"*
 
 make_release() {
@@ -58,7 +66,11 @@ make_release() {
   local release="$FIXTURE/$tag"
   local bundle="$release/arcanum-osx-arm64"
   mkdir -p "$bundle"
-  printf '#!/bin/bash\nprintf "%s+fixture\\n"\n' "$version" > "$bundle/arcanum"
+  cat > "$bundle/arcanum" <<'STUB'
+#!/bin/bash
+[[ $# == 1 && $1 == --version ]] || exit 1
+STUB
+  printf 'printf "%s+fixture\\n"\n' "$version" >> "$bundle/arcanum"
   chmod +x "$bundle/arcanum"
   touch "$bundle/libe_sqlcipher.dylib" "$bundle/libonigwrap.dylib"
   (
@@ -137,4 +149,5 @@ fi
 [[ $(readlink "$launcher") == "$current" ]]
 [[ ! -e "$versions/v0.1.2" ]]
 
+[[ ! -e "$FIXTURE/unexpected-authorization" ]]
 printf 'macOS install checks passed\n'

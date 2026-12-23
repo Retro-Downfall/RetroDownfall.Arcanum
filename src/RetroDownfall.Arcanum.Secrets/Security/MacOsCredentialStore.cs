@@ -55,7 +55,26 @@ internal static partial class MacOsCredentialStore
         };
     }
 
-    internal static OsCredentialStoreResult TryGet(string service, string account)
+    internal static MacOsKeychainAccess ForHost(
+        CancellationToken applicationStarted,
+        MacOsKeychainAccess.ReadPassword? readPassword = null) =>
+        new(applicationStarted,
+            SecKeychainGetUserInteractionAllowed,
+            SecKeychainSetUserInteractionAllowed,
+            readPassword ?? ReadHostPassword,
+            static account => ProbePresence(ArcanumCredentialIdentity.Service, account));
+
+    private static OsCredentialStoreResult ReadHostPassword(string account, out int status) =>
+        TryGet(ArcanumCredentialIdentity.Service, account, out status);
+
+    internal static OsCredentialStoreResult Read(string service, string account)
+    {
+        using MacOsKeychainAccess.OrdinaryAccess access = new();
+
+        return TryGet(service, account, out _);
+    }
+
+    private static OsCredentialStoreResult TryGet(string service, string account, out int status)
     {
         byte[] serviceBytes = Encoding.UTF8.GetBytes(service);
 
@@ -64,7 +83,7 @@ internal static partial class MacOsCredentialStore
         // Security.framework returns the item ref retained, so a lookup that discards it leaks a
         // CFType on every read. This path only needs the password bytes, so the ref is released
         // before anything else can return.
-        int status = SecKeychainFindGenericPassword(
+        status = SecKeychainFindGenericPassword(
             nint.Zero,
             (uint)serviceBytes.Length,
             serviceBytes,
@@ -113,6 +132,8 @@ internal static partial class MacOsCredentialStore
 
     internal static OsCredentialStoreResult Set(string service, string account, string secret)
     {
+        using MacOsKeychainAccess.OrdinaryAccess access = new();
+
         byte[] serviceBytes = Encoding.UTF8.GetBytes(service);
 
         byte[] accountBytes = Encoding.UTF8.GetBytes(account);
@@ -362,6 +383,8 @@ internal static partial class MacOsCredentialStore
 
     internal static OsCredentialStoreResult Delete(string service, string account)
     {
+        using MacOsKeychainAccess.OrdinaryAccess access = new();
+
         byte[] serviceBytes = Encoding.UTF8.GetBytes(service);
 
         byte[] accountBytes = Encoding.UTF8.GetBytes(account);
@@ -430,6 +453,12 @@ internal static partial class MacOsCredentialStore
 
         return OsCredentialStoreResult.Ok(string.Empty);
     }
+
+    [LibraryImport("/System/Library/Frameworks/Security.framework/Security")]
+    internal static partial int SecKeychainGetUserInteractionAllowed(out byte allowed);
+
+    [LibraryImport("/System/Library/Frameworks/Security.framework/Security")]
+    private static partial int SecKeychainSetUserInteractionAllowed(byte allowed);
 
     [LibraryImport("/System/Library/Frameworks/Security.framework/Security")]
     private static partial int SecKeychainFindGenericPassword(

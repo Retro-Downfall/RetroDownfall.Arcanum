@@ -25,7 +25,9 @@ internal static class TestCredentialStorePolicy
 
         return environment is null
             ? CreateForCurrentProcess()
-            : CreateForEnvironment(environment.EnvironmentName);
+            : CreateForEnvironment(
+                environment.EnvironmentName,
+                services.GetService<IHostApplicationLifetime>()?.ApplicationStarted ?? default);
     }
 
     /// <summary>
@@ -49,14 +51,16 @@ internal static class TestCredentialStorePolicy
         return CreateForEnvironment(environmentName);
     }
 
-    private static IOsCredentialStore CreateForEnvironment(string? environmentName)
+    private static IOsCredentialStore CreateForEnvironment(
+        string? environmentName,
+        CancellationToken applicationStarted = default)
     {
         string? testHome = global::System.Environment.GetEnvironmentVariable(TestHomeVariable);
         string? optIn = global::System.Environment.GetEnvironmentVariable(InMemoryOptInVariable);
 
         if (!string.Equals(optIn, "1", StringComparison.Ordinal))
         {
-            return new OsCredentialStore();
+            return new OsCredentialStore(applicationStarted);
         }
 
         if (!IsEnabled(environmentName, testHome, optIn))
