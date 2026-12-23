@@ -212,7 +212,9 @@ internal sealed class ReadOnlyMcpStdioTransport(
         private int _lineBytes;
 
         public override bool CanRead => true;
+
         public override bool CanSeek => false;
+
         public override bool CanWrite => false;
         public override long Length => throw new NotSupportedException();
         public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }

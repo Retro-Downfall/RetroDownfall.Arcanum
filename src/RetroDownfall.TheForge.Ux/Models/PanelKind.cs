@@ -12,7 +12,6 @@ public enum PanelKind
 
     Gatehouse,
 
-
     Arsenal,
 
     FoundryFloor,

@@ -8,7 +8,6 @@ namespace RetroDownfall.TheForge.Ux.ViewModels.Anvil;
 public interface IAnvilDataSource
 {
 
-
     Task<IReadOnlyList<WardDto>> ListWardsAsync(CancellationToken cancellationToken);
 
     Task<IReadOnlyList<ApprenticeSummaryDto>> ListApprenticesAsync(CancellationToken cancellationToken);

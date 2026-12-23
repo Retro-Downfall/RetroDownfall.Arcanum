@@ -18,7 +18,6 @@ public static class DisabledSettingPaths
 
     public const string AllowMemoryManagement = "Arcanum:Features:MemoryManagement";
 
-
     public const string InferenceAuditLogEnabled = "Arcanum:Host:AuditLog:Enabled";
 
     public const string GuardrailsAuditLogEnabled = "Arcanum:Security:Guardrails:AuditLog:Enabled";

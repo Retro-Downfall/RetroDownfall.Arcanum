@@ -205,6 +205,7 @@ internal sealed class WorkspaceCheckPortableInputs : IDisposable
                         }
                     }
                 }
+
                 while (more);
             }
         }

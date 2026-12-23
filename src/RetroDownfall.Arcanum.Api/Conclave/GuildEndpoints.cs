@@ -142,7 +142,6 @@ internal static partial class GuildEndpoints
 
         api.MapGuildLeaseEndpoints();
 
-
         return api;
     }
 

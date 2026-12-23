@@ -8,7 +8,6 @@ public static class DockToolId
 
     public const string Gatehouse = "gatehouse";
 
-
     public const string Arsenal = "arsenal";
 
     public const string WarTable = "warTable";

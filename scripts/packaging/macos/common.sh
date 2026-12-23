@@ -325,7 +325,7 @@ sign_publish_dir() {
     if [[ "$file" == "$main_path" ]]; then
       continue
     fi
-    if file -b "$file" | grep -q 'Mach-O'; then
+    if file -b "$file" | grep 'Mach-O' >/dev/null; then
       MACHO_PATHS+=("$file")
     fi
   done < <(find "$dir" -type f -print0)

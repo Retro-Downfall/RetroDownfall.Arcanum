@@ -1555,7 +1555,6 @@ public static class ServiceCollectionExtensions
 
         services.AddScoped<ISanctumBreachRepository, SanctumBreachRepository>();
 
-
         services.AddScoped<ISagaMemoryStore, SagaMemoryStore>();
 
         services.AddScoped<RetroDownfall.Arcanum.Core.Memory.IMemorySearchService, RetroDownfall.Arcanum.Infrastructure.Memory.MemorySearchService>();

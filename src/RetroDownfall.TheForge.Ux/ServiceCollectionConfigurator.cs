@@ -217,7 +217,6 @@ internal static class ServiceCollectionConfigurator
 
         services.AddSingleton<IModelsProvidersDataSource, ModelsProvidersDataSource>();
 
-
         services.AddSingleton<ILoreDataSource, LoreDataSource>();
 
         services.AddSingleton<ISagaArchiveDataSource, SagaArchiveDataSource>();
@@ -273,7 +272,6 @@ internal static class ServiceCollectionConfigurator
 
         services.AddTransient<GatehouseViewModel>();
 
-
         services.AddTransient<ArsenalViewModel>();
 
         services.AddTransient<McpServersViewModel>();
@@ -311,7 +309,6 @@ internal static class ServiceCollectionConfigurator
     private static void RegisterRouteServices(ServiceCollection services)
     {
         services.AddSingleton<HealthService>();
-
 
         services.AddSingleton<CampaignService>();
 
