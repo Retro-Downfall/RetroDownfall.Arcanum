@@ -22,7 +22,7 @@ internal interface IGuildLocalHostReadiness
     Result<IDisposable> RetainPhysicalWorkOwnership() => GuildLocalHostReadiness.Unavailable;
 }
 
-/// <summary>Host-lifetime ownership of the existing process-wide physical mutation fence.</summary>
+/// <summary>Owns the installation lock and lease broker for both protected and unrestricted hosts.</summary>
 internal sealed class GuildLocalHostReadiness(IOptionsMonitor<ArcanumSettings> settings,
     IGrimoireOrdinaryConnectionFactory connections, GuildLocalHostPolicy policy, SignetAuthority authority,
     TimeProvider time, string hostLockPath, IGrimoireConnectionAdmissionGate admission, GuildSpendRefreshTracker? refreshes = null,
@@ -32,8 +32,6 @@ internal sealed class GuildLocalHostReadiness(IOptionsMonitor<ArcanumSettings> s
 
     private Installation? _installed;
 
-    private UnrestrictedExecutionIdentity? _unrestrictedIdentity;
-
     private volatile bool _stopping;
 
     private volatile bool _identityReady;
@@ -41,30 +39,14 @@ internal sealed class GuildLocalHostReadiness(IOptionsMonitor<ArcanumSettings> s
     internal static Error Unavailable => new(ErrorCodes.Guild.Unavailable,
         "Guild workspace protection is unavailable; restart in Guild mode after reconciling opaque process history.");
 
-    private bool UnrestrictedToolsPermitted => hostProcessTools?.UnrestrictedToolsPermitted == true;
-
-    private Error WorkspaceProtectionUnavailable => UnrestrictedToolsPermitted
-        ? new Error(ErrorCodes.Guild.Unavailable,
-            "Guild workspace leases and protected writes require starting with security.unrestrictedMode disabled.")
-        : Unavailable;
-
     public Result RequireExecutionReady()
     {
         if (_stopping || !_identityReady || !settings.CurrentValue.Features.Guild) return Unavailable;
 
         Installation? installed = Volatile.Read(ref _installed);
 
-        if (installed is not null)
-        {
-            return installed.Generation == policy.InstallationGeneration && installed.Principal == policy.OperatorPrincipalId
-                && installed.HostLock.Validate().IsSuccess
-                ? Result.Success() : Unavailable;
-        }
-
-        UnrestrictedExecutionIdentity? identity = Volatile.Read(ref _unrestrictedIdentity);
-
-        return UnrestrictedToolsPermitted && identity is not null && !WorkspaceMutationFence.IsInstalled
-            && identity.Generation == policy.InstallationGeneration && identity.Principal == policy.OperatorPrincipalId
+        return installed is not null && installed.Generation == policy.InstallationGeneration
+            && installed.Principal == policy.OperatorPrincipalId && installed.HostLock.Validate().IsSuccess
             ? Result.Success() : Unavailable;
     }
 
@@ -75,7 +57,7 @@ internal sealed class GuildLocalHostReadiness(IOptionsMonitor<ArcanumSettings> s
         return !_stopping && _identityReady && installed is not null
             && installed.Generation == policy.InstallationGeneration && installed.Principal == policy.OperatorPrincipalId
             && installed.HostLock.Validate().IsSuccess
-            ? Result<IGuildWorkspaceLeaseService>.Success(installed.Broker) : WorkspaceProtectionUnavailable;
+            ? Result<IGuildWorkspaceLeaseService>.Success(installed.Broker) : Unavailable;
     }
 
     public Result<GuildWorkspaceMutationFence> GetWorkspaceMutationFence()
@@ -83,7 +65,7 @@ internal sealed class GuildLocalHostReadiness(IOptionsMonitor<ArcanumSettings> s
         Installation? installed = Volatile.Read(ref _installed);
 
         return installed is not null && RequireExecutionReady().IsSuccess && ReferenceEquals(installed, Volatile.Read(ref _installed))
-            ? Result<GuildWorkspaceMutationFence>.Success(installed.Fence) : WorkspaceProtectionUnavailable;
+            ? Result<GuildWorkspaceMutationFence>.Success(installed.Fence) : Unavailable;
     }
 
     public Result<IDisposable> RetainPhysicalWorkOwnership()
@@ -94,7 +76,7 @@ internal sealed class GuildLocalHostReadiness(IOptionsMonitor<ArcanumSettings> s
         {
             Installation? installed = Volatile.Read(ref _installed);
 
-            if (installed is null || RequireExecutionReady().IsFailure) return WorkspaceProtectionUnavailable;
+            if (installed is null || RequireExecutionReady().IsFailure) return Unavailable;
 
             Result<IDisposable> acquired = installed.HostLock.Pin();
 
@@ -147,18 +129,6 @@ internal sealed class GuildLocalHostReadiness(IOptionsMonitor<ArcanumSettings> s
 
             if (_installed is not null) return RequireExecutionReady();
 
-            if (UnrestrictedToolsPermitted)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (_stopping || WorkspaceMutationFence.IsInstalled) return Unavailable;
-
-                Volatile.Write(ref _unrestrictedIdentity,
-                    new UnrestrictedExecutionIdentity(policy.InstallationGeneration, policy.OperatorPrincipalId));
-
-                return RequireExecutionReady();
-            }
-
             if (!work.TryBeginExternalEffectGroup(out IGrimoireExternalEffectGroup? acquiredEffect)
                 || acquiredEffect is null) return Unavailable;
 
@@ -175,7 +145,7 @@ internal sealed class GuildLocalHostReadiness(IOptionsMonitor<ArcanumSettings> s
             GuildWorkspaceLeaseBroker broker = new(new GuildWorkspaceLeaseStore(connections), new WorkspaceLeaseIdentityResolver(),
                 new GuildWorkspaceLeaseSignetPolicy(authority, policy), time, hostLock);
 
-            GuildWorkspaceMutationFence fence = new(broker);
+            GuildWorkspaceMutationFence fence = new(broker, guildOnly: hostProcessTools?.UnrestrictedToolsPermitted == true);
 
             WorkspaceMutationFence.Registration registration;
 
@@ -223,8 +193,6 @@ internal sealed class GuildLocalHostReadiness(IOptionsMonitor<ArcanumSettings> s
 
         try
         {
-            Volatile.Write(ref _unrestrictedIdentity, null);
-
             Installation? installed = Interlocked.Exchange(ref _installed, null);
 
             if (installed is null) return;
@@ -241,6 +209,4 @@ internal sealed class GuildLocalHostReadiness(IOptionsMonitor<ArcanumSettings> s
 
     private sealed record Installation(Guid Generation, Guid Principal, GuildWorkspaceLeaseHostLock HostLock,
         GuildWorkspaceLeaseBroker Broker, GuildWorkspaceMutationFence Fence, WorkspaceMutationFence.Registration Registration);
-
-    private sealed record UnrestrictedExecutionIdentity(Guid Generation, Guid Principal);
 }

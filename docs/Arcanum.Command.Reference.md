@@ -1550,6 +1550,8 @@ Global/all stopped-host reset blockers preserve the exact operation ID and recov
 
 ## Guild commands
 
+In unrestricted mode, `arcanum guild lease` commands coordinate explicit Operator leases with Quest writes. Guild agents honor each other’s leases. Ordinary foreground commands and file tools can still change those paths. Release active leases before restarting in unrestricted mode.
+
 The `arcanum guild` family inspects and manages sealed Quests, Agent Cards, Cohorts, offers, notes and workspace leases through the authenticated host. Guild remains disabled by default (`Arcanum:Features:Guild=false`); enabling it retains the transport, provider and authority prerequisites in [Guild configuration](Compendium.README.md#guild-configuration). The [operator API contract](Arcanum.API.md#guild-operator-routes-and-records) defines the records, current owner/sensitivity checks and refusals behind these thin HTTP clients. Native management uses Operator provenance. No command mints, prints or accepts a raw Signet or accepts an author/member impersonation argument.
 
 With Guild enabled, legacy Apprentice creation and new legacy local/remote rounds refuse instead of minting unsealed work. Existing Apprentice inspection remains available. Disabling Guild requests cancellation/drain and preserves records and uncertainty; stored Guild work never becomes eligible for legacy resume. Existing data-lifecycle commands recognize `guild-content`, `guild-records` and `guild-evidence`; only the first two have configurable timer policies, both disabled by default.

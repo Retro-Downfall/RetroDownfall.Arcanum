@@ -19,11 +19,15 @@ namespace RetroDownfall.Arcanum.Tests.Guild;
 public sealed partial class GuildLocalHostPolicyTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Provider_mutates_only_its_Quest_workspace_and_commits_the_patch_receipt(bool peerOwned)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Provider_mutates_only_its_Quest_workspace_and_commits_the_patch_receipt(bool peerOwned, bool unrestricted)
     {
         using IDisposable history = WorkspaceMutationFence.IsolateProcessHistoryForTests();
+
+        using HostProcessToolsEscapeHatchScope? hatch = unrestricted ? new() : null;
 
         await using Fixture fixture = await Fixture.CreateAsync(localExecution: true, inboundPeers: peerOwned);
 
@@ -49,9 +53,9 @@ public sealed partial class GuildLocalHostPolicyTests
             Endpoint = "https://example.test/v1", ContextWindowLimit = 131072,
             Models = ["accepted-model"] }];
 
-
         await using GuildLocalHostReadiness readiness = new(fixture.Settings, fixture.Connections, fixture.Policy, fixture.Authority,
-            TimeProvider.System, Path.Combine(fixture.WorkspaceRoot, "host.lock"), fixture.Gate);
+            TimeProvider.System, Path.Combine(fixture.WorkspaceRoot, "host.lock"), fixture.Gate,
+            hostProcessTools: WorkspaceToolPolicy(hatch));
 
         fixture.Readiness.Inner = readiness;
 

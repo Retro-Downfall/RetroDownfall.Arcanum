@@ -189,6 +189,8 @@ internal sealed class GuildLocalToolRegistry(GuildLocalInferenceExecution parent
 {
     private static readonly AsyncLocal<Invocation?> Current = new();
 
+    internal static bool HasInvocation => Current.Value is not null;
+
     private readonly ConditionalWeakTable<Invocation, object> _frames = new();
 
     private readonly ConditionalWeakTable<GuildChildToolAdmission, object> _issued = new();

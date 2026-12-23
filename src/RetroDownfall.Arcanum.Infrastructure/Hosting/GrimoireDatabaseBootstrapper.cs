@@ -938,7 +938,7 @@ public static class GrimoireDatabaseBootstrapper
         {
             if (hostProcessToolsDecision.Decision.UnrestrictedToolsPermitted)
             {
-                if (heldInstallationLock is null || WorkspaceMutationFence.IsInstalled || !result.GuildCanonical.IsHealthy)
+                if (heldInstallationLock is null || WorkspaceMutationFence.HasRegistration || !result.GuildCanonical.IsHealthy)
                 {
                     throw new GrimoireDatabaseUnavailableException(
                         "Unrestricted mode requires exclusive installation ownership and verifiable Guild workspace protection state.");

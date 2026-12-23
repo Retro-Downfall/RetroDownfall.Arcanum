@@ -43,7 +43,7 @@ internal static class WorkspaceMutationFence
     {
         lock (RegistrationGate)
         {
-            if (!_state.Participants.IsEmpty)
+            if (!_state.ApplicableParticipants.IsEmpty)
             {
                 effect = null;
 
@@ -76,7 +76,7 @@ internal static class WorkspaceMutationFence
         }
     }
 
-    internal static bool IsInstalled
+    internal static bool HasRegistration
     {
         get
         {
@@ -87,13 +87,29 @@ internal static class WorkspaceMutationFence
         }
     }
 
+    /// <summary>Whether the current operation must pass through the physical writer and process checks.</summary>
+    internal static bool IsInstalled
+    {
+        get
+        {
+            lock (RegistrationGate)
+            {
+                return !_state.ApplicableParticipants.IsEmpty;
+            }
+        }
+    }
+
     internal static Registration Install(IWorkspaceMutationFence participant)
     {
         ArgumentNullException.ThrowIfNull(participant);
 
         lock (RegistrationGate)
         {
-            if (_state.ActiveOpaqueEffects != 0 || _state.ActiveManagedLeases != 0 || _state.Ambiguous)
+            // A Guild-only registration never claims ownership of ordinary foreground work.
+            // Keep its lifetime separate from process-wide protection and preserve all opaque history.
+            if (participant is GuildWorkspaceMutationFence { GuildOnly: true }
+                ? !_state.Participants.IsEmpty
+                : _state.GuildOnly || _state.ActiveOpaqueEffects != 0 || _state.ActiveManagedLeases != 0 || _state.Ambiguous)
             {
                 throw new InvalidOperationException(WorkspaceProcessBoundary.Message);
             }
@@ -118,7 +134,7 @@ internal static class WorkspaceMutationFence
         {
             state = _state;
 
-            participants = state.Participants;
+            participants = state.ApplicableParticipants;
 
             if (participants.Any(participant => participant.Retired))
             {
@@ -225,6 +241,11 @@ internal static class WorkspaceMutationFence
     internal sealed class RegistryState
     {
         internal ImmutableArray<Registration> Participants = [];
+
+        internal bool GuildOnly => Participants is [{ Participant: GuildWorkspaceMutationFence { GuildOnly: true } }];
+
+        internal ImmutableArray<Registration> ApplicableParticipants =>
+            GuildOnly && !GuildWorkspaceMutationFence.HasGuildContext ? [] : Participants;
 
         internal int ActiveOpaqueEffects;
 

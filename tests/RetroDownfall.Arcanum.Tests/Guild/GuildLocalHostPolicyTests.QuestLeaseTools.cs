@@ -1,10 +1,16 @@
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 using RetroDownfall.Arcanum.Core.Guild;
+using RetroDownfall.Arcanum.Core.Primitives;
+using RetroDownfall.Arcanum.Core.Sanctum;
+using RetroDownfall.Arcanum.Core.Security;
 using RetroDownfall.Arcanum.Core.Serialization;
+using RetroDownfall.Arcanum.Core.Tower;
 using RetroDownfall.Arcanum.Infrastructure.Guild;
 using RetroDownfall.Arcanum.Infrastructure.Hosting;
+using RetroDownfall.Arcanum.Infrastructure.Mcp;
 using RetroDownfall.Arcanum.Infrastructure.Workspaces;
+using RetroDownfall.Arcanum.Tests.Support;
 
 namespace RetroDownfall.Arcanum.Tests.Guild;
 
@@ -62,15 +68,46 @@ public sealed partial class GuildLocalHostPolicyTests
         return transport;
     }
 
-    [Fact]
-    public async Task Quest_lease_tools_manage_the_same_Quest_owned_epoch_and_refuse_a_sibling_path()
+    private static HostProcessToolsRuntimePolicy? WorkspaceToolPolicy(HostProcessToolsEscapeHatchScope? unrestricted)
+    {
+        if (unrestricted is null) return null;
+
+        HostProcessToolsRuntimePolicy policy = new();
+
+        Assert.True(policy.Publish(new HostProcessToolsStartupDecision(HostProcessToolsMarkerPairDisposition.Clean,
+            CovenantPermitted: false, HostProcessToolsPermitted: false, UnrestrictedToolsPermitted: true)).IsSuccess);
+
+        HostProcessToolPolicy.BindStartupDecision(policy);
+
+        Assert.True(HostProcessToolPolicy.AllowsUnrestrictedForegroundExecution);
+
+        return policy;
+    }
+
+    private sealed class QuestFileWriterRuntime : IGuildWorkspaceMutationRuntime
+    {
+        public Task<ResourceLimits> GetResourceLimitsAsync(string root, CancellationToken cancellationToken) =>
+            Task.FromResult(new ResourceLimits());
+
+        public Task<Result<ApplyPatchToolExecutionResponse>> ExecutePatchAsync(GuildChildToolAdmission call, Guid session,
+            CanonicalCampaignContext campaign, Func<ApplyPatchInvocationContext, CancellationToken, Task<ApplyPatchToolExecutionResponse>> apply,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Quest_lease_tools_manage_the_same_Quest_owned_epoch_and_refuse_a_sibling_path(bool unrestricted)
     {
         using IDisposable history = WorkspaceMutationFence.IsolateProcessHistoryForTests();
+
+        using HostProcessToolsEscapeHatchScope? hatch = unrestricted ? new() : null;
 
         await using Fixture fixture = await Fixture.CreateAsync(localExecution: true);
 
         await using GuildLocalHostReadiness readiness = new(fixture.Settings, fixture.Connections, fixture.Policy,
-            fixture.Authority, TimeProvider.System, Path.Combine(fixture.WorkspaceRoot, "host.lock"), fixture.Gate);
+            fixture.Authority, TimeProvider.System, Path.Combine(fixture.WorkspaceRoot, "host.lock"), fixture.Gate,
+            hostProcessTools: WorkspaceToolPolicy(hatch));
 
         fixture.Readiness.Inner = readiness;
 
@@ -82,7 +119,7 @@ public sealed partial class GuildLocalHostPolicyTests
 
         Directory.CreateDirectory(Path.Combine(fixture.WorkspaceRoot, "shelves-archive"));
 
-        string[] names = ["acquire_workspace_lease", "renew_workspace_lease", "release_workspace_lease"];
+        string[] names = ["acquire_workspace_lease", "renew_workspace_lease", "release_workspace_lease", "write_file"];
 
         GuildCallerContext owner = await fixture.OperatorAsync();
 
@@ -113,7 +150,8 @@ public sealed partial class GuildLocalHostPolicyTests
 
             Assert.True(input.IsSuccess, input.Error.Message);
 
-            using GuildLocalToolRegistry registry = new(caller, input.Value, coordinator, 4096 + responseAllocation);
+            using GuildLocalToolRegistry registry = new(caller, input.Value, coordinator, 4096 + responseAllocation,
+                new QuestFileWriterRuntime());
 
             var context = fixture.Store.CreateToolContext(caller, registry, GuildTestToolEligibility.Enabled);
 
@@ -186,12 +224,27 @@ public sealed partial class GuildLocalHostPolicyTests
 
         GuildLocalInferenceExecution otherRun = await ToolExecutionAsync(fixture, owner, other.Value);
 
-        foreach (string change in names[1..])
+        foreach (string change in names[1..3])
         {
             string foreign = Assert.IsType<string>(await Invoke(change, Change(held), caller: otherRun));
 
             Assert.StartsWith("Guild.Forbidden", foreign, StringComparison.Ordinal);
         }
+
+        Task<object?> WriteFromOtherQuest(string path) =>
+            Invoke("write_file", new() { ["relativePath"] = path, ["content"] = "second Quest" }, caller: otherRun);
+
+        string target = Path.Combine(fixture.WorkspaceRoot, "shelves", "catalog.cs");
+
+        string conflict = Assert.IsType<string>(await WriteFromOtherQuest("shelves/catalog.cs"));
+
+        Assert.StartsWith(ErrorCodes.Guild.LeaseConflict, conflict, StringComparison.Ordinal);
+
+        Assert.False(File.Exists(target));
+
+        Assert.IsType<GuildLocalChildToolResult>(await WriteFromOtherQuest("shelves/index.cs"));
+
+        Assert.Equal("second Quest", await File.ReadAllTextAsync(Path.Combine(fixture.WorkspaceRoot, "shelves", "index.cs")));
 
         GuildWorkspaceLeaseToolReceipt renewed = Lease(await Invoke(names[1], Change(held)));
 
@@ -206,5 +259,9 @@ public sealed partial class GuildLocalHostPolicyTests
         Assert.Equal(held.Id, released.Id);
 
         Assert.Equal(GuildWorkspaceLeaseState.Released, released.State);
+
+        Assert.IsType<GuildLocalChildToolResult>(await WriteFromOtherQuest("shelves/catalog.cs"));
+
+        Assert.Equal("second Quest", await File.ReadAllTextAsync(target));
     }
 }

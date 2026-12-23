@@ -1,5 +1,6 @@
-using RetroDownfall.Arcanum.Core.Security;
+using RetroDownfall.Arcanum.Core.Guild;
 using RetroDownfall.Arcanum.Infrastructure.Guild;
+using RetroDownfall.Arcanum.Infrastructure.Mcp;
 using RetroDownfall.Arcanum.Infrastructure.Workspaces;
 using RetroDownfall.Arcanum.Infrastructure.Data;
 using RetroDownfall.Arcanum.Tests.Support;
@@ -13,7 +14,7 @@ public sealed partial class GuildLocalHostPolicyTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Guild_host_readiness_in_unrestricted_mode_keeps_execution_separate_from_physical_admission(
+    public async Task Guild_host_readiness_in_unrestricted_mode_coordinates_Guild_writers_only(
         bool existingFence)
     {
         using IDisposable history = WorkspaceMutationFence.IsolateProcessHistoryForTests();
@@ -24,30 +25,75 @@ public sealed partial class GuildLocalHostPolicyTests
 
         await using Fixture f = await Fixture.CreateAsync();
 
-        HostProcessToolsRuntimePolicy policy = new();
-
-        Assert.True(policy.Publish(new HostProcessToolsStartupDecision(
-            HostProcessToolsMarkerPairDisposition.Clean, CovenantPermitted: false, HostProcessToolsPermitted: false,
-            UnrestrictedToolsPermitted: true)).IsSuccess);
+        using HostProcessToolsEscapeHatchScope hatch = new();
 
         string physicalLock = Path.Combine(f.WorkspaceRoot, "host.lock");
 
         await using GuildLocalHostReadiness readiness = new(f.Settings, f.Connections, f.Policy, f.Authority,
-            TimeProvider.System, physicalLock, f.Gate, hostProcessTools: policy);
+            TimeProvider.System, physicalLock, f.Gate, hostProcessTools: WorkspaceToolPolicy(hatch));
 
-        Assert.Equal(!existingFence, (await readiness.EnsureReadyAsync(default)).IsSuccess);
+        if (existingFence)
+        {
+            Assert.True((await readiness.EnsureReadyAsync(default)).IsFailure);
 
-        Assert.Equal(!existingFence, readiness.RequireExecutionReady().IsSuccess);
+            Assert.True(readiness.RequireExecutionReady().IsFailure);
 
-        Assert.Equal(existingFence, WorkspaceMutationFence.IsInstalled);
+            Assert.True(readiness.GetWorkspaceLeaseService().IsFailure);
 
-        Assert.False(File.Exists(physicalLock));
+            Assert.True(WorkspaceMutationFence.IsInstalled);
 
-        Assert.True(readiness.GetWorkspaceLeaseService().IsFailure);
+            return;
+        }
 
-        Assert.True(readiness.GetWorkspaceMutationFence().IsFailure);
+        Assert.True(WorkspaceMutationFence.TryBeginOpaqueEffect(out var command));
 
-        Assert.True(readiness.RetainPhysicalWorkOwnership().IsFailure);
+        using (command)
+        {
+            command!.MarkDispatched();
+
+            Assert.True((await readiness.EnsureReadyAsync(default)).IsSuccess);
+        }
+
+        Assert.True(readiness.RequireExecutionReady().IsSuccess);
+
+        Assert.True(readiness.GetWorkspaceLeaseService().IsSuccess);
+
+        Assert.True(readiness.GetWorkspaceMutationFence().IsSuccess);
+
+        using IDisposable ownership = readiness.RetainPhysicalWorkOwnership().Value;
+
+        Assert.True(GuildWorkspaceLeaseHostLock.TryAcquire(physicalLock).IsFailure);
+
+        Assert.True(WorkspaceMutationFence.HasRegistration);
+
+        Assert.False(WorkspaceMutationFence.IsInstalled);
+
+        Assert.True(WorkspaceMutationFence.TryBeginOpaqueEffect(out var foreground));
+
+        using IDisposable? process = foreground;
+
+        var writer = await WorkspaceMutationFence.AdmitAsync(f.WorkspaceRoot, [new("a.txt", GuildPathScopeKind.File)], default);
+
+        Assert.True(writer.IsSuccess);
+
+        await using var lease = writer.Value;
+
+        Guid quest = Guid.NewGuid();
+
+        GuildExecutionHandle execution = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), quest, quest, 1, 0);
+
+        using (GuildToolInvocationAmbient.Begin(new(execution, f.Authority, GuildTestToolEligibility.Enabled)))
+        {
+            Assert.True(WorkspaceMutationFence.IsInstalled);
+
+            Assert.False(WorkspaceMutationFence.TryBeginOpaqueEffect(out _));
+
+            var unbound = await WorkspaceMutationFence.AdmitAsync(f.WorkspaceRoot, [new("a.txt", GuildPathScopeKind.File)], default);
+
+            Assert.True(unbound.IsFailure);
+        }
+
+        Assert.False(WorkspaceMutationFence.IsInstalled);
     }
 
     [Fact]

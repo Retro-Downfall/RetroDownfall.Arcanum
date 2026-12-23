@@ -5,18 +5,25 @@ using System.Text.Json;
 using RetroDownfall.Arcanum.Core.Guild;
 using RetroDownfall.Arcanum.Core.Primitives;
 using RetroDownfall.Arcanum.Core.Serialization;
+using RetroDownfall.Arcanum.Infrastructure.Mcp;
 using RetroDownfall.Arcanum.Infrastructure.Workspaces;
 
 namespace RetroDownfall.Arcanum.Infrastructure.Guild;
 
 /// <summary>Host-only invocation adapter. Missing context never becomes operator authority.</summary>
-internal sealed class GuildWorkspaceMutationFence(GuildWorkspaceLeaseBroker broker) : IWorkspaceMutationFence
+internal sealed class GuildWorkspaceMutationFence(GuildWorkspaceLeaseBroker broker, bool guildOnly = false) : IWorkspaceMutationFence
 {
     // Explicit durable leases and direct broker permits outlive composite writer leases.
     // No artifact-owner/quiescence capability can remove this hold in the dormant slice.
     public bool RequiresRetirementHold => true;
 
     private static readonly AsyncLocal<Invocation?> Current = new();
+
+    internal bool GuildOnly { get; } = guildOnly;
+
+    // An incomplete or expired Guild frame must still reach AdmitAsync and be refused there.
+    internal static bool HasGuildContext => Current.Value is not null || GuildLocalToolRegistry.HasInvocation
+        || GuildToolInvocationAmbient.Current is not null;
 
     internal IDisposable EnterInvocation(GuildVerifiedAuthority authority, Guid workspaceId,
         GuildChildToolAdmission? toolAdmission = null, WorkspaceLeaseIdentitySet? initialTargets = null,
