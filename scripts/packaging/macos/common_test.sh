@@ -231,15 +231,22 @@ chmod +x "$BIN/codesign"
 mkdir -p "$WORK/flat"
 touch "$WORK/flat/arcanum" "$WORK/empty-entitlements.plist"
 
-stub_identities "$SELF_SIGNED"
-output="$( (
-  export STUB_TEAM='not set'
-  APPLE_SIGNING_IDENTITY="1122334455667788990011223344556677889900"
+sign_flat_fixture() {
+  local mode="$1"
+  local -x STUB_TEAM="$2"
+  local APPLE_SIGNING_IDENTITY="${3:-}"
   # shellcheck source=common.sh
   source "$COMMON"
-  require_local_signing_identity
-  sign_publish_dir "$WORK/flat" "$WORK/empty-entitlements.plist" "arcanum" 1
-) 2>&1 )"
+  if [[ "$mode" == local ]]; then
+    require_local_signing_identity
+    sign_publish_dir "$WORK/flat" "$WORK/empty-entitlements.plist" "arcanum" 1
+  else
+    sign_publish_dir "$WORK/flat" "$WORK/empty-entitlements.plist"
+  fi
+}
+
+stub_identities "$SELF_SIGNED"
+output="$(sign_flat_fixture local 'not set' 1122334455667788990011223344556677889900 2>&1)"
 expect_eq "explicit teamless signing succeeds" "0" "$?"
 expect_contains "teamless signing explains runtime selection" "without the hardened runtime" "$output"
 expect_contains "teamless executable remains certificate-signed" "1122334455667788990011223344556677889900" "$(cat "$CODESIGN_ARGS")"
@@ -247,34 +254,14 @@ expect_contains "teamless executable explicitly clears runtime flags" "0x0" "$(c
 expect_contains "teamless executable retains CLI entitlements" "$WORK/empty-entitlements.plist" "$(cat "$CODESIGN_ARGS")"
 
 stub_identities "$DEVELOPMENT"
-output="$( (
-  export STUB_TEAM='TEAM123456'
-  unset APPLE_SIGNING_IDENTITY
-  # shellcheck source=common.sh
-  source "$COMMON"
-  require_local_signing_identity
-  sign_publish_dir "$WORK/flat" "$WORK/empty-entitlements.plist" "arcanum" 1
-) 2>&1 )"
+output="$(sign_flat_fixture local TEAM123456 2>&1)"
 expect_eq "Apple local signing succeeds" "0" "$?"
 expect_contains "Apple local executable retains runtime" "runtime" "$(cat "$CODESIGN_ARGS")"
 
-output="$( (
-  export STUB_TEAM='not set'
-  unset APPLE_SIGNING_IDENTITY
-  # shellcheck source=common.sh
-  source "$COMMON"
-  require_local_signing_identity
-  sign_publish_dir "$WORK/flat" "$WORK/empty-entitlements.plist" "arcanum" 1
-) 2>&1 )"
+output="$(sign_flat_fixture local 'not set' 2>&1)"
 expect_eq "unexpected automatically selected teamless identity is refused" "1" "$?"
 
-output="$( (
-  export STUB_TEAM='not set'
-  APPLE_SIGNING_IDENTITY="Developer ID Application: Ada Lovelace (TEAM123456)"
-  # shellcheck source=common.sh
-  source "$COMMON"
-  sign_publish_dir "$WORK/flat" "$WORK/empty-entitlements.plist"
-) 2>&1 )"
+output="$(sign_flat_fixture release 'not set' "Developer ID Application: Ada Lovelace (TEAM123456)" 2>&1)"
 expect_eq "release signing does not probe or relax runtime" "0" "$?"
 expect_contains "release executable retains runtime" "runtime" "$(cat "$CODESIGN_ARGS")"
 
